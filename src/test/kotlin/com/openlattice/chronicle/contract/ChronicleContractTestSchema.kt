@@ -40,10 +40,10 @@ object ChronicleContractTestSchema {
     /**
      * Production database image with pg_tde — the single test-side pin.
      * Plain `postgres:16` containers previously used here drifted from prod; keep every
-     * Postgres testcontainer on this constant. Pinned by the 18.6.1-4 index digest from
+     * Postgres testcontainer on this constant. Pinned by the index digest of postgres.image in
      * toolchain-manifest.yaml (Testcontainers rejects tag@digest, so the tag lives there).
      */
-    const val PROD_POSTGRES_IMAGE = "percona/percona-distribution-postgresql@sha256:27a1dba816fcc4cec88f216d54e3ec86db4c1d4b16799f49800055c41606e11e"
+    const val PROD_POSTGRES_IMAGE = "percona/percona-distribution-postgresql@sha256:25b6ee7e12e0fb6eb57001b6a89023168b03ae33827e834beb69139b3c092ce7"
     const val TEST_PASSWORD = "testpass"
     const val BOOTSTRAP_MAXIMUM_POOL_SIZE = 2
     const val RUNTIME_USERNAME = "chronicle_app"
