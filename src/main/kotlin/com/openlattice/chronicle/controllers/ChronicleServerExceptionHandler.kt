@@ -77,6 +77,7 @@ import org.springframework.web.method.annotation.MethodArgumentTypeMismatchExcep
 import org.springframework.web.server.ResponseStatusException
 import com.openlattice.chronicle.services.surveys.AppUsageDayConflictException
 import com.openlattice.chronicle.services.enrollment.EnrollmentAttemptEndedException
+import com.openlattice.chronicle.services.enrollment.ParticipantAlreadyRegisteredException
 import com.openlattice.chronicle.storage.ParticipantProcessingBlockedException
 import com.openlattice.chronicle.generated.ParticipantProcessingContracts
 import org.springframework.web.servlet.NoHandlerFoundException
@@ -266,11 +267,6 @@ public open class ChronicleServerExceptionHandler @Inject constructor(
      */
     @ExceptionHandler(IllegalStateException::class)
     public fun handleIllegalStateException(req: HttpServletRequest, e: Exception): ResponseEntity<ApiError> {
-        if (e.message == "Participant is already registered for this study" && (e.cause as? SQLException)?.sqlState == "23505") {
-            logging.logExceptionWithId(ApiError.generateErrorId(), req, e, clientError = true)
-            return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiError(409, "Conflict",
-                "Participant is already registered for this study", path = safeErrorPath(req)))
-        }
         e.sqlCause()
             ?.let { return handleSqlException(req, it) }
         val errorId = ApiError.generateErrorId()
@@ -341,7 +337,8 @@ public open class ChronicleServerExceptionHandler @Inject constructor(
             blockingParticipantIds = (e as? EnrollmentDisclosurePendingException)?.blockingParticipantIds,
             code = (e as? ParticipantProcessingBlockedException)?.let { ParticipantProcessingContracts.PARTICIPANT_PROCESSING_BLOCKED_CODE }
                 ?: (e as? AppUsageDayConflictException)?.conflict?.name
-                ?: (e as? EnrollmentAttemptEndedException)?.code,
+                ?: (e as? EnrollmentAttemptEndedException)?.code
+                ?: (e as? ParticipantAlreadyRegisteredException)?.code,
         ))
     }
 

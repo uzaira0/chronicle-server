@@ -10,6 +10,7 @@ import com.geekbeast.postgres.streams.PreparedStatementHolderSupplier
 import com.openlattice.chronicle.data.HardStop
 import com.openlattice.chronicle.data.MobileParticipationStatus
 import com.openlattice.chronicle.data.ParticipationStatus
+import com.openlattice.chronicle.generated.ParticipantProcessingContracts
 import com.openlattice.chronicle.ids.HazelcastIdGenerationService
 import com.openlattice.chronicle.observability.ChronicleMetrics
 import com.openlattice.chronicle.participants.Participant
@@ -44,8 +45,10 @@ import com.openlattice.chronicle.util.requireCaptureClockEvidence
 import com.openlattice.chronicle.util.requireServerClockAgreement
 import com.openlattice.chronicle.util.serverClocksDisagree
 import org.slf4j.LoggerFactory
+import org.springframework.http.HttpStatus
 import org.springframework.security.access.AccessDeniedException
 import org.springframework.stereotype.Service
+import org.springframework.web.server.ResponseStatusException
 import java.sql.Connection
 import java.sql.SQLException
 import java.time.OffsetDateTime
@@ -307,7 +310,7 @@ public open class EnrollmentService(
                 ps.executeUpdate()
             } catch (exception: SQLException) {
                 if (exception.sqlState == UNIQUE_VIOLATION_SQL_STATE) {
-                    throw IllegalStateException("Participant is already registered for this study", SqlFailures.sanitize(exception))
+                    throw ParticipantAlreadyRegisteredException(SqlFailures.sanitize(exception))
                 }
                 throw SqlFailures.sanitize(exception)
             }
@@ -491,4 +494,13 @@ public open class EnrollmentService(
         }
     }
 
+}
+
+/**
+ * A registration of a participant ID the study already has. The dashboard acts on the code, so a duplicate is never
+ * mistaken for another refusal; the sanitized database failure stays the cause, out of the response body.
+ */
+public class ParticipantAlreadyRegisteredException(cause: Throwable) :
+    ResponseStatusException(HttpStatus.CONFLICT, "Participant is already registered for this study", cause) {
+    public val code: String = ParticipantProcessingContracts.PARTICIPANT_ALREADY_REGISTERED_CODE
 }

@@ -274,19 +274,6 @@ class ChronicleServerExceptionHandlerTest : ChronicleServerExceptionHandlerTestS
         assertFalse(result.body?.message?.contains("com.openlattice") == true)
     }
 
-    @Test
-    fun testHandleDuplicateParticipantConflictDoesNotExposeDatabaseCause() {
-        val databaseCause = SQLException("duplicate key value violates unique constraint study_participants_pkey", "23505")
-        val e = IllegalStateException("Participant is already registered for this study", databaseCause)
-
-        val result = handler.handleIllegalStateException(mockRequest(), e)
-
-        assertEquals(HttpStatus.CONFLICT, result.statusCode)
-        assertEquals("Participant is already registered for this study", result.body?.message)
-        assertFalse(result.body?.message?.contains("study_participants") == true)
-        assertFalse(result.body?.message?.contains("23505") == true)
-    }
-
     // --- handleAuthenticationException ---
 
     @Test

@@ -2,7 +2,12 @@ package com.openlattice.chronicle.services.enrollment
 
 import com.geekbeast.controllers.exceptions.ResourceNotFoundException
 
+import com.geekbeast.mappers.mappers.ObjectMappers
+import com.openlattice.chronicle.auditing.AuditingManager
+import com.openlattice.chronicle.configuration.ErrorSanitizationConfig
+import com.openlattice.chronicle.controllers.ChronicleServerExceptionHandler
 import com.openlattice.chronicle.data.ParticipationStatus
+import com.openlattice.chronicle.generated.ParticipantProcessingContracts
 import com.openlattice.chronicle.ids.HazelcastIdGenerationService
 import com.openlattice.chronicle.services.candidates.CandidateManager
 import com.openlattice.chronicle.sources.AndroidDevice
@@ -30,6 +35,10 @@ import java.sql.PreparedStatement
 import java.sql.ResultSet
 import java.sql.SQLException
 import java.util.*
+import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post
+import org.springframework.test.web.servlet.setup.MockMvcBuilders
+import org.springframework.web.bind.annotation.PostMapping
+import org.springframework.web.bind.annotation.RestController
 
 class EnrollmentServiceTest {
 
@@ -123,26 +132,42 @@ class EnrollmentServiceTest {
         verify(mockPs).setString(4, ParticipationStatus.NOT_ENROLLED.name)
     }
 
+    /** Rethrows what the service threw, so the advice sees exactly that exception. */
+    @RestController
+    class Rethrowing(private val failure: Throwable) {
+        @PostMapping("/register") fun register(): Unit = throw failure
+    }
+
+    // Someone registered the id first (a colleague, or after the dashboard's list loaded). The dashboard acts on the
+    // code, so the answer is a coded 409, and the database detail stays in the sanitized cause, never in the body.
     @Test
-    fun testRegisterParticipantMapsUniqueViolationToConflictState() {
-        val duplicate = SQLException("duplicate database detail", "23505")
+    fun duplicateRegistrationAnswersCodedConflictWithoutDatabaseText() {
+        val duplicate = SQLException("duplicate key value violates unique constraint study_participants_pkey", "23505")
         `when`(mockPs.executeUpdate()).thenThrow(duplicate)
 
-        val thrown = org.junit.Assert.assertThrows(IllegalStateException::class.java) {
+        val thrown = runCatching {
             service.registerParticipant(
-                mockConnection,
-                UUID.randomUUID(),
-                "participant-duplicate",
-                UUID.randomUUID(),
-                ParticipationStatus.ENROLLED
+                mockConnection, UUID.randomUUID(), "participant-duplicate", UUID.randomUUID(), ParticipationStatus.ENROLLED
             )
-        }
-
-        assertEquals("Participant is already registered for this study", thrown.message)
+        }.exceptionOrNull() ?: throw AssertionError("A duplicate registration must fail")
         val safeCause = thrown.cause as ChronicleStorageException
         assertEquals(duplicate.sqlState, safeCause.sqlState)
         assertNull(safeCause.cause)
-        assertFalse(safeCause.toString().contains("duplicate database detail"))
+        assertFalse(safeCause.toString().contains("study_participants"))
+
+        val handler = ChronicleServerExceptionHandler(
+            Mockito.mock(AuditingManager::class.java),
+            ErrorSanitizationConfig(sanitizeErrors = true, includeErrorId = true, logFullErrors = false),
+        )
+        val response = MockMvcBuilders.standaloneSetup(Rethrowing(thrown)).setControllerAdvice(handler).build()
+            .perform(post("/register")).andReturn().response
+        assertEquals(409, response.status)
+        val body = ObjectMappers.getJsonMapper().readTree(response.contentAsString)
+        assertEquals(ParticipantProcessingContracts.PARTICIPANT_ALREADY_REGISTERED_CODE, body.path("code").asText())
+        assertEquals("Participant is already registered for this study", body.path("message").asText())
+        for (internal in listOf("study_participants", "23505", "duplicate key")) {
+            assertFalse(response.contentAsString, response.contentAsString.contains(internal))
+        }
     }
 
     @Test
