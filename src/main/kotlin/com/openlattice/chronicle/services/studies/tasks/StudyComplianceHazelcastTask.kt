@@ -20,10 +20,6 @@ import com.openlattice.chronicle.storage.rls.RLSRequestContext
 import com.openlattice.chronicle.study.StudySettingType
 import com.openlattice.chronicle.util.LogSanitizer
 import org.slf4j.LoggerFactory
-import java.time.LocalTime
-import java.time.OffsetDateTime
-import java.time.ZoneId
-import java.time.temporal.ChronoUnit
 import java.util.*
 import java.util.concurrent.TimeUnit
 
@@ -34,7 +30,6 @@ import java.util.concurrent.TimeUnit
 public open class StudyComplianceHazelcastTask : HazelcastFixedRateTask<StudyComplianceHazelcastTaskDependencies> {
     internal companion object {
         private val logger = LoggerFactory.getLogger(StudyComplianceHazelcastTask::class.java)
-        private val zoneIds = listOf("America/New_York", "Europe/Berlin")
 
         internal fun complianceLogSummary(
             participantViolations: Map<String, List<ComplianceViolation>>
@@ -49,25 +44,11 @@ public open class StudyComplianceHazelcastTask : HazelcastFixedRateTask<StudyCom
         }
     }
 
-    override fun getInitialDelay(): Long {
-        return zoneIds.maxOf { zoneId ->
-            //What time is it in the desired zoneId
-            val current = OffsetDateTime.now().atZoneSameInstant(ZoneId.of(zoneId))
-            val currentTime = current.toOffsetDateTime().toOffsetTime()
-            //9 AM in the desired time zone
-            val targetNextRunTime = LocalTime.of(9, 0).atOffset(current.offset)
-            val targetNextRunDateTime = targetNextRunTime.atDate(current.toLocalDate())
+    override fun getInitialDelay(): Long = 0
 
-            ChronoUnit.MINUTES.between(
-                current,
-                if (currentTime > targetNextRunTime) targetNextRunDateTime.plusDays(1) else targetNextRunDateTime
-            )
-        }
-    }
+    override fun getPeriod(): Long = 1
 
-    override fun getPeriod(): Long = 12 * 60
-
-    override fun getTimeUnit(): TimeUnit = TimeUnit.MINUTES
+    override fun getTimeUnit(): TimeUnit = TimeUnit.HOURS
 
     override fun runTask(): Unit = runCatching {
         RLSRequestContext.withSystemContext {
@@ -91,26 +72,23 @@ public open class StudyComplianceHazelcastTask : HazelcastFixedRateTask<StudyCom
         nonCompliantStudies.forEach { (studyId, participantViolations) ->
             val study = studyService.getStudy(studyId)
             if (!study.getNotifyResearchers()) return@forEach
+            val phoneNumbers = (study.settings[StudySettingType.Notifications] as? StudyNotificationSettings)
+                ?.researcherPhoneNumbers?.split(",")?.map(String::trim)?.filter(String::isNotEmpty)?.toSet().orEmpty()
+            if (phoneNumbers.isEmpty() || participantViolations.isEmpty()) return@forEach
             logger.info(
-                "Sending non-compliance notification for study {} ({})",
+                "Queueing compliance notifications for study {} ({})",
                 studyId,
                 complianceLogSummary(participantViolations),
             )
-            val phoneNumbers = (study.settings[StudySettingType.Notifications] as? StudyNotificationSettings)
-                ?.researcherPhoneNumbers?.split(",")?.toSet() ?: emptySet()
-            val researcherNotifications = participantViolations.map { (participantId, violations) ->
+            val researcherNotifications = participantViolations.keys.map { participantId ->
                 ResearcherNotification(
-                emptySet(),
-                phoneNumbers,
-                NotificationType.PASSIVE_DATA_COLLECTION_COMPLIANCE,
-                EnumSet.of(DeliveryType.SMS),
-                "Compliance violations for ${study.title} ($studyId)",
-                buildMessage(
-                    studyId,
-                    study.title,
-                    mapOf(participantId to violations)
-                ),
-                participantId = participantId,
+                    emptySet(),
+                    phoneNumbers,
+                    NotificationType.PASSIVE_DATA_COLLECTION_COMPLIANCE,
+                    EnumSet.of(DeliveryType.SMS),
+                    "Compliance violations for ${study.title} ($studyId)",
+                    "Chronicle has a participant upload warning. Open the study's Compliance report in your dashboard to review it.",
+                    participantId = participantId,
                 )
             }
             storageResolver.getPlatformStorage().connection.use { connection ->
@@ -120,7 +98,7 @@ public open class StudyComplianceHazelcastTask : HazelcastFixedRateTask<StudyCom
                             connection,
                             studyId,
                             researcherNotifications,
-                            true,
+                            false,
                             Principals.getChroniclePrincipal()
                         )
                         connection.commit()
@@ -131,36 +109,6 @@ public open class StudyComplianceHazelcastTask : HazelcastFixedRateTask<StudyCom
                 }
             }
         }
-    }
-
-    private fun buildMessage(
-        studyId: UUID,
-        studyTitle: String,
-        participantViolations: Map<String, List<ComplianceViolation>>,
-    ): String {
-        val violationTableRows = participantViolations.flatMap { (participantId, violations) ->
-            violations.map { violation ->
-                """
-                <tr>
-                <td>${participantId}</td>
-                <td>${violation.reason}</td>
-                <td>${violation.description}</td>
-                </tr>
-            """.trimMargin()
-            }
-        }.joinToString("\n")
-        return """
-            The following compliance violations where found for $studyTitle ($studyId).
-            <table role = "presentation" border="1" width="75%">
-            <tr>
-            <th> Participant ID </th>
-            <th> Violation </th>
-            <th> Description </th>
-            </tr>
-            $violationTableRows
-            </table>
-        """.trimIndent()
-
     }
 
     override fun getName(): String = Task.STUDY_COMPLIANCE_TASK.name

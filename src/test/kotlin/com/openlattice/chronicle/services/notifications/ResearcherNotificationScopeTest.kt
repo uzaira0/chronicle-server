@@ -128,6 +128,7 @@ class ResearcherNotificationScopeTest {
                     Principal(PrincipalType.USER, "scope-test"))
             }
             assertEquals(1, enqueue())
+            assertEquals("Hourly checks must not send the same compliance SMS again", 0, enqueue())
             assertEquals(participant, firstStudyRow(study, "SELECT participant_id FROM notifications WHERE study_id = ?") {
                 it.getString(1)
             })

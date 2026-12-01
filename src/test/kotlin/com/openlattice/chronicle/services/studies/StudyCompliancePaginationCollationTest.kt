@@ -7,6 +7,9 @@ import com.openlattice.chronicle.audit.AuditService
 import com.openlattice.chronicle.audit.RecordingAuditingManager
 import com.openlattice.chronicle.auditing.AuditingManager
 import com.openlattice.chronicle.authorization.AuthorizationManager
+import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
+import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.CollectionModuleSetting
 import com.openlattice.chronicle.contract.ChronicleContractTestSchema
 import com.openlattice.chronicle.contract.seedEnrolledParticipant
 import com.openlattice.chronicle.controllers.StudyComplianceController
@@ -19,6 +22,9 @@ import com.openlattice.chronicle.storage.rls.RLSConnectionContext
 import com.openlattice.chronicle.storage.rls.RLSDataSources
 import com.openlattice.chronicle.storage.rls.RLSRequestContext
 import com.openlattice.chronicle.study.Study
+import com.openlattice.chronicle.study.StudyFeature
+import com.openlattice.chronicle.study.StudySettings
+import com.openlattice.chronicle.study.StudySettingType
 import com.openlattice.chronicle.study.ViolationReason
 import com.openlattice.chronicle.util.validateParticipantId
 import com.zaxxer.hikari.HikariConfig
@@ -48,6 +54,70 @@ class StudyCompliancePaginationCollationTest {
     @Test
     fun englishIcuPagesEveryValidParticipantExactlyOnceAndPreservesSparseHeaders() {
         assertPagination("--encoding=UTF8 --locale-provider=icu --icu-locale=en-US", "i")
+    }
+
+    @Test
+    fun enrolledDeviceGraceAndIndependentResearchStreamsReachTheReport() {
+        val postgres = ChronicleContractTestSchema.sharedPostgres
+        val study = Study(UUID.randomUUID(), "Silence", contact = "compliance@example.invalid",
+            modules = mapOf(StudyFeature.CHRONICLE_DATA_COLLECTION to emptyMap<String, String>()),
+            settings = StudySettings(mapOf(StudySettingType.DataCollection to AndroidDataCollectionSetting(
+                modules = mapOf(CollectionModuleId.USAGE_EVENTS to CollectionModuleSetting(enabled = true, required = true)),
+            ))),
+        )
+        val workingIos = UUID.randomUUID()
+        val silentIos = UUID.randomUUID()
+        postgres.createConnection("").use { connection ->
+            seedStudy(connection, study, listOf("ios", "android", "buffered", "new"))
+            seedEnrolledParticipant(connection, study.id, "fresh")
+            val devices = listOf(
+                Triple("ios", "Ios", workingIos), Triple("ios", "Ios", silentIos),
+                Triple("android", "Android", UUID.randomUUID()), Triple("buffered", "Android", UUID.randomUUID()),
+                Triple("new", "Android", UUID.randomUUID()), Triple("fresh", "Android", UUID.randomUUID()),
+            )
+            for ((participant, platform, device) in devices) {
+                connection.prepareStatement("""INSERT INTO devices
+                    (study_id, random_device_id, participant_id, device_type, source_device)
+                    VALUES (?, ?, ?, ?, '{}'::jsonb)""").use {
+                    it.setObject(1, study.id); it.setObject(2, device); it.setString(3, participant); it.setString(4, platform)
+                    assertEquals(1, it.executeUpdate())
+                }
+            }
+            connection.prepareStatement("""INSERT INTO ios_screen_time_usage
+                (study_id, participant_id, random_device_id, record_id, row_kind, captured_at, observation_start,
+                 observation_end, timezone, app_name, duration_seconds)
+                VALUES (?, 'ios', ?, gen_random_uuid(), 'application', now(), now() - interval '4 days 1 hour',
+                    now() - interval '4 days', 'UTC', 'Synthetic', 60)""").use {
+                it.setObject(1, study.id); it.setObject(2, workingIos); assertEquals(1, it.executeUpdate())
+            }
+            connection.prepareStatement("""INSERT INTO android_sensor_data
+                (study_id, participant_id, sample_id, sensor_type, sample_timestamp, timezone, random_device_id)
+                VALUES (?, 'android', gen_random_uuid(), 'accelerometer', now(), 'UTC', gen_random_uuid())""").use {
+                it.setObject(1, study.id); assertEquals(1, it.executeUpdate())
+            }
+            connection.prepareStatement("""INSERT INTO upload_buffer (study_id, participant_id, data, uploaded_at, upload_type, random_device_id)
+                VALUES (?, 'buffered', '[{"app_package_name":{"value":"org.example.fixture"}}]'::jsonb,
+                    now(), 'Android', gen_random_uuid())""").use {
+                it.setObject(1, study.id); assertEquals(1, it.executeUpdate())
+            }
+        }
+        HikariDataSource(HikariConfig().apply {
+            jdbcUrl = postgres.jdbcUrl; username = postgres.username; password = postgres.password
+            maximumPoolSize = 2; minimumIdle = 0
+        }).use { pool ->
+            val storage = mock<StorageResolver>()
+            val scoped = RLSDataSources.wrapUncachedRequestScoped(pool)
+            whenever(storage.getPlatformStorage()).thenReturn(scoped)
+            whenever(storage.getEventStorageWithFlavor()).thenReturn(scoped)
+            val service = newService(storage, study)
+            val context = RLSConnectionContext("silence-researcher", setOf(study.id), false)
+            val findings = RLSRequestContext.withContext(context) { service.getStudyCompliancePage(study.id, 10, 0) }
+                .violations.getValue(study.id)
+            assertEquals(setOf("ios", "android", "new"), findings.keys)
+            assertTrue(findings.getValue("ios").single().description.contains(silentIos.toString()))
+            assertTrue(findings.getValue("android").single().description.contains("Android app usage"))
+            assertEquals(ViolationReason.NO_RECENT_DATA_UPLOADED, findings.getValue("new").single().reason)
+        }
     }
 
     private fun assertPagination(initdbArgs: String, provider: String) {
@@ -90,14 +160,17 @@ class StudyCompliancePaginationCollationTest {
         }
     }
 
-    private fun seedStudy(connection: Connection, study: Study) {
+    private fun seedStudy(connection: Connection, study: Study, enrolled: List<String> = participantIds) {
         connection.prepareStatement("INSERT INTO studies (study_id, title, contact) VALUES (?, ?, ?)").use {
             it.setObject(1, study.id)
             it.setString(2, study.title)
             it.setString(3, study.contact)
             assertEquals(1, it.executeUpdate())
         }
-        participantIds.forEach { seedEnrolledParticipant(connection, study.id, it) }
+        enrolled.forEach { seedEnrolledParticipant(connection, study.id, it) }
+        connection.prepareStatement("UPDATE study_participants SET updated_at = now() - interval '2 days' WHERE study_id = ?").use {
+            it.setObject(1, study.id); assertEquals(enrolled.size, it.executeUpdate())
+        }
     }
 
     private fun assertDatabaseOrdering(connection: Connection, studyId: UUID, provider: String) {

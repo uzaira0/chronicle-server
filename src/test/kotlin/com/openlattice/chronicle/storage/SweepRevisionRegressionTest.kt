@@ -248,9 +248,9 @@ class SweepRevisionRegressionTest {
                             try {
                                 service.sendResearcherNotifications(c, study, listOf(
                                     com.openlattice.chronicle.services.notifications.ResearcherNotification(
-                                        setOf("test@example.org"), emptySet(),
-                                            com.openlattice.chronicle.notifications.NotificationType.PASSIVE_DATA_COLLECTION_COMPLIANCE,
-                                        java.util.EnumSet.of(com.openlattice.chronicle.notifications.DeliveryType.EMAIL), "Status", "Body")), false,
+                                        emptySet(), setOf("+12025550101"),
+                                        com.openlattice.chronicle.notifications.NotificationType.PASSIVE_DATA_COLLECTION_COMPLIANCE,
+                                        java.util.EnumSet.of(com.openlattice.chronicle.notifications.DeliveryType.SMS), "Status", "Body")), false,
                                     com.openlattice.chronicle.authorization.Principal(com.openlattice.chronicle.authorization.PrincipalType.USER,
                                         "revision"))
                                 c.commit()

@@ -84,6 +84,29 @@ class StudyComplianceServiceQuarantineTest {
         }
     }
 
+    @Test
+    fun defaultReceiptWindowIncludesOneDayBoundaryEvenWhenOnlyAnOldCaptureArrives() {
+        val pg = com.openlattice.chronicle.contract.ChronicleContractTestSchema.sharedPostgres
+        val study = UUID.randomUUID()
+        pg.createConnection("").use { connection ->
+            connection.withTransaction(rollbackOnSuccess = true) {
+                connection.createStatement().use { it.execute("SET LOCAL TIME ZONE 'UTC'") }
+                connection.prepareStatement("""INSERT INTO ios_screen_time_usage
+                    (study_id, participant_id, random_device_id, record_id, row_kind, captured_at, observation_start,
+                     observation_end, timezone, app_name, duration_seconds, uploaded_at)
+                    SELECT ?, participant_id, gen_random_uuid(), gen_random_uuid(), 'application',
+                        now() - interval '4 days', now() - interval '4 days 1 hour', now() - interval '4 days',
+                        'UTC', 'Synthetic', 60, now() - age
+                    FROM (VALUES ('received-now', interval '0'), ('boundary', interval '1 day'),
+                        ('expired', interval '1 day 1 second')) receipts(participant_id, age)""").use { insert ->
+                    insert.setObject(1, study)
+                    assertEquals(3, insert.executeUpdate())
+                }
+                assertEquals(setOf("received-now", "boundary"), recentParticipants(connection, SourceDeviceType.Ios, study).toSet())
+            }
+        }
+    }
+
     /**
      * A phone offline for two days drains its backlog today: compliance follows when the server received
      * research rows, on every platform and research store, not when the phone captured them.

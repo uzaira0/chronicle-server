@@ -7,20 +7,20 @@ import com.hazelcast.core.HazelcastInstance
 import com.hazelcast.query.Predicates
 import com.openlattice.chronicle.auditing.AuditingComponent
 import com.openlattice.chronicle.auditing.AuditingManager
+import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
+import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.collectionSettingsForFeatures
 import com.openlattice.chronicle.data.ParticipationStatus
 import com.openlattice.chronicle.hazelcast.HazelcastMap
 import com.openlattice.chronicle.notifications.StudyNotificationSettings
-import com.openlattice.chronicle.postgres.ResultSetAdapters
 import com.openlattice.chronicle.services.download.DataDownloadService
 import com.openlattice.chronicle.services.upload.UploadType
 import com.openlattice.chronicle.sources.SourceDeviceType
 import com.openlattice.chronicle.storage.ChroniclePostgresTables
 import com.openlattice.chronicle.storage.ChroniclePostgresTables.Companion.DEVICES
 import com.openlattice.chronicle.storage.PostgresColumns
-import com.openlattice.chronicle.storage.PostgresColumns.Companion.DEVICE_TYPE
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.PARTICIPANT_ID
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.STUDY_ID
-import com.openlattice.chronicle.storage.PostgresEventColumns
 import com.openlattice.chronicle.storage.PostgresEventTables
 import com.openlattice.chronicle.storage.StorageResolver
 import com.openlattice.chronicle.storage.StreamingReadTransaction
@@ -29,6 +29,7 @@ import com.openlattice.chronicle.study.ParticipantDataType
 import com.openlattice.chronicle.study.Study
 import com.openlattice.chronicle.study.StudyComplianceManager
 import com.openlattice.chronicle.study.StudyDuration
+import com.openlattice.chronicle.study.StudyLifecycleStatus
 import com.openlattice.chronicle.study.StudySetting
 import com.openlattice.chronicle.study.StudySettingType
 import com.openlattice.chronicle.study.ViolationReason
@@ -49,21 +50,49 @@ public open class StudyComplianceService(
     private val studies = HazelcastMap.STUDIES.getMap(hazelcast)
     private val quarantineAwareStudies = QuarantineAwareStudyCache(studies, StudyDeletionGuard(storageResolver))
 
+    private data class ParticipantSource(
+        val studyId: UUID,
+        val participantId: String,
+        val platform: SourceDeviceType,
+        val deviceId: UUID?,
+        val graceElapsed: Boolean,
+    )
+
+    private data class ReceiptScope(val studyId: UUID, val participantId: String, val deviceId: UUID? = null)
+
     public companion object {
         private val logger = LoggerFactory.getLogger(StudyComplianceService::class.java)
 
-
-        private val ACTIVE_PARTICIPANTS = """
-            SELECT ${STUDY_ID.name}, ${PARTICIPANT_ID.name}, array_agg(distinct coalesce(${DEVICE_TYPE.name},'${SourceDeviceType.None}')) as ${DEVICE_TYPE.name}
-            FROM (
-                SELECT * FROM ${ChroniclePostgresTables.STUDY_PARTICIPANTS.name}
-                WHERE ${PostgresColumns.PARTICIPATION_STATUS.name} = '${ParticipationStatus.ENROLLED}'
-                  AND ${STUDY_ID.name} = ANY(?)
-                ORDER BY ${STUDY_ID.name}, ${PARTICIPANT_ID.name} COLLATE "C" LIMIT ? OFFSET ?
-            ) ${ChroniclePostgresTables.STUDY_PARTICIPANTS.name}
-            LEFT JOIN ${DEVICES.name} USING(${STUDY_ID.name}, ${PARTICIPANT_ID.name})
-            GROUP BY ${STUDY_ID.name}, ${PARTICIPANT_ID.name}
-        """.trimIndent()
+        private fun activeParticipantSourcesSql(settings: Map<UUID, Map<StudySettingType, StudySetting>>): String {
+            val policies = settings.keys.joinToString { "('$it'::uuid, ${receiptInterval(it, settings)})" }
+            return """
+                WITH participants AS (
+                    SELECT p.study_id, p.participant_id, p.updated_at, policy.grace
+                    FROM study_participants p
+                    JOIN studies s USING(study_id)
+                    JOIN (VALUES $policies) policy(study_id, grace) USING(study_id)
+                    LEFT JOIN study_limits limits USING(study_id)
+                    WHERE p.participation_status = '${ParticipationStatus.ENROLLED}'
+                      AND s.lifecycle_status = '${StudyLifecycleStatus.ACTIVE}'
+                      AND p.processing_blocked_at IS NULL
+                      AND (limits.study_ends IS NULL OR limits.study_ends > now())
+                    ORDER BY p.study_id, p.participant_id COLLATE "C" LIMIT ? OFFSET ?
+                ), sources AS (
+                    SELECT p.*, d.device_type, d.random_device_id
+                    FROM participants p LEFT JOIN ${DEVICES.name} d USING(study_id, participant_id)
+                ), enrollment AS (
+                    SELECT k.study_id, k.participant_id, k.random_device_id,
+                           min(k.created_at) FILTER (WHERE NOT k.revoked AND k.expires_at > now()) AS enrolled_at
+                    FROM api_keys k JOIN sources USING(study_id, participant_id, random_device_id)
+                    GROUP BY k.study_id, k.participant_id, k.random_device_id
+                )
+                SELECT p.study_id, p.participant_id, coalesce(p.device_type, '${SourceDeviceType.None}') AS device_type,
+                       p.random_device_id,
+                       (enrollment.study_id IS NULL OR enrollment.enrolled_at IS NOT NULL) AND
+                           greatest(p.updated_at, enrollment.enrolled_at) < now() - p.grace AS grace_elapsed
+                FROM sources p LEFT JOIN enrollment USING(study_id, participant_id, random_device_id)
+            """.trimIndent()
+        }
 
         /** A storage stage holding research rows, and the predicate selecting the accepted ones. */
         private data class ResearchStore(val table: String, val acceptedRows: String = "true")
@@ -87,25 +116,38 @@ public open class StudyComplianceService(
             SourceDeviceType.Ios to listOf(ResearchStore(ChroniclePostgresTables.IOS_SCREEN_TIME_USAGE.name)),
         )
 
-        /**
-         * The one rule for upload compliance on every platform: the participants with a research row the
-         * server received inside their study's no-data window. Receipt, not capture: a phone that was
-         * offline and drains old captures today is compliant. Ingestion already enforces module consent.
-         */
+        private val ANDROID_APP_USAGE_STORES = listOf(
+            ResearchStore(PostgresEventTables.CHRONICLE_USAGE_EVENTS.name, "app_package_name <> 'android'"),
+            ResearchStore(ChroniclePostgresTables.UPLOAD_BUFFER.name, """
+                upload_type = '${UploadType.Android}' AND EXISTS (
+                    SELECT 1 FROM jsonb_array_elements(data) event WHERE event #>> '{app_package_name,value}' <> 'android'
+                )
+            """.trimIndent()),
+        )
+
+        /** An old capture received recently counts as an upload. iOS receipts retain their device scope. */
         internal fun recentResearchUploadsSql(
             platform: SourceDeviceType,
             settings: Map<UUID, Map<StudySettingType, StudySetting>>,
-        ): String = RESEARCH_STORES.getValue(platform).joinToString(" UNION ") { store ->
+            androidAppUsageOnly: Boolean = false,
+        ): String {
             val windows = settings.keys.joinToString(" OR ") { studyId ->
-                val window = getDurationPolicy(studyId, settings)
-                "(${PostgresEventColumns.STUDY_ID.name} = '$studyId' AND ${PostgresColumns.UPLOADED_AT.name} >= now() - " +
-                    "'${window.years} years ${window.months} months ${window.days} days'::interval)"
+                "(study_id = '$studyId' AND uploaded_at >= now() - ${receiptInterval(studyId, settings)})"
             }
-            """
-            SELECT DISTINCT ${PostgresEventColumns.STUDY_ID.name}::text AS ${PostgresEventColumns.STUDY_ID.name}, ${PostgresEventColumns.PARTICIPANT_ID.name}
-            FROM ${store.table}
-            WHERE ${store.acceptedRows} AND ($windows)
-            """.trimIndent()
+            val deviceColumn = if (platform == SourceDeviceType.Ios) ", random_device_id" else ""
+            val stores = if (androidAppUsageOnly) ANDROID_APP_USAGE_STORES else RESEARCH_STORES.getValue(platform)
+            return stores.joinToString(" UNION ") { store ->
+                """
+                SELECT DISTINCT study_id::text AS study_id, participant_id$deviceColumn
+                FROM ${store.table}
+                WHERE ${store.acceptedRows} AND ($windows)
+                """.trimIndent()
+            }
+        }
+
+        private fun receiptInterval(studyId: UUID, settings: Map<UUID, Map<StudySettingType, StudySetting>>): String {
+            val window = getDurationPolicy(studyId, settings)
+            return "'${window.years} years ${window.months} months ${window.days} days'::interval"
         }
 
         public fun getDurationPolicy(
@@ -123,10 +165,10 @@ public open class StudyComplianceService(
         val safeOffset = com.openlattice.chronicle.util.PaginationDefaults.clampOffset(offset)
         val settings = getVisibleStudySettings(listOf(studyId))
         if (settings.isEmpty()) return com.openlattice.chronicle.study.StudyCompliancePage(emptyMap(), null)
-        val candidates = getActiveStudyParticipants(settings.keys, safeLimit + 1, safeOffset)
-        val participantIds = candidates.values.flatMap { it[studyId].orEmpty() }.toSortedSet()
+        val candidates = getActiveStudyParticipants(settings, safeLimit + 1, safeOffset)
+        val participantIds = candidates.map { it.participantId }.toSortedSet()
         val selected = participantIds.take(safeLimit).toSet()
-        val page = candidates.mapValues { (_, studies) -> studies.mapValues { (_, ids) -> ids.intersect(selected) } }
+        val page = candidates.filter { it.participantId in selected }
         return com.openlattice.chronicle.study.StudyCompliancePage(
             complianceViolations(settings, page),
             if (participantIds.size > safeLimit) safeOffset.toLong() + safeLimit else null,
@@ -151,133 +193,83 @@ public open class StudyComplianceService(
             return mapOf()
         }
 
-        return complianceViolations(enabledStudiesSettings, getActiveStudyParticipants(enabledStudiesSettings.keys))
+        return complianceViolations(enabledStudiesSettings, getActiveStudyParticipants(enabledStudiesSettings))
     }
 
     private fun complianceViolations(
-        enabledStudiesSettings: Map<UUID, Map<StudySettingType, StudySetting>>,
-        activeParticipants: Map<SourceDeviceType, Map<UUID, Set<String>>>,
-    ): Map<UUID, Map<String, List<ComplianceViolation>>> = activeParticipants.flatMap { (sourceDeviceType, participants) ->
-            when (sourceDeviceType) {
-                SourceDeviceType.Android, SourceDeviceType.Ios -> getStudyParticipantsWithoutRecentUploads(
-                    recentResearchUploadsSql(sourceDeviceType, enabledStudiesSettings),
-                    enabledStudiesSettings,
-                    participants,
-                    sourceDeviceType
-                ).asSequence()
-
-                SourceDeviceType.None -> getStudyParticipantsWithoutEnrolledDevices(
-                    enabledStudiesSettings,
-                    participants
-                ).asSequence()
-            }
+        settings: Map<UUID, Map<StudySettingType, StudySetting>>,
+        activeParticipants: List<ParticipantSource>,
+    ): Map<UUID, Map<String, List<ComplianceViolation>>> {
+        val ready = activeParticipants.filter { it.graceElapsed }.groupBy { it.platform }
+        val (androidUsage, androidOther) = ready[SourceDeviceType.Android].orEmpty().partition { source ->
+            val collection = settings.getValue(source.studyId)[StudySettingType.DataCollection] as? AndroidDataCollectionSetting
+            CollectionModuleId.USAGE_EVENTS in collection?.effectiveRequiredModuleIds().orEmpty()
         }
-            .groupBy({ it.key }, { it.value })
-            .mapValues { participantViolations ->
-                participantViolations.value.flatMap { it.entries }.groupBy({ it.key }, { it.value })
+        val missing = missingReceipts(ready[SourceDeviceType.Ios].orEmpty(), settings) +
+            missingReceipts(androidUsage, settings, androidAppUsageOnly = true) +
+            missingReceipts(androidOther, settings) +
+            ready[SourceDeviceType.None].orEmpty().map {
+                it to ComplianceViolation(ViolationReason.NOT_ENROLLED, "No device is enrolled for this participant.")
             }
-
-    private fun getStudyParticipantsWithoutEnrolledDevices(
-        enabledStudiesSettings: Map<UUID, Map<StudySettingType, StudySetting>>,
-        activeParticipants: Map<UUID, Set<String>>,
-    ): Map<UUID, Map<String, ComplianceViolation>> {
-
-        return activeParticipants.mapValues { (studyId, participants) ->
-            val violation = ComplianceViolation(
-                ViolationReason.NOT_ENROLLED,
-                buildDescriptionNotEnrolled(studyId, getDurationPolicy(studyId, enabledStudiesSettings))
-            )
-            participants.associateWith { violation }
+        return missing.groupBy { it.first.studyId }.mapValues { (_, entries) ->
+            entries.groupBy({ it.first.participantId }, { it.second })
         }
     }
 
-    private fun getStudyParticipantsWithoutRecentUploads(
-        sql: String,
-        enabledStudiesSettings: Map<UUID, Map<StudySettingType, StudySetting>>,
-        activeParticipants: Map<UUID, Set<String>>,
-        sourceDeviceType: SourceDeviceType,
-    ): Map<UUID, Map<String, ComplianceViolation>> {
-        val studyParticipants = mutableMapOf<UUID, MutableSet<String>>()
-        val participants = activeParticipants.values.flatten().toSet()
-        if (participants.isEmpty()) return emptyMap()
-        // Restrict receipt materialization to the source participant page before collecting rows.
-        BasePostgresIterable(
+    private fun missingReceipts(
+        sources: List<ParticipantSource>,
+        settings: Map<UUID, Map<StudySettingType, StudySetting>>,
+        androidAppUsageOnly: Boolean = false,
+    ): List<Pair<ParticipantSource, ComplianceViolation>> {
+        val platform = sources.firstOrNull()?.platform ?: return emptyList()
+        val studyIds = sources.map { it.studyId }.toSet()
+        val participants = sources.map { it.participantId }.toSet()
+        val sql = recentResearchUploadsSql(platform, settings.filterKeys { it in studyIds }, androidAppUsageOnly)
+        val recent = BasePostgresIterable(
             PreparedStatementHolderSupplier(
                 storageResolver.getEventStorageWithFlavor(),
                 "SELECT * FROM ($sql) receipts WHERE participant_id = ANY(?)",
             ) { statement -> statement.setArray(1, PostgresArrays.createTextArray(statement.connection, participants)) }
-        ) { rs ->
-            UUID.fromString(rs.getString(PostgresEventColumns.STUDY_ID.name)) to rs.getString(PostgresEventColumns.PARTICIPANT_ID.name)
-        }
-            .forEach { (studyId, participantId) ->
-                studyParticipants.getOrPut(studyId) { mutableSetOf() }.add(participantId)
-            }
-
-        //Take all active participants and remove any who have recently uploaded data.
-        return activeParticipants.mapValues { (studyId, participantIds) ->
-            val violation = ComplianceViolation(
-                ViolationReason.NO_RECENT_DATA_UPLOADED,
-                buildDescriptionNoUploads(studyId, getDurationPolicy(studyId, enabledStudiesSettings), sourceDeviceType)
+        ) { rows ->
+            ReceiptScope(
+                UUID.fromString(rows.getString("study_id")),
+                rows.getString("participant_id"),
+                if (platform == SourceDeviceType.Ios) rows.getObject("random_device_id", UUID::class.java) else null,
             )
-
-            (participantIds - (studyParticipants[studyId] ?: emptySet()).toSet())
-                .associateWith { violation }
-
+        }.toSet()
+        return sources.distinctBy { it.receiptScope() }.filter { it.receiptScope() !in recent }.map { source ->
+            val stream = when {
+                platform == SourceDeviceType.Ios -> "Screen Time for iOS device ${source.deviceId}"
+                androidAppUsageOnly -> "Android app usage"
+                else -> "Android research data"
+            }
+            val window = getDurationPolicy(source.studyId, settings)
+            source to ComplianceViolation(
+                ViolationReason.NO_RECENT_DATA_UPLOADED,
+                "$stream has no server receipt within the last ${window.years} years ${window.months} months ${window.days} days.",
+            )
         }
     }
+
+    private fun ParticipantSource.receiptScope(): ReceiptScope =
+        ReceiptScope(studyId, participantId, deviceId.takeIf { platform == SourceDeviceType.Ios })
 
     private fun getActiveStudyParticipants(
-        studyFilter: Set<UUID>, limit: Int = Int.MAX_VALUE, offset: Int = 0,
-    ): Map<SourceDeviceType, Map<UUID, Set<String>>> {
-        val studyParticipants = mutableMapOf<SourceDeviceType, MutableMap<UUID, MutableSet<String>>>()
-        BasePostgresIterable(
-            StreamingReadTransaction(
-                storageResolver.getPlatformStorage(),
-                ACTIVE_PARTICIPANTS,
-                1024
-            ) { ps ->
-                ps.setArray(1, PostgresArrays.createUuidArray(ps.connection, studyFilter))
-                ps.setInt(2, limit)
-                ps.setInt(3, offset)
-            }
-        ) { rs ->
-            Triple(
-                ResultSetAdapters.deviceTypes(rs),
-                rs.getObject(
-                    STUDY_ID.name,
-                    UUID::class.java
-                ),
-                rs.getString(PARTICIPANT_ID.name)
-            )
+        settings: Map<UUID, Map<StudySettingType, StudySetting>>, limit: Int = Int.MAX_VALUE, offset: Int = 0,
+    ): List<ParticipantSource> = BasePostgresIterable(
+        StreamingReadTransaction(storageResolver.getPlatformStorage(), activeParticipantSourcesSql(settings), 1024) {
+            it.setInt(1, limit)
+            it.setInt(2, offset)
         }
-            .forEach { (sourceDeviceTypes, studyId, participantId) ->
-                sourceDeviceTypes.forEach { sourceDeviceType ->
-                    studyParticipants
-                        .getOrPut(sourceDeviceType) { mutableMapOf() }
-                        .getOrPut(studyId) { mutableSetOf() }.add(participantId)
-                }
-            }
-        return studyParticipants
-    }
-
-    private fun buildDescriptionNotEnrolled(
-        studyId: UUID,
-        studyDuration: StudyDuration
-    ): String {
-        return """
-            Study policy for $studyId requires enrollment within the last ${studyDuration.years} years ${studyDuration.months} months ${studyDuration.days} days.
-        """.trimIndent()
-    }
-
-    private fun buildDescriptionNoUploads(
-        studyId: UUID,
-        studyDuration: StudyDuration,
-        sourceDeviceType: SourceDeviceType
-    ): String {
-        return """
-            Study policy for $studyId requires ${sourceDeviceType.name} research data received within the last ${studyDuration.years} years ${studyDuration.months} months ${studyDuration.days} days.
-        """.trimIndent()
-    }
+    ) { rows ->
+        ParticipantSource(
+            rows.getObject(STUDY_ID.name, UUID::class.java),
+            rows.getString(PARTICIPANT_ID.name),
+            SourceDeviceType.valueOf(rows.getString("device_type")),
+            rows.getObject("random_device_id", UUID::class.java),
+            rows.getBoolean("grace_elapsed"),
+        )
+    }.toList()
 
     // reason: vararg Hazelcast Predicates.in API requires the spread; studyId arrays are small
     @Suppress("SpreadOperator")
@@ -286,7 +278,8 @@ public open class StudyComplianceService(
             studies.values(Predicates.`in`<UUID, Study>("__key", *studyIds.toTypedArray()))
         }
         return quarantineAwareStudies.filterVisible(candidates).associateBy({ it.id }, {
-            it.settings + (StudySettingType.Notifications to
+            collectionSettingsForFeatures(it.settings, it.modules.keys.map { feature -> feature.name }.toSet()) +
+                (StudySettingType.Notifications to
                 (it.settings[StudySettingType.Notifications] ?: StudyNotificationSettings("", it.title)))
         })
     }

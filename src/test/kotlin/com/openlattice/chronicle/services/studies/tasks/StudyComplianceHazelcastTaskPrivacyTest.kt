@@ -11,7 +11,7 @@ import org.junit.Test
 
 class StudyComplianceHazelcastTaskPrivacyTest {
     private val notificationSettings = StudySettings(mapOf(StudySettingType.Notifications to
-        StudyNotificationSettings("", "test", notifyResearchers = true)))
+        StudyNotificationSettings("", "test", notifyResearchers = true, researcherPhoneNumbers = " +15555550100, ")))
 
     @Test fun defaultSettingsDoNotSendNotificationsForEvaluatedViolations() {
         val studyId = java.util.UUID.randomUUID()
@@ -28,7 +28,7 @@ class StudyComplianceHazelcastTaskPrivacyTest {
     }
 
     @Test
-    fun researcherMessagesCarryOnlyTheParticipantWhoseScopeIsPersisted() {
+    fun researcherMessagesKeepParticipantScopeInsideTheServerAndPointToCompliance() {
         val studyId = java.util.UUID.randomUUID()
         val studies = org.mockito.kotlin.mock<com.openlattice.chronicle.services.studies.StudyManager>()
         org.mockito.kotlin.whenever(studies.getStudy(studyId)).thenReturn(
@@ -53,9 +53,10 @@ class StudyComplianceHazelcastTaskPrivacyTest {
         )))
         org.junit.Assert.assertEquals(setOf("subject-one", "subject-two"), captured.map { it.participantId }.toSet())
         captured.forEach { notice ->
-            assertTrue(notice.message.contains(notice.participantId))
-            val other = if (notice.participantId == "subject-one") "subject-two" else "subject-one"
-            assertFalse(notice.message.contains(other))
+            assertTrue(notice.message.contains("Compliance report"))
+            assertFalse(notice.message.contains("subject-"))
+            assertFalse(notice.message.contains("detail"))
+            org.junit.Assert.assertEquals(setOf("+15555550100"), notice.phoneNumbers)
         }
     }
 
@@ -96,7 +97,10 @@ class StudyComplianceHazelcastTaskPrivacyTest {
             org.mockito.kotlin.any(), org.mockito.kotlin.any(), org.mockito.kotlin.any())).thenAnswer { throw java.sql.SQLException("insert failed") }
         val dependencies = StudyComplianceHazelcastTaskDependencies(org.mockito.kotlin.mock(), studies, storage, notifications)
         val task = object : StudyComplianceHazelcastTask() { override fun getDependency() = dependencies }
-        org.junit.Assert.assertThrows(java.sql.SQLException::class.java) { task.notifyNonCompliantStudies(mapOf(study to emptyMap())) }
+        org.junit.Assert.assertThrows(java.sql.SQLException::class.java) {
+            task.notifyNonCompliantStudies(mapOf(study to mapOf("subject" to
+                listOf(ComplianceViolation(ViolationReason.NO_RECENT_DATA_UPLOADED, "missing upload")))))
+        }
         org.mockito.kotlin.verify(connection).rollback()
         org.mockito.kotlin.verify(connection, org.mockito.kotlin.never()).commit()
     }

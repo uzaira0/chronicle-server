@@ -15,6 +15,7 @@ import com.openlattice.chronicle.ids.HazelcastIdGenerationService
 import com.openlattice.chronicle.ids.IdConstants
 import com.openlattice.chronicle.notifications.DeliveryType
 import com.openlattice.chronicle.notifications.NotificationStatus
+import com.openlattice.chronicle.notifications.NotificationType
 import com.openlattice.chronicle.notifications.ParticipantNotification
 import com.openlattice.chronicle.postgres.ResultSetAdapters
 import com.openlattice.chronicle.services.candidates.CandidateService
@@ -219,6 +220,7 @@ public open class NotificationService(
                 }
             }.flatten().toList()
         logger.info("Queueing batch of ${notifications.size} of notifications")
+        if (notifications.isEmpty()) return 0
         val ownsTransaction = connection.autoCommit
         return connection.withTransaction(ownsTransaction = ownsTransaction) {
             DeletionStudyFence.shared(connection, studyId)
@@ -226,8 +228,15 @@ public open class NotificationService(
                 listOf("jobs", "notifications").sortedWith(DeletionTableLockOrder.comparator)
                     .forEach { statement.execute("LOCK TABLE public.$it IN ROW EXCLUSIVE MODE") }
             }
-            insertNotifications(connection, notifications, principal)
-            notifications.forEach {
+            val compliance = NotificationType.PASSIVE_DATA_COLLECTION_COMPLIANCE
+            val recentRecipients = if (notifications.any { it.notificationType == compliance }) {
+                recentComplianceRecipients(connection, studyId)
+            } else emptySet()
+            val queued = notifications.filter { notice ->
+                notice.notificationType != compliance || (notice.participantId to notice.destination) !in recentRecipients
+            }
+            insertNotifications(connection, queued, principal)
+            queued.forEach {
                 jobService.createJob(
                     connection,
                     ChronicleJob(
@@ -239,7 +248,24 @@ public open class NotificationService(
                 )
             }
             if (ownsTransaction) connection.commit()
-            notifications.size
+            queued.size
+        }
+    }
+
+    private fun recentComplianceRecipients(connection: Connection, studyId: UUID): Set<Pair<String, String>> {
+        // Serialize checks and inserts so a scheduled scan and a manual trigger do not both notify.
+        connection.prepareStatement("SELECT pg_advisory_xact_lock(hashtextextended('chronicle-compliance:' || ?::text, 0))")
+            .use { statement -> statement.setObject(1, studyId); statement.execute() }
+        return connection.prepareStatement("""
+            SELECT participant_id, destination FROM notifications
+            WHERE study_id = ? AND notification_type = ? AND delivery_type = 'SMS'
+              AND created_at >= now() - interval '12 hours'
+        """.trimIndent()).use { statement ->
+            statement.setObject(1, studyId)
+            statement.setString(2, NotificationType.PASSIVE_DATA_COLLECTION_COMPLIANCE.name)
+            statement.executeQuery().use { rows ->
+                buildSet { while (rows.next()) add(rows.getString(1) to rows.getString(2)) }
+            }
         }
     }
 

@@ -30,8 +30,18 @@ class StudyComplianceTests : ChronicleServerTests() {
         val device = TestDataFactory.androidDevice()
         val enrolled = enrollUsageFixture(studyId, participant.participantId, device)
 
+        Assert.assertTrue(clientUser1.studyComplianceApi.getStudyComplianceViolations(studyId).isEmpty())
+        hds.connection.use { connection ->
+            for ((table, timestamp) in listOf("study_participants" to "updated_at", "api_keys" to "created_at")) {
+                connection.prepareStatement(
+                    "UPDATE $table SET $timestamp = now() - interval '2 days' WHERE study_id = ? AND participant_id = ?",
+                ).use {
+                    it.setObject(1, studyId); it.setString(2, participant.participantId); it.executeUpdate()
+                }
+            }
+        }
         val violations = clientUser1.studyComplianceApi.getStudyComplianceViolations(studyId)
-        Assert.assertTrue("An enrolled Android device without uploads violates the default upload policy",
+        Assert.assertTrue("An enrolled Android device without uploads violates the default policy after one day",
             violations.getValue(studyId).getValue(participant.participantId).any { it.reason == ViolationReason.NO_RECENT_DATA_UPLOADED })
 
         // A phone back from 30 days offline drains old captures today: the server's receipt makes it compliant,
