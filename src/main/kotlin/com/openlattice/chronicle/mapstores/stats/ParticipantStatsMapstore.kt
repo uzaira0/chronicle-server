@@ -53,6 +53,9 @@ public open class ParticipantStatsMapstore(hds: HikariDataSource) : AbstractBase
     // A delayed pre-owner cache value must not overwrite the owner's newly committed dates.
     override fun prepareInsert(connection: Connection): PreparedStatement = connection.prepareStatement(MERGE_SQL)
 
+    override fun buildSelectByKeyQuery(): String =
+        "SELECT $RECEIPT_GUARDED_STATS_COLUMNS FROM participant_stats WHERE study_id = ? AND participant_id = ?"
+
     internal fun readUsing(connection: Connection, key: ParticipantKey): ParticipantStats? = loadUsing(key, connection)
 
     internal fun mergeUsing(connection: Connection, stats: ParticipantStats) {
@@ -283,19 +286,29 @@ public open class ParticipantStatsMapstore(hds: HikariDataSource) : AbstractBase
     internal companion object {
         internal const val RECEIPT_TIME_SQL = "SELECT now()"
 
+        private fun credibleReceipt(column: String): String = "CASE WHEN $column <= statement_timestamp() THEN $column END"
+
+        internal val RECEIPT_GUARDED_STATS_COLUMNS = PARTICIPANT_STATS.columns.joinToString { column ->
+            when (column) {
+                ANDROID_LAST_PING, IOS_LAST_PING -> "${credibleReceipt(column.name)} AS ${column.name}"
+                else -> column.name
+            }
+        }
+
         private enum class Merge(val sql: (current: String, incoming: String) -> String) {
             UNION({ current, incoming -> "ARRAY(SELECT DISTINCT day FROM unnest($current || $incoming) day)" }),
             EARLIEST({ current, incoming -> "LEAST($current, $incoming)" }),
             LATEST({ current, incoming -> "GREATEST($current, $incoming)" }),
+            LATEST_RECEIPT({ current, incoming -> "GREATEST(${credibleReceipt(current)}, ${credibleReceipt(incoming)})" }),
         }
 
         /** Every stats column states how a delayed cache write merges with the stored row. */
         private val MERGE_RULES = mapOf(
-            ANDROID_LAST_PING to Merge.LATEST,
+            ANDROID_LAST_PING to Merge.LATEST_RECEIPT,
             ANDROID_FIRST_DATE to Merge.EARLIEST,
             ANDROID_LAST_DATE to Merge.LATEST,
             ANDROID_UNIQUE_DATES to Merge.UNION,
-            IOS_LAST_PING to Merge.LATEST,
+            IOS_LAST_PING to Merge.LATEST_RECEIPT,
             IOS_FIRST_DATE to Merge.EARLIEST,
             IOS_LAST_DATE to Merge.LATEST,
             IOS_UNIQUE_DATES to Merge.UNION,

@@ -2,6 +2,7 @@ package com.openlattice.chronicle.mapstores.stats
 
 import com.geekbeast.rhizome.hazelcast.processors.AbstractRhizomeEntryProcessor
 import com.openlattice.chronicle.participants.ParticipantStats
+import java.time.OffsetDateTime
 
 /**
  *
@@ -19,18 +20,21 @@ internal fun mergeParticipantStats(
     current: ParticipantStats?,
     statsToMerge: ParticipantStats,
 ): ParticipantStats {
+    val at = OffsetDateTime.now()
+    val androidLastPing = latestReceipt(current?.androidLastPing, statsToMerge.androidLastPing, at)
+    val iosLastPing = latestReceipt(current?.iosLastPing, statsToMerge.iosLastPing, at)
     if (current == null) {
-        return statsToMerge
+        return statsToMerge.copy(androidLastPing = androidLastPing, iosLastPing = iosLastPing)
     }
 
     return ParticipantStats(
         studyId = current.studyId,
         participantId = current.participantId,
-        androidLastPing = maxOrFirstNotNull(current.androidLastPing, statsToMerge.androidLastPing),
+        androidLastPing = androidLastPing,
         androidFirstDate = minOrFirstNotNull(current.androidFirstDate, statsToMerge.androidFirstDate),
         androidLastDate = maxOrFirstNotNull(current.androidLastDate, statsToMerge.androidLastDate),
         androidUniqueDates = current.androidUniqueDates + statsToMerge.androidUniqueDates,
-        iosLastPing = maxOrFirstNotNull(current.iosLastPing, statsToMerge.iosLastPing),
+        iosLastPing = iosLastPing,
         iosFirstDate = minOrFirstNotNull(current.iosFirstDate, statsToMerge.iosFirstDate),
         iosLastDate = maxOrFirstNotNull(current.iosLastDate, statsToMerge.iosLastDate),
         iosUniqueDates = current.iosUniqueDates + statsToMerge.iosUniqueDates,
@@ -39,6 +43,9 @@ internal fun mergeParticipantStats(
         tudUniqueDates = current.tudUniqueDates + statsToMerge.tudUniqueDates,
     )
 }
+
+private fun latestReceipt(first: OffsetDateTime?, second: OffsetDateTime?, at: OffsetDateTime): OffsetDateTime? =
+    maxOrFirstNotNull(first?.takeUnless { it.isAfter(at) }, second?.takeUnless { it.isAfter(at) })
 
 private fun <T : Comparable<T>> minOrFirstNotNull(a: T?, b: T?): T? =
     when {

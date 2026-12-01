@@ -75,30 +75,25 @@ class StudyCompliancePaginationCollationTest {
                 Triple("android", "Android", UUID.randomUUID()), Triple("buffered", "Android", UUID.randomUUID()),
                 Triple("new", "Android", UUID.randomUUID()), Triple("fresh", "Android", UUID.randomUUID()),
             )
-            for ((participant, platform, device) in devices) {
-                connection.prepareStatement("""INSERT INTO devices
-                    (study_id, random_device_id, participant_id, device_type, source_device)
-                    VALUES (?, ?, ?, ?, '{}'::jsonb)""").use {
-                    it.setObject(1, study.id); it.setObject(2, device); it.setString(3, participant); it.setString(4, platform)
-                    assertEquals(1, it.executeUpdate())
-                }
-            }
+            seedDevices(connection, study.id, devices)
             connection.prepareStatement("""INSERT INTO ios_screen_time_usage
                 (study_id, participant_id, random_device_id, record_id, row_kind, captured_at, observation_start,
-                 observation_end, timezone, app_name, duration_seconds)
+                 observation_end, timezone, app_name, duration_seconds, uploaded_at)
                 VALUES (?, 'ios', ?, gen_random_uuid(), 'application', now(), now() - interval '4 days 1 hour',
-                    now() - interval '4 days', 'UTC', 'Synthetic', 60)""").use {
-                it.setObject(1, study.id); it.setObject(2, workingIos); assertEquals(1, it.executeUpdate())
+                    now() - interval '4 days', 'UTC', 'Synthetic', 60, now()),
+                       (?, 'ios', ?, gen_random_uuid(), 'application', now(), now() - interval '4 days 1 hour',
+                    now() - interval '4 days', 'UTC', 'Synthetic', 60, now() + interval '300 days')""").use {
+                it.setObject(1, study.id); it.setObject(2, workingIos)
+                it.setObject(3, study.id); it.setObject(4, silentIos); assertEquals(2, it.executeUpdate())
             }
-            connection.prepareStatement("""INSERT INTO android_sensor_data
-                (study_id, participant_id, sample_id, sensor_type, sample_timestamp, timezone, random_device_id)
-                VALUES (?, 'android', gen_random_uuid(), 'accelerometer', now(), 'UTC', gen_random_uuid())""").use {
-                it.setObject(1, study.id); assertEquals(1, it.executeUpdate())
-            }
+            seedAndroidSensorReceipt(connection, study.id)
+            assertIosStatusExcludesFutureReceipt(connection, study.id)
             connection.prepareStatement("""INSERT INTO upload_buffer (study_id, participant_id, data, uploaded_at, upload_type, random_device_id)
                 VALUES (?, 'buffered', '[{"app_package_name":{"value":"org.example.fixture"}}]'::jsonb,
-                    now(), 'Android', gen_random_uuid())""").use {
-                it.setObject(1, study.id); assertEquals(1, it.executeUpdate())
+                    now(), 'Android', gen_random_uuid()),
+                       (?, 'new', '[{"app_package_name":{"value":"org.example.fixture"}}]'::jsonb,
+                    now() + interval '300 days', 'Android', gen_random_uuid())""").use {
+                it.setObject(1, study.id); it.setObject(2, study.id); assertEquals(2, it.executeUpdate())
             }
         }
         HikariDataSource(HikariConfig().apply {
@@ -117,6 +112,40 @@ class StudyCompliancePaginationCollationTest {
             assertTrue(findings.getValue("ios").single().description.contains(silentIos.toString()))
             assertTrue(findings.getValue("android").single().description.contains("Android app usage"))
             assertEquals(ViolationReason.NO_RECENT_DATA_UPLOADED, findings.getValue("new").single().reason)
+        }
+    }
+
+    private fun seedAndroidSensorReceipt(connection: Connection, studyId: UUID) {
+        connection.prepareStatement("""INSERT INTO android_sensor_data
+            (study_id, participant_id, sample_id, sensor_type, sample_timestamp, timezone, random_device_id)
+            VALUES (?, 'android', gen_random_uuid(), 'accelerometer', now(), 'UTC', gen_random_uuid())""").use {
+            it.setObject(1, studyId); assertEquals(1, it.executeUpdate())
+        }
+    }
+
+    private fun assertIosStatusExcludesFutureReceipt(connection: Connection, studyId: UUID) {
+        connection.prepareStatement(com.openlattice.chronicle.controllers.StudyController.GET_IOS_UPLOAD_STATUS_SQL).use {
+            it.setObject(1, studyId); it.setInt(2, 10); it.setInt(3, 0)
+            it.executeQuery().use { rows ->
+                assertTrue(rows.next())
+                assertEquals(2L, rows.getLong("committed_rows"))
+                val receipt = rows.getObject("last_committed_at", java.time.OffsetDateTime::class.java)
+                assertTrue(receipt.isBefore(java.time.OffsetDateTime.now().plusSeconds(1)))
+            }
+        }
+    }
+
+    private fun seedDevices(connection: Connection, studyId: UUID, devices: List<Triple<String, String, UUID>>) {
+        connection.prepareStatement("""INSERT INTO devices
+            (study_id, random_device_id, participant_id, device_type, source_device)
+            VALUES (?, ?, ?, ?, '{}'::jsonb)""").use { statement ->
+            for ((participant, platform, device) in devices) {
+                statement.setObject(1, studyId)
+                statement.setObject(2, device)
+                statement.setString(3, participant)
+                statement.setString(4, platform)
+                assertEquals(1, statement.executeUpdate())
+            }
         }
     }
 

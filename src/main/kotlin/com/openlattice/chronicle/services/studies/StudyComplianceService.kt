@@ -132,7 +132,7 @@ public open class StudyComplianceService(
             androidAppUsageOnly: Boolean = false,
         ): String {
             val windows = settings.keys.joinToString(" OR ") { studyId ->
-                "(study_id = '$studyId' AND uploaded_at >= now() - ${receiptInterval(studyId, settings)})"
+                "(study_id = '$studyId' AND uploaded_at BETWEEN now() - ${receiptInterval(studyId, settings)} AND now())"
             }
             val deviceColumn = if (platform == SourceDeviceType.Ios) ", random_device_id" else ""
             val stores = if (androidAppUsageOnly) ANDROID_APP_USAGE_STORES else RESEARCH_STORES.getValue(platform)

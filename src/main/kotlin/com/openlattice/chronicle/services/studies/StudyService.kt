@@ -33,6 +33,7 @@ import com.openlattice.chronicle.i18n.Messages
 import com.openlattice.chronicle.ids.HazelcastIdGenerationService
 import com.openlattice.chronicle.ids.IdConstants
 import com.openlattice.chronicle.mapstores.stats.ParticipantStatsCache
+import com.openlattice.chronicle.mapstores.stats.ParticipantStatsMapstore.Companion.RECEIPT_GUARDED_STATS_COLUMNS
 import com.openlattice.chronicle.notifications.DeliveryType
 import com.openlattice.chronicle.notifications.NotificationType
 import com.openlattice.chronicle.notifications.ParticipantNotification
@@ -578,14 +579,13 @@ public open class StudyService(
 
         private val SELECT_STUDY_ID_SQL = "SELECT ${STUDY_ID.name} FROM ${STUDIES.name} WHERE ${STUDY_ID.name} = ?"
 
-        private val PARTICIPANT_STATS_COLUMNS = PARTICIPANT_STATS.columns.joinToString { it.name }
 
         /**
          * PreparedStatement bind order
          * 1) studyId
          */
         internal val GET_STUDY_PARTICIPANT_STATS = """
-            SELECT $PARTICIPANT_STATS_COLUMNS
+            SELECT $RECEIPT_GUARDED_STATS_COLUMNS
             FROM ${PARTICIPANT_STATS.name}
             WHERE ${STUDY_ID.name} = ?
             ORDER BY ${PARTICIPANT_ID.name}

@@ -107,6 +107,51 @@ class StudyComplianceServiceQuarantineTest {
         }
     }
 
+    @Test
+    fun aCorrectedReceiptReplacesAFuturePingAndSurvivesDelayedCacheWrite() {
+        val pg = com.openlattice.chronicle.contract.ChronicleContractTestSchema.sharedPostgres
+        val study = UUID.randomUUID()
+        pg.createConnection("").use { connection ->
+            connection.withTransaction(rollbackOnSuccess = true) {
+                val corrected = connection.createStatement().use { statement ->
+                    statement.executeQuery("SELECT now()").use { rows ->
+                        check(rows.next())
+                        rows.getObject(1, java.time.OffsetDateTime::class.java)
+                    }
+                }
+                val future = corrected.plusDays(300)
+                val store = com.openlattice.chronicle.mapstores.stats.ParticipantStatsMapstore(mock())
+                val key = com.openlattice.chronicle.mapstores.stats.ParticipantKey(study, "p-future")
+                val poisoned = com.openlattice.chronicle.participants.ParticipantStats(
+                    study, "p-future", androidLastPing = future, iosLastPing = future, androidLastDate = future,
+                )
+                val repaired = poisoned.copy(androidLastPing = corrected, iosLastPing = corrected)
+                store.mergeUsing(connection, poisoned)
+                val beforeCorrection = checkNotNull(store.readUsing(connection, key))
+                assertEquals(null, beforeCorrection.androidLastPing)
+                assertEquals(null, beforeCorrection.iosLastPing)
+                assertEquals(future.toInstant(), beforeCorrection.androidLastDate?.toInstant())
+                connection.prepareStatement(StudyService.GET_STUDY_PARTICIPANT_STATS).use { statement ->
+                    statement.setObject(1, study); statement.setInt(2, 1); statement.setInt(3, 0)
+                    statement.executeQuery().use { rows ->
+                        assertTrue(rows.next())
+                        assertEquals(null, rows.getObject("android_last_ping"))
+                        assertEquals(null, rows.getObject("ios_last_ping"))
+                    }
+                }
+                store.mergeUsing(connection, repaired)
+                store.mergeUsing(connection, repaired.copy(androidLastPing = corrected.minusHours(1), iosLastPing = corrected.minusHours(1)))
+                store.mergeUsing(connection, poisoned)
+                val actual = checkNotNull(store.readUsing(connection, key))
+                assertEquals(corrected.toInstant(), actual.androidLastPing?.toInstant())
+                assertEquals(corrected.toInstant(), actual.iosLastPing?.toInstant())
+                assertEquals(future.toInstant(), actual.androidLastDate?.toInstant())
+                assertEquals(repaired, com.openlattice.chronicle.mapstores.stats.mergeParticipantStats(repaired, poisoned))
+                assertEquals(repaired, com.openlattice.chronicle.mapstores.stats.mergeParticipantStats(poisoned, repaired))
+            }
+        }
+    }
+
     /**
      * A phone offline for two days drains its backlog today: compliance follows when the server received
      * research rows, on every platform and research store, not when the phone captured them.

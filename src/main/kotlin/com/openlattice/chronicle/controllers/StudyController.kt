@@ -461,10 +461,11 @@ public open class StudyController @Inject constructor(
             LIMIT ? OFFSET ?
         """.trimIndent()
 
-        private val GET_IOS_UPLOAD_STATUS_SQL = """
+        internal val GET_IOS_UPLOAD_STATUS_SQL = """
             SELECT ${PostgresColumns.PARTICIPANT_ID.name},
                    count(*)::bigint AS committed_rows,
-                   max(${PostgresColumns.UPLOADED_AT.name}) AS last_committed_at,
+                   max(${PostgresColumns.UPLOADED_AT.name}) FILTER (WHERE ${PostgresColumns.UPLOADED_AT.name} <= now())
+                       AS last_committed_at,
                    max(${PostgresColumns.SCREEN_TIME_OBSERVATION_END.name}) AS last_observation_end_at
             FROM ${ChroniclePostgresTables.IOS_SCREEN_TIME_USAGE.name}
             WHERE ${PostgresColumns.STUDY_ID.name} = ?
