@@ -69,8 +69,8 @@ public open class AppAudioActivityUploadService(
             level = Level.INFO,
             logger = logger,
         ).use {
-            ParticipantPurgeCutoff.withPermittedBatch(
-                storageResolver.getPlatformStorage(), studyId, participantId, data, { it.timestamp },
+            ParticipantPurgeCutoff.withFullyPermittedBatch(
+                storageResolver.getPlatformStorage(), studyId, participantId, data, { it.timestamp }, "audio_activity",
             ) { connection, retained ->
                 connection.prepareStatement(INSERT_APP_AUDIO_ACTIVITY_SQL).use { ps ->
                     retained.forEach { event ->

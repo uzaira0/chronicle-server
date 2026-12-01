@@ -69,8 +69,8 @@ public open class DeviceSettingsUploadService(
             level = Level.INFO,
             logger = logger,
         ).use {
-            ParticipantPurgeCutoff.withPermittedBatch(
-                storageResolver.getPlatformStorage(), studyId, participantId, data, { it.timestamp },
+            ParticipantPurgeCutoff.withFullyPermittedBatch(
+                storageResolver.getPlatformStorage(), studyId, participantId, data, { it.timestamp }, "device_settings",
             ) { connection, retained ->
                 connection.prepareStatement(INSERT_DEVICE_SETTINGS_SQL).use { ps ->
                     retained.forEach { event ->

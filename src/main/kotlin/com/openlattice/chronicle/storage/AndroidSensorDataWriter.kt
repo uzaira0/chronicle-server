@@ -1,5 +1,6 @@
 package com.openlattice.chronicle.storage
 
+import com.fasterxml.jackson.core.type.TypeReference
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.geekbeast.mappers.mappers.ObjectMappers
 import com.openlattice.chronicle.android.AndroidSensorSample
@@ -20,10 +21,12 @@ import com.openlattice.chronicle.storage.PostgresColumns.Companion.STUDY_ID
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.UPLOADED_AT
 import java.sql.Connection
 import java.sql.PreparedStatement
+import java.sql.ResultSet
 import java.sql.SQLException
 import java.sql.Statement
 import java.sql.Types
 import java.time.OffsetDateTime
+import java.time.temporal.ChronoUnit
 import java.util.UUID
 
 /**
@@ -52,6 +55,57 @@ internal object AndroidSensorDataWriter {
         ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?::jsonb,?,COALESCE(?::timestamptz, now()))
         ON CONFLICT (${SAMPLE_ID.name}) DO NOTHING
     """.trimIndent()
+
+    private val storedSamplesSql = """
+        SELECT sample_id, sensor_type, sample_timestamp, timezone, x, y, z, w, values, accuracy
+        FROM ${ANDROID_SENSOR_DATA.name}
+        WHERE study_id = ? AND participant_id = ? AND random_device_id = ? AND sample_id = ANY(?)
+    """.trimIndent()
+    private val sensorValuesType = object : TypeReference<List<Float>>() {}
+
+    internal fun matchesStoredSamples(
+        connection: Connection,
+        studyId: UUID,
+        participantId: String,
+        randomDeviceId: UUID,
+        samples: List<AndroidSensorSample>,
+    ): Boolean {
+        if (samples.isEmpty()) return true
+        val byId = samples.associateBy(AndroidSensorSample::id)
+        val ids = connection.createArrayOf("uuid", byId.keys.toTypedArray())
+        try {
+            return connection.prepareStatement(storedSamplesSql).use { statement ->
+                statement.setObject(1, studyId)
+                statement.setString(2, participantId)
+                statement.setObject(3, randomDeviceId)
+                statement.setArray(4, ids)
+                statement.executeQuery().use { rows -> countMatchingSamples(rows, byId) == samples.size }
+            }
+        } finally {
+            ids.free()
+        }
+    }
+
+    private fun countMatchingSamples(rows: ResultSet, samples: Map<UUID, AndroidSensorSample>): Int {
+        var matches = 0
+        while (rows.next()) {
+            if (sameSample(rows, samples.getValue(rows.getObject("sample_id", UUID::class.java)))) matches++
+        }
+        return matches
+    }
+
+    private fun sameSample(row: ResultSet, sample: AndroidSensorSample): Boolean {
+        val instant = sample.timestamp.toInstant().plusNanos(500).truncatedTo(ChronoUnit.MICROS)
+        val sameCapture = row.getObject("sample_timestamp", OffsetDateTime::class.java).toInstant() == instant &&
+            row.getString("timezone") == sample.timezone && row.getString("sensor_type") == sample.sensor.name
+        val sameAxes = row.getObject("x", Float::class.javaObjectType) == sample.x &&
+            row.getObject("y", Float::class.javaObjectType) == sample.y &&
+            row.getObject("z", Float::class.javaObjectType) == sample.z &&
+            row.getObject("w", Float::class.javaObjectType) == sample.w
+        val sameReadings = row.getObject("accuracy", Int::class.javaObjectType) == sample.accuracy &&
+            mapper.readValue(row.getString("values"), sensorValuesType) == sample.values
+        return sameCapture && sameAxes && sameReadings
+    }
 
     internal fun write(
         connection: Connection,

@@ -70,8 +70,8 @@ public open class NotificationActivityUploadService(
             level = Level.INFO,
             logger = logger,
         ).use {
-            ParticipantPurgeCutoff.withPermittedBatch(
-                storageResolver.getPlatformStorage(), studyId, participantId, data, { it.timestamp },
+            ParticipantPurgeCutoff.withFullyPermittedBatch(
+                storageResolver.getPlatformStorage(), studyId, participantId, data, { it.timestamp }, "notification_activity",
             ) { connection, retained ->
                 connection.prepareStatement(INSERT_NOTIFICATION_ACTIVITY_SQL).use { ps ->
                     retained.forEach { event ->

@@ -33,6 +33,20 @@ public open class AndroidSensorDataUploadService(
         data: List<AndroidSensorSample>
     ): Int {
         requireUploadBatchSize(data.size)
+        return persist(studyId, participantId, randomDeviceId, data, requireExactReceipt = false)
+    }
+
+    internal fun uploadWithExactReceipt(studyId: UUID, participantId: String, deviceId: UUID, data: List<AndroidSensorSample>): Int =
+        persist(studyId, participantId, deviceId, data, requireExactReceipt = true)
+
+    private fun persist(
+        studyId: UUID,
+        participantId: String,
+        randomDeviceId: UUID,
+        data: List<AndroidSensorSample>,
+        requireExactReceipt: Boolean,
+    ): Int {
+        requireUploadBatchSize(data.size)
         requireUploadRow(data.all { it.values.size <= MAX_SENSOR_VALUES }) {
             "Android sensor sample contains too many values (max $MAX_SENSOR_VALUES)"
         }
@@ -58,7 +72,12 @@ public open class AndroidSensorDataUploadService(
                             randomDeviceId,
                             data,
                         )
-                        // Ack only after final-table data is durable. Retried sample ids are intentionally ignored.
+                        if (requireExactReceipt) {
+                            requireUploadRow(AndroidSensorDataWriter.matchesStoredSamples(connection, studyId, participantId, randomDeviceId, data)) {
+                                "A sensor sample conflicts with an existing sample ID"
+                            }
+                        }
+                        // The v4 receipt acknowledges exact stored samples and idempotent retries.
                         connection.commit()
                         logger.info(
                             "Committed android sensor upload - studyRef = {}, participantRef = {}, " +

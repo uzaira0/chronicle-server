@@ -57,8 +57,8 @@ public open class ConnectivityStateEventsUploadService(
             level = Level.INFO,
             logger = logger,
         ).use {
-            ParticipantPurgeCutoff.withPermittedBatch(
-                storageResolver.getPlatformStorage(), studyId, participantId, data, { it.timestamp },
+            ParticipantPurgeCutoff.withFullyPermittedBatch(
+                storageResolver.getPlatformStorage(), studyId, participantId, data, { it.timestamp }, "connectivity_state",
             ) { connection, retained ->
                 connection.prepareStatement(INSERT_CONNECTIVITY_EVENTS_SQL).use { ps ->
                     retained.forEach { event ->

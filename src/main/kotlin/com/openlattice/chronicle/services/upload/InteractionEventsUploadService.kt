@@ -83,8 +83,8 @@ public open class InteractionEventsUploadService(
             level = Level.INFO,
             logger = logger,
         ).use {
-            ParticipantPurgeCutoff.withPermittedBatch(
-                storageResolver.getPlatformStorage(), studyId, participantId, data, { it.timestamp },
+            ParticipantPurgeCutoff.withFullyPermittedBatch(
+                storageResolver.getPlatformStorage(), studyId, participantId, data, { it.timestamp }, "interaction_events",
             ) { connection, retained ->
                 val settings = checkNotNull(CollectionSettingsRepository(connection).latest(studyId)) {
                     "Interaction capture settings are unavailable"

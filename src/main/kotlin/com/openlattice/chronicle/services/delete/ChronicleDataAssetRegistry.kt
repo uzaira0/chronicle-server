@@ -1,5 +1,6 @@
 package com.openlattice.chronicle.services.delete
 
+import com.openlattice.chronicle.collection.SleepEventType
 import com.openlattice.chronicle.storage.ChroniclePostgresTables
 import com.openlattice.chronicle.storage.PostgresColumns
 import com.openlattice.chronicle.storage.PostgresEventColumns
@@ -114,7 +115,9 @@ public object ChronicleDataAssetRegistry {
         ),
         ParticipantDataAsset(
             "sleep-events", ChroniclePostgresTables.SLEEP_EVENTS.name,
-            captureTimeSql = PostgresColumns.SAMPLE_TIMESTAMP.name,
+            captureTimeSql = "CASE WHEN ${PostgresColumns.SLEEP_EVENT_TYPE.name} = '${SleepEventType.SEGMENT.name}' " +
+                "THEN to_timestamp(${PostgresColumns.SLEEP_SEGMENT_START_MILLIS.name} / 1000.0) " +
+                "ELSE ${PostgresColumns.SAMPLE_TIMESTAMP.name} END",
         ),
         ParticipantDataAsset(
             "activity-recognition", ChroniclePostgresTables.ACTIVITY_RECOGNITION_EVENTS.name,
@@ -122,7 +125,7 @@ public object ChronicleDataAssetRegistry {
         ),
         ParticipantDataAsset(
             "health-metrics", ChroniclePostgresTables.HEALTH_METRICS.name,
-            captureTimeSql = "to_timestamp(${PostgresColumns.HEALTH_END_MILLIS.name} / 1000.0)",
+            captureTimeSql = "to_timestamp(${PostgresColumns.HEALTH_START_MILLIS.name} / 1000.0)",
         ),
         ParticipantDataAsset(
             "connectivity-state", ChroniclePostgresTables.CONNECTIVITY_STATE_EVENTS.name,
@@ -130,7 +133,7 @@ public object ChronicleDataAssetRegistry {
         ),
         ParticipantDataAsset(
             "app-network-usage", ChroniclePostgresTables.APP_NETWORK_USAGE.name,
-            captureTimeSql = "to_timestamp(${PostgresColumns.APP_NETWORK_BUCKET_END_MILLIS.name} / 1000.0)",
+            captureTimeSql = "to_timestamp(${PostgresColumns.APP_NETWORK_BUCKET_START_MILLIS.name} / 1000.0)",
         ),
         ParticipantDataAsset(
             "device-settings", ChroniclePostgresTables.DEVICE_SETTINGS.name,

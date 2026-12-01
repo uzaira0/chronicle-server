@@ -2,6 +2,8 @@ package com.openlattice.chronicle.storage
 
 import com.geekbeast.mappers.mappers.ObjectMappers
 import com.fasterxml.jackson.databind.JsonNode
+import com.openlattice.chronicle.observability.ChronicleMetrics
+import com.openlattice.chronicle.services.upload.UploadRowRejectedException
 import com.openlattice.chronicle.services.upload.UploadType
 import com.openlattice.chronicle.util.JsonFields
 import com.zaxxer.hikari.HikariDataSource
@@ -83,6 +85,27 @@ internal object ParticipantPurgeCutoff {
             val result = persist(connection, retainPermitted(connection, studyId, participantId, data, collectedAt))
             if (ownsTransaction) connection.commit()
             result
+        }
+    }
+
+    fun <T, R> withFullyPermittedBatch(
+        dataSource: HikariDataSource,
+        studyId: UUID,
+        participantId: String,
+        data: List<T>,
+        firstObservedAt: (T) -> OffsetDateTime?,
+        dataType: String,
+        persist: (Connection, List<T>) -> R,
+    ): R = withPermittedBatch(dataSource, studyId, participantId, data, firstObservedAt) { connection, retained ->
+        requireResolvedCutoff(data.size - retained.size, dataType)
+        persist(connection, retained)
+    }
+
+    /** A phone timestamp can block server ingestion but cannot authorize deleting the local original. */
+    fun requireResolvedCutoff(unconfirmedRows: Int, dataType: String) {
+        if (unconfirmedRows > 0) {
+            ChronicleMetrics.uploadErrors.labels(dataType, "purge_cutoff_unconfirmed").inc(unconfirmedRows.toDouble())
+            throw UploadRowRejectedException("An observation could not be shown to start at or after the participant erasure cutoff")
         }
     }
 }

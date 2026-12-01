@@ -7,6 +7,8 @@ import com.openlattice.chronicle.storage.StorageResolver
 import com.openlattice.chronicle.storage.ParticipantPurgeCutoff
 import org.slf4j.LoggerFactory
 import org.slf4j.event.Level
+import java.time.Instant
+import java.time.ZoneOffset
 import java.util.UUID
 
 /**
@@ -65,10 +67,10 @@ public open class AppNetworkUsageUploadService(
         participantId: String,
         data: List<AndroidAppNetworkUsageEvent>,
     ) {
-        ParticipantPurgeCutoff.withPermittedBatch(
-                storageResolver.getPlatformStorage(), studyId, participantId, data, { java.time.Instant.ofEpochMilli(it.bucketEndMillis).atOffset(
-                    java.time.ZoneOffset.UTC) },
-            ) { connection, retained ->
+        ParticipantPurgeCutoff.withFullyPermittedBatch(
+            storageResolver.getPlatformStorage(), studyId, participantId, data,
+            { Instant.ofEpochMilli(it.bucketStartMillis).atOffset(ZoneOffset.UTC) }, "app_network_usage",
+        ) { connection, retained ->
             connection.prepareStatement(INSERT_APP_NETWORK_USAGE_SQL).use { ps ->
                 retained.forEach { event ->
                     ps.setObject(1, studyId)

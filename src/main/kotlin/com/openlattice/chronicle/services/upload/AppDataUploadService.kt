@@ -34,6 +34,7 @@ import com.openlattice.chronicle.storage.UsageEventStorageWriter
 import com.openlattice.chronicle.storage.DeletionStudyFence
 import com.openlattice.chronicle.storage.ErasedUsageEventFilter
 import com.openlattice.chronicle.storage.PinnedPlatformConnection
+import com.openlattice.chronicle.storage.ParticipantPurgeCutoff
 import com.openlattice.chronicle.storage.DeletionTableLockOrder
 import com.openlattice.chronicle.storage.zdtFromAndroidColumns
 import com.openlattice.chronicle.util.LogSanitizer
@@ -140,7 +141,7 @@ public open class AppDataUploadService(
                 )
 
                 val accepted = withoutUnstorableEvents(studyId, participantId, participantRef, normalizedData)
-                // Malformed rows, the capture cutoff and erasure drop events; only the stored ones are reported back.
+                // Malformed rows are omitted. A cutoff dispute aborts the request and keeps its originals retryable.
                 val stored = doWrite(studyId, participantId, randomDeviceId, mapToStorageModel(accepted), data.size, uploadedAt)
 
                 // Record upload metrics
@@ -184,6 +185,7 @@ public open class AppDataUploadService(
                     ParticipantCollectionGate(connection).requireCollectionAvailable(studyId, participantId)
                     val queued = dataList.map { UsageEventQueueEntry(studyId, participantId, it, uploadedAt) }
                     val retainedData = ErasedUsageEventFilter.retainPermitted(connection, queued).map { it.data }
+                    ParticipantPurgeCutoff.requireResolvedCutoff(queued.size - retainedData.size, "android_usage")
                     if (retainedData.isNotEmpty()) connection.prepareStatement(INSERT_USAGE_EVENTS_SQL).use { ps ->
                         ps.setObject(1, studyId)
                         ps.setString(2, participantId)

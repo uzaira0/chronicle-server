@@ -18,6 +18,7 @@ import com.openlattice.chronicle.participants.ParticipantStats
 import com.openlattice.chronicle.services.studies.StudyManager
 import com.openlattice.chronicle.services.upload.AppDataUploadService
 import com.openlattice.chronicle.services.upload.AppNetworkUsageUploadService
+import com.openlattice.chronicle.services.upload.UploadRowRejectedException
 import com.openlattice.chronicle.services.studies.AuthorizedHealthScope
 import com.openlattice.chronicle.services.upload.HealthMetricsUploadService
 import com.openlattice.chronicle.services.upload.ScreenTimeUsageEnvelope
@@ -31,6 +32,7 @@ import com.zaxxer.hikari.HikariDataSource
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -96,14 +98,17 @@ class SweepRevisionRegressionTest {
             RLSRequestContext.withSystemContext {
                 val health = AndroidHealthMetricEvent("old-health", fresh, "UTC", HealthMetricType.STEPS, 1.0, "count",
                     old.toInstant().toEpochMilli(), old.toInstant().toEpochMilli())
-                HealthMetricsUploadService(storage).upload(
-                    AuthorizedHealthScope(study, participant, UUID.randomUUID(), HealthConnectRecordType.entries.toSet()), listOf(health,
-                    health.copy(id = "fresh-health", startMillis = fresh.toInstant().toEpochMilli(), endMillis = fresh.toInstant().toEpochMilli())))
+                val healthService = HealthMetricsUploadService(storage)
+                val healthScope = AuthorizedHealthScope(study, participant, UUID.randomUUID(), HealthConnectRecordType.entries.toSet())
+                assertThrows(UploadRowRejectedException::class.java) { healthService.upload(healthScope, listOf(health)) }
+                healthService.upload(healthScope, listOf(health.copy(id = "fresh-health", startMillis = fresh.toInstant().toEpochMilli(),
+                    endMillis = fresh.toInstant().toEpochMilli())))
                 val network = AndroidAppNetworkUsageEvent("old-network", fresh, "UTC", "example.app", NetworkUsageType.WIFI, 1, 2,
                     old.toInstant().toEpochMilli(), old.plusHours(1).toInstant().toEpochMilli())
-                AppNetworkUsageUploadService(storage).upload(study, participant, listOf(network,
-                    network.copy(id = "fresh-network", bucketStartMillis = fresh.toInstant().toEpochMilli(), bucketEndMillis = fresh.plusHours(
-                        1).toInstant().toEpochMilli())))
+                val networkService = AppNetworkUsageUploadService(storage)
+                assertThrows(UploadRowRejectedException::class.java) { networkService.upload(study, participant, listOf(network)) }
+                networkService.upload(study, participant, listOf(network.copy(id = "fresh-network",
+                    bucketStartMillis = fresh.toInstant().toEpochMilli(), bucketEndMillis = fresh.plusHours(1).toInstant().toEpochMilli())))
                 // Captured after the cutoff, but the first window was measured before it.
                 val screen = screenTime(start = old, capturedAt = fresh)
                 ScreenTimeUsageUploadService(storage).upload(study, participant, UUID.randomUUID(), screenTimeEnvelope(study,

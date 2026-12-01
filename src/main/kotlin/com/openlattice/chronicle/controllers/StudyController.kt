@@ -1181,18 +1181,21 @@ public open class StudyController @Inject constructor(
             runCatching { UUID.fromString(sample.id) }.getOrNull()
                 ?: throw ResponseStatusException(HttpStatus.BAD_REQUEST, Messages.get("error.request.invalidParameters"))
         }
+        requireUploadRow(ids.size == data.size) { "Duplicate battery sample IDs" }
         return try {
-            // A batch the participant's decisions refuse is reported discarded, never re-sent.
-            val (count, receipt) = collectionWriteOrReject(realStudyId, participantId, randomDeviceId, "battery telemetry upload") {
+            val receipt = collectionWriteOrReject(realStudyId, participantId, randomDeviceId, "battery telemetry upload") {
                 participantCollectionAcknowledgmentService.withCollectionUploadRecheck(
                     uploadRequest(realStudyId, participantId, randomDeviceId, settingsVersion, decisionSeq),
                     setOf(CollectionModuleId.BATTERY_TELEMETRY), allowPartial = true,
                 ) { authorization ->
                     if (CollectionModuleId.BATTERY_TELEMETRY !in authorization.acceptedModules) {
-                        0 to UploadReceipt(emptySet(), ids, authorization.settingsVersion)
-                    } else webhookService.withDataSubmission(realStudyId, participantId, ParticipantDataType.BatteryTelemetry) {
-                        batteryTelemetryUploadService.upload(realStudyId, participantId, randomDeviceId, data)
-                    } to UploadReceipt(ids, emptySet(), authorization.settingsVersion)
+                        UploadReceipt(emptySet(), ids, authorization.settingsVersion)
+                    } else {
+                        webhookService.withDataSubmission(realStudyId, participantId, ParticipantDataType.BatteryTelemetry) {
+                            batteryTelemetryUploadService.uploadWithExactReceipt(realStudyId, participantId, randomDeviceId, data)
+                        }
+                        UploadReceipt(ids, emptySet(), authorization.settingsVersion)
+                    }
                 }
             }
             auditService.logWithContext {
@@ -1205,7 +1208,8 @@ public open class StudyController @Inject constructor(
                 additionalData(
                     mapOf(
                         "participantId" to participantId,
-                        "recordCount" to count,
+                        "recordCount" to receipt.acceptedIds.size,
+                        "discardedCount" to receipt.discardedIds.size,
                         "platform" to "android"
                     )
                 )
@@ -1611,7 +1615,7 @@ public open class StudyController @Inject constructor(
                     settingsVersion = uploadSettingsVersion(), decisionSeq = uploadDecisionSeq(),
                 )) { scope ->
                     webhookService.withDataSubmission(realStudyId, participantId, ParticipantDataType.HealthMetrics) {
-                        healthMetricsUploadService.upload(scope, data)
+                        healthMetricsUploadService.upload(scope, data, rejectAndroidRows = platform == "android")
                     }
                 }
             }
@@ -2049,13 +2053,15 @@ public open class StudyController @Inject constructor(
                 uploadRequest(studyId, participantId, randomDeviceId, settingsVersion, decisionSeq),
                 data.mapTo(linkedSetOf()) { SensorCollectionModules.moduleFor(it.sensor) }, allowPartial = true,
             ) { authorization ->
-                val retained = storageResolver.getPlatformStorage().connection.use { connection ->
-                    ParticipantPurgeCutoff.retainPermitted(
-                        connection, studyId, participantId, data, { it.timestamp })
+                val accepted = data.filter { SensorCollectionModules.moduleFor(it.sensor) in authorization.acceptedModules }
+                storageResolver.getPlatformStorage().connection.use { connection ->
+                    val retained = ParticipantPurgeCutoff.retainPermitted(
+                        connection, studyId, participantId, accepted, AndroidSensorSample::timestamp,
+                    )
+                    ParticipantPurgeCutoff.requireResolvedCutoff(accepted.size - retained.size, "android_sensor")
                 }
-                val accepted = retained.filter { SensorCollectionModules.moduleFor(it.sensor) in authorization.acceptedModules }
                 webhookService.withDataSubmission(studyId, participantId, ParticipantDataType.AndroidSensor) {
-                    androidSensorDataUploadService.upload(studyId, participantId, randomDeviceId, accepted)
+                    androidSensorDataUploadService.uploadWithExactReceipt(studyId, participantId, randomDeviceId, accepted)
                 }
                 val acceptedIds = accepted.mapTo(linkedSetOf()) { it.id }
                 UploadReceipt(acceptedIds, data.mapTo(linkedSetOf()) { it.id } - acceptedIds, authorization.settingsVersion)

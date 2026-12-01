@@ -2,6 +2,7 @@ package com.openlattice.chronicle.services.upload
 
 import com.openlattice.chronicle.storage.withTransaction
 import com.openlattice.chronicle.storage.ParticipantCollectionGate
+import com.openlattice.chronicle.storage.ParticipantPurgeCutoff
 
 import com.openlattice.chronicle.android.UploadReceipt
 import com.openlattice.chronicle.collection.AndroidUploadDiagnosticEvent
@@ -58,13 +59,19 @@ public open class UploadDiagnosticsUploadService(
             ) erasures
         """.trimIndent()
 
+        private const val ERASED_IDS_SQL = """
+            SELECT count(*) FROM upload_diagnostic_erasures
+            WHERE study_id = ? AND participant_block_token = chronicle_participant_block_token(?::uuid, ?::text)
+              AND event_id = ANY(?)
+        """
+
         /** Exception class names only (binary names allow `$` for nested classes). */
         private val ERROR_TYPE = Regex("^[A-Za-z_$][A-Za-z0-9_$]*(\\.[A-Za-z_$][A-Za-z0-9_$]*)*$")
     }
 
     /**
-     * Accepted IDs are exactly the events this commit stored; the rest were refused by the consent window or an
-     * erasure and are discarded. Nothing is held: a refused occurrence stays refused on retry.
+     * Accepted IDs were persisted. Erased IDs have durable tombstones and are discarded.
+     * A cutoff dispute without an erased-ID tombstone refuses the entire request for retry.
      */
     public fun upload(
         studyId: UUID,
@@ -75,7 +82,7 @@ public open class UploadDiagnosticsUploadService(
         val submitted = data.mapTo(linkedSetOf()) { UUID.fromString(it.id) }
         if (data.isEmpty()) return UploadReceipt(emptySet(), emptySet(), 0)
         require(data.size <= MAX_EVENTS) { "Upload diagnostics batch too large" }
-        require(data.map { it.id }.distinct().size == data.size) {
+        require(submitted.size == data.size) {
             "Upload diagnostics batch contains duplicate event IDs"
         }
         val stored = storageResolver.getPlatformStorage().connection.use { connection ->
@@ -88,7 +95,11 @@ public open class UploadDiagnosticsUploadService(
                 val cutoff = erasureCutoff(connection, studyId, participantId)
                 // Keep the cutoff for unseen events; the upsert also fences erased IDs regardless of device time.
                 ParticipantCollectionGate(connection).requireCollectionAvailable(studyId, participantId)
-                val retained = if (cutoff == null) data else data.filter { !it.firstOccurredAt.isBefore(cutoff) }
+                val (retained, uncertain) = data.partition { ParticipantPurgeCutoff.permits(cutoff, it.firstOccurredAt) }
+                if (uncertain.isNotEmpty()) {
+                    val erased = countErasedIds(connection, studyId, participantId, uncertain)
+                    ParticipantPurgeCutoff.requireResolvedCutoff(uncertain.size - erased, "upload_diagnostics")
+                }
                 // Diagnostics are not research data: they never refresh the dashboard's last upload.
                 val persisted = if (retained.isEmpty()) emptyList() else persistBatch(connection, studyId, participantId, randomDeviceId, retained)
                 connection.commit()
@@ -106,6 +117,21 @@ public open class UploadDiagnosticsUploadService(
             statement.setString(3, participantId)
             statement.executeQuery().use { rs -> if (rs.next()) rs.getObject(1, OffsetDateTime::class.java) else null }
         }
+
+    private fun countErasedIds(connection: Connection, studyId: UUID, participantId: String, events: List<AndroidUploadDiagnosticEvent>): Int {
+        val ids = connection.createArrayOf("uuid", events.map { UUID.fromString(it.id) }.toTypedArray())
+        try {
+            return connection.prepareStatement(ERASED_IDS_SQL).use { statement ->
+                statement.setObject(1, studyId)
+                statement.setObject(2, studyId)
+                statement.setString(3, participantId)
+                statement.setArray(4, ids)
+                statement.executeQuery().use { rows -> check(rows.next()); rows.getInt(1) }
+            }
+        } finally {
+            ids.free()
+        }
+    }
 
     /** The events a row now holds; an erased event ID inserts nothing. */
     private fun persistBatch(

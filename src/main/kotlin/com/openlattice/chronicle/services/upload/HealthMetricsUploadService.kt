@@ -1,8 +1,10 @@
 package com.openlattice.chronicle.services.upload
 
+import java.sql.Connection
 import java.sql.PreparedStatement
 import java.time.ZoneOffset
 import java.time.Instant
+import java.time.OffsetDateTime
 import com.geekbeast.util.StopWatch
 import com.openlattice.chronicle.collection.AndroidHealthMetricEvent
 import com.openlattice.chronicle.services.studies.AuthorizedHealthScope
@@ -46,6 +48,12 @@ public open class HealthMetricsUploadService(
     public fun upload(
         scope: AuthorizedHealthScope,
         data: List<AndroidHealthMetricEvent>,
+    ): Int = upload(scope, data, rejectAndroidRows = true)
+
+    internal fun upload(
+        scope: AuthorizedHealthScope,
+        data: List<AndroidHealthMetricEvent>,
+        rejectAndroidRows: Boolean,
     ): Int {
         scope.requirePermitted(data)
         val studyId = scope.studyId
@@ -60,14 +68,16 @@ public open class HealthMetricsUploadService(
             level = Level.INFO,
             logger = logger,
         ).use {
-            ParticipantPurgeCutoff.withPermittedBatch(
-                storageResolver.getPlatformStorage(), studyId, participantId, data, { Instant.ofEpochMilli(it.endMillis).atOffset(
-                    ZoneOffset.UTC) },
-            ) { connection, retained ->
+            val storage = storageResolver.getPlatformStorage()
+            val firstObservation: (AndroidHealthMetricEvent) -> OffsetDateTime = { Instant.ofEpochMilli(it.startMillis).atOffset(ZoneOffset.UTC) }
+            val write: (Connection, List<AndroidHealthMetricEvent>) -> Unit = { connection, retained ->
                 connection.prepareStatement(INSERT_HEALTH_METRICS_SQL).use { ps ->
                     batchInsert(ps, studyId, participantId, retained)
                 }
             }
+            if (rejectAndroidRows) ParticipantPurgeCutoff.withFullyPermittedBatch(
+                storage, studyId, participantId, data, firstObservation, "health_metrics", write,
+            ) else ParticipantPurgeCutoff.withPermittedBatch(storage, studyId, participantId, data, firstObservation, write)
         }
 
         return data.size

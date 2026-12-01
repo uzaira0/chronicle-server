@@ -2,6 +2,7 @@ package com.openlattice.chronicle.services.upload
 
 import com.geekbeast.util.StopWatch
 import com.openlattice.chronicle.collection.AndroidSleepEvent
+import com.openlattice.chronicle.collection.SleepEventType
 import com.openlattice.chronicle.storage.ChroniclePostgresTables
 import com.openlattice.chronicle.storage.StorageResolver
 import com.openlattice.chronicle.storage.ParticipantPurgeCutoff
@@ -9,6 +10,8 @@ import org.slf4j.LoggerFactory
 import org.slf4j.event.Level
 import java.sql.PreparedStatement
 import java.sql.Types
+import java.time.Instant
+import java.time.ZoneOffset
 import java.util.UUID
 
 /**
@@ -65,8 +68,14 @@ public open class SleepEventsUploadService(
             level = Level.INFO,
             logger = logger,
         ).use {
-            ParticipantPurgeCutoff.withPermittedBatch(
-                storageResolver.getPlatformStorage(), studyId, participantId, data, { it.timestamp },
+            ParticipantPurgeCutoff.withFullyPermittedBatch(
+                storageResolver.getPlatformStorage(), studyId, participantId, data,
+                { event ->
+                    when (event.eventType) {
+                        SleepEventType.SEGMENT -> event.segmentStartMillis?.let { Instant.ofEpochMilli(it).atOffset(ZoneOffset.UTC) }
+                        SleepEventType.CLASSIFY -> event.timestamp
+                    }
+                }, "sleep_events",
             ) { connection, retained ->
                 connection.prepareStatement(INSERT_SLEEP_EVENTS_SQL).use { ps ->
                     retained.forEach { event -> bindEvent(ps, studyId, participantId, event) }
