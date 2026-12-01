@@ -160,10 +160,11 @@ class IosScreenTimeExportCollapseTest {
     }
 
     @Test
-    fun `erasure and upload use the same capture instant`() {
+    fun `erasure and upload use the same earliest covered instant`() {
+        insert(HOUR.minusMinutes(5), 200)
         insert(HOUR.plusMinutes(30), 300)
         insert(HOUR.plusHours(5), 900)
-        val sql = "SELECT captured_at, observation_end, ${ScreenTimeUsageCaptures.CAPTURE_TIME_SQL} AS capture_time " +
+        val sql = "SELECT captured_at, observation_start, ${ScreenTimeUsageCaptures.FIRST_COVERED_INSTANT_SQL} AS capture_time " +
             "FROM ios_screen_time_usage WHERE study_id = ? ORDER BY captured_at"
         val rows = connection().use { connection ->
             connection.prepareStatement(sql).use { statement ->
@@ -172,17 +173,16 @@ class IosScreenTimeExportCollapseTest {
                     generateSequence {
                         if (rs.next()) Triple(
                             rs.getObject("captured_at", OffsetDateTime::class.java),
-                            rs.getObject("observation_end", OffsetDateTime::class.java),
+                            rs.getObject("observation_start", OffsetDateTime::class.java),
                             rs.getObject("capture_time", OffsetDateTime::class.java),
                         ) else null
                     }.toList()
                 }
             }
         }
-        // One capture while the hour is still measured, one after it closed.
-        assertEquals(listOf(HOUR.plusMinutes(30), HOUR.plusHours(1)).map { it.toInstant() }, rows.map { it.third.toInstant() })
-        rows.forEach { (capturedAt, observationEnd, sqlTime) ->
-            assertEquals(ScreenTimeUsageCaptures.captureTime(capturedAt, observationEnd).toInstant(), sqlTime.toInstant())
+        assertEquals(listOf(HOUR.minusMinutes(5), HOUR, HOUR).map { it.toInstant() }, rows.map { it.third.toInstant() })
+        rows.forEach { (capturedAt, observationStart, sqlTime) ->
+            assertEquals(ScreenTimeUsageCaptures.firstCoveredInstant(capturedAt, observationStart).toInstant(), sqlTime.toInstant())
         }
     }
 

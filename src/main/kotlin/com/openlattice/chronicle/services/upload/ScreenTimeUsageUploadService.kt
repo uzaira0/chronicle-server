@@ -77,8 +77,7 @@ public class ScreenTimeUsageUploadService(private val storageResolver: StorageRe
     }
 
     /**
-     * Stores the records of [envelope] that the participant's erasure cutoff admits. The collection gate and erasure
-     * cutoff run even when no record is stored.
+     * Stores the whole [envelope] when the collection gate and erasure cutoff admit each observation.
      *
      * @return the number of records submitted, whether or not a retry already stored them.
      */
@@ -88,9 +87,9 @@ public class ScreenTimeUsageUploadService(private val storageResolver: StorageRe
             it.requireLabelsMatchRowKind()
             it.requireValidCaptureSequence()
         }
-        ParticipantPurgeCutoff.withPermittedBatch(
+        ParticipantPurgeCutoff.withFullyPermittedBatch(
             storageResolver.getPlatformStorage(), studyId, participantId, envelope.records,
-            { ScreenTimeUsageCaptures.captureTime(it.capturedAt, it.observationEnd) },
+            { ScreenTimeUsageCaptures.firstCoveredInstant(it.capturedAt, it.observationStart) }, "ios_screen_time",
         ) { connection, retained ->
             val knownDays = retained.mapNotNullTo(mutableSetOf()) { record ->
                 record.knownZone()?.let { record.capturedAt.atZoneSameInstant(it).toLocalDate() }

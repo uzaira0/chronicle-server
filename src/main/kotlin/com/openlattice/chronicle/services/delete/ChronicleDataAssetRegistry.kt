@@ -73,7 +73,7 @@ public object ChronicleDataAssetRegistry {
         ),
         ParticipantDataAsset(
             "ios-screen-time-usage", ChroniclePostgresTables.IOS_SCREEN_TIME_USAGE.name,
-            captureTimeSql = ScreenTimeUsageCaptures.CAPTURE_TIME_SQL,
+            captureTimeSql = ScreenTimeUsageCaptures.FIRST_COVERED_INSTANT_SQL,
         ),
         ParticipantDataAsset(
             "android-sensor", ChroniclePostgresTables.ANDROID_SENSOR_DATA.name,

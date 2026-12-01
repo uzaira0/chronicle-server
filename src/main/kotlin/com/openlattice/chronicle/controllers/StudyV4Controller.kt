@@ -65,6 +65,7 @@ import com.openlattice.chronicle.util.ValidParticipantId
 import com.openlattice.chronicle.services.upload.MAX_UPLOAD_ROWS
 import com.openlattice.chronicle.services.upload.UploadDiagnosticsUploadService
 import jakarta.inject.Inject
+import jakarta.servlet.http.HttpServletResponse
 import jakarta.validation.Valid
 import jakarta.validation.constraints.Size
 import org.springframework.http.MediaType
@@ -383,7 +384,12 @@ public open class StudyV4Controller @Inject constructor() {
         @ValidParticipantId @PathVariable(PARTICIPANT_ID) participantId: String,
         @RequestHeader(RANDOM_DEVICE_ID_HEADER) sourceRandomDeviceId: String,
         @Valid @RequestBody envelope: ScreenTimeUsageEnvelope,
-    ): Int = studyController.uploadScreenTimeData(studyId, participantId, sourceRandomDeviceId, envelope)
+        response: HttpServletResponse,
+    ): Int {
+        val admitted = studyController.uploadScreenTimeData(studyId, participantId, sourceRandomDeviceId, envelope)
+        response.setHeader("X-Chronicle-Screen-Time-Receipt", "atomic-count-v1")
+        return admitted
+    }
 
     @Timed
     @PostMapping(

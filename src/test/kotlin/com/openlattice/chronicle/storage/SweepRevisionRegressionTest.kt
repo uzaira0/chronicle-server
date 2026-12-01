@@ -111,8 +111,13 @@ class SweepRevisionRegressionTest {
                     bucketStartMillis = fresh.toInstant().toEpochMilli(), bucketEndMillis = fresh.plusHours(1).toInstant().toEpochMilli())))
                 // Captured after the cutoff, but the first window was measured before it.
                 val screen = screenTime(start = old, capturedAt = fresh)
-                ScreenTimeUsageUploadService(storage).upload(study, participant, UUID.randomUUID(), screenTimeEnvelope(study,
-                    listOf(screen, screen.copy(id = UUID.randomUUID(), observationStart = fresh, observationEnd = fresh.plusHours(1)))))
+                val screenTimeService = ScreenTimeUsageUploadService(storage)
+                val device = UUID.randomUUID()
+                assertThrows(UploadRowRejectedException::class.java) {
+                    screenTimeService.upload(study, participant, device, screenTimeEnvelope(study, listOf(screen)))
+                }
+                screenTimeService.upload(study, participant, device, screenTimeEnvelope(study,
+                    listOf(screen.copy(id = UUID.randomUUID(), observationStart = fresh, observationEnd = fresh.plusHours(1)))))
             }
         }
         assertEquals(1, count(study, "health_metrics")); assertEquals(1, count(study, "app_network_usage"))

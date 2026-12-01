@@ -40,3 +40,9 @@ back to the recorded capture time. Delta intervals continue to use recorded time
 The raw `timezone` is the time zone the device recorded with the capture. The raw
 CSV and JSON print every timestamp in that zone, and the delta view carries it as
 `source_timezone`.
+
+Screen Time totals cannot be clipped at a collected-data purge cutoff. Erasure and
+subsequent uploads use the earliest covered instant. Erasure removes a bucket that
+crosses the cutoff. A later submission of that bucket returns the existing row
+refusal before committing any row in the batch. A bucket wholly after the cutoff
+can be collected separately.

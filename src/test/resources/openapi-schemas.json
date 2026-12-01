@@ -7846,6 +7846,17 @@
           },
           "200": {
             "description": "Number of records uploaded",
+            "headers": {
+              "X-Chronicle-Screen-Time-Receipt": {
+                "description": "The count covers every record committed by this batch or accepted as a retry.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "atomic-count-v1"
+                  ]
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {

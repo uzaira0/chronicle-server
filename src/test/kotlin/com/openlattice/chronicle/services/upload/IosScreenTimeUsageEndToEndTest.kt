@@ -325,15 +325,21 @@ class IosScreenTimeUsageEndToEndTest : ServerSweepTestFixture() {
     @Test fun aPurgeCutoffFencesReplayedCapturesAndAdmitsNewOnes() = withRoute { route ->
         val now = OffsetDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.SECONDS)
         val old = record(Window(now.minusHours(2), now.minusHours(1)), capturedAt = now.minusMinutes(30), seconds = 600, app = "Maps")
-        assertEquals(1, route.upload(PARTICIPANT, old))
+        val straddling = record(Window(now.minusMinutes(10), now.plusMinutes(50)), capturedAt = now.plusMinutes(51),
+            seconds = 2700, app = "Maps")
+        assertEquals(2, route.upload(PARTICIPANT, old, straddling))
         route.erase(PARTICIPANT, DataDeletionMode.COLLECTED_DATA_PURGE)
         assertEquals(emptyList<Pair<String, Int>>(), route.stored(PARTICIPANT))
 
-        // The phone replays the erased capture next to one of an hour still being measured.
-        val open = record(Window(now.minusMinutes(10), now.plusMinutes(50)), capturedAt = now.plusMinutes(1), seconds = 60, app = "Maps")
-        assertEquals(2, route.upload(PARTICIPANT,
-            old.copy(id = UUID.randomUUID(), capturedAt = now.plusMinutes(2)), open))
+        // A whole-hour total cannot be clipped to the part after the purge, even if it was recaptured later.
+        val fresh = record(Window(now.plusMinutes(50), now.plusMinutes(110)), capturedAt = now.plusMinutes(55),
+            seconds = 60, app = "Maps")
+        assertEquals(UploadLimits.UPLOAD_ROW_REJECTED_CODE, route.refusalCode(PARTICIPANT,
+            old.copy(id = UUID.randomUUID(), capturedAt = now.plusMinutes(2)), straddling, fresh))
+        assertEquals(emptyList<Pair<String, Int>>(), route.stored(PARTICIPANT))
+        assertEquals(1, route.upload(PARTICIPANT, fresh))
         assertEquals(listOf("Maps" to 60), route.stored(PARTICIPANT))
+        assertEquals(listOf("Maps" to 60), route.exported(now.minusDays(1), now.plusDays(1)))
     }
 
     private fun record(window: Window, capturedAt: OffsetDateTime, seconds: Int, app: String? = null, web: String? = null) =
@@ -411,6 +417,7 @@ class IosScreenTimeUsageEndToEndTest : ServerSweepTestFixture() {
         fun upload(participant: String, vararg records: ScreenTimeUsageRecord, expectedStatus: Int = 200): Int {
             val response = send(participant, records.toList())
             assertEquals(response.contentAsString, expectedStatus, response.status)
+            if (response.status == 200) assertEquals("atomic-count-v1", response.getHeader("X-Chronicle-Screen-Time-Receipt"))
             return if (response.status == 200) response.contentAsString.toInt() else 0
         }
 
@@ -418,6 +425,7 @@ class IosScreenTimeUsageEndToEndTest : ServerSweepTestFixture() {
         fun refusalCode(participant: String, vararg records: ScreenTimeUsageRecord): String {
             val response = send(participant, records.toList())
             assertEquals(response.contentAsString, 400, response.status)
+            assertEquals(null, response.getHeader("X-Chronicle-Screen-Time-Receipt"))
             return mapper.readTree(response.contentAsString).path("code").asText()
         }
 

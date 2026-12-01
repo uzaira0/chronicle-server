@@ -44,14 +44,15 @@ internal object ScreenTimeUsageCaptures {
     const val CAPTURE_SEQUENCE_COLUMN = "capture_sequence"
 
     /**
-     * The instant up to which a capture counts as collected, for the purge cutoff at upload and for erasure: a
-     * window still being measured has been collected only up to its capture instant.
+     * An hourly total covers the whole window up to its capture. Its earliest covered instant must meet the purge
+     * cutoff because neither upload nor erasure can clip the total at that cutoff. An early device clock also fails
+     * the cutoff when its capture time precedes it.
      */
-    fun captureTime(capturedAt: OffsetDateTime, observationEnd: OffsetDateTime): OffsetDateTime =
-        minOf(observationEnd, capturedAt)
+    fun firstCoveredInstant(capturedAt: OffsetDateTime, observationStart: OffsetDateTime): OffsetDateTime =
+        minOf(observationStart, capturedAt)
 
-    /** [captureTime] over a row of [IOS_SCREEN_TIME_USAGE]. */
-    val CAPTURE_TIME_SQL = "LEAST(${SCREEN_TIME_CAPTURED_AT.name}, ${SCREEN_TIME_OBSERVATION_END.name})"
+    /** [firstCoveredInstant] over a row of [IOS_SCREEN_TIME_USAGE]. */
+    val FIRST_COVERED_INSTANT_SQL = "LEAST(${SCREEN_TIME_CAPTURED_AT.name}, ${SCREEN_TIME_OBSERVATION_START.name})"
 
     /**
      * Participant-local capture days of each participant of one study (1. study id, as text). Rows whose zone
