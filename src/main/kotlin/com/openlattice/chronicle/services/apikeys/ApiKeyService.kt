@@ -36,11 +36,13 @@ import com.openlattice.chronicle.storage.StorageResolver
 import com.openlattice.chronicle.storage.rls.RLSConnectionCustomizer
 import com.openlattice.chronicle.util.LogSanitizer
 import com.openlattice.chronicle.util.RandomDeviceIdUtils
+import com.openlattice.chronicle.util.expirationCutoff
 import org.slf4j.LoggerFactory
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.sql.Connection
 import java.sql.ResultSet
+import java.time.Clock
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
 import java.util.*
@@ -48,7 +50,8 @@ import java.util.*
 public open class ApiKeyService(
     private val storageResolver: StorageResolver,
     private val idGenerationService: HazelcastIdGenerationService,
-    override val auditingManager: AuditingManager
+    override val auditingManager: AuditingManager,
+    private val expirationClock: Clock = Clock.systemUTC(),
 ) : AuditingComponent {
 
     internal companion object {
@@ -123,7 +126,7 @@ public open class ApiKeyService(
                     ) AND NOT chronicle_has_participant_erasure(
                         ${API_KEYS.name}.${STUDY_ID.name}, ${API_KEYS.name}.participant_id
                     )
-                        THEN now() + interval '$MAX_MOBILE_KEY_TTL_DAYS days'
+                        THEN GREATEST(${EXPIRES_AT.name}, now() + interval '$MAX_MOBILE_KEY_TTL_DAYS days')
                     ELSE ${EXPIRES_AT.name}
                 END
             WHERE $LIVE_KEY_PREDICATE
@@ -170,14 +173,17 @@ public open class ApiKeyService(
         // It never answers for a hash an api_keys row (live or revoked) still owns: a credential that
         // shared its material with an erased key before V115 stays an ordinary credential.
         private const val EXPIRE_ERASED_KEY_TOMBSTONES_SQL =
-            "DELETE FROM erased_device_key_tombstones WHERE expires_at <= now()"
+            "DELETE FROM erased_device_key_tombstones WHERE expires_at <= LEAST(now(), ?::timestamptz)"
 
-        internal fun expireErasedDeviceKeyTombstones(connection: java.sql.Connection): Int =
-            connection.createStatement().use { it.executeUpdate(EXPIRE_ERASED_KEY_TOMBSTONES_SQL) }
+        internal fun expireErasedDeviceKeyTombstones(connection: Connection, cutoff: OffsetDateTime): Int =
+            connection.prepareStatement(EXPIRE_ERASED_KEY_TOMBSTONES_SQL).use {
+                it.setObject(1, cutoff)
+                it.executeUpdate()
+            }
         private val LOOKUP_ERASED_KEY_TOMBSTONE_SQL = """
             SELECT EXISTS (
                 SELECT 1 FROM erased_device_key_tombstones tombstone
-                WHERE tombstone.key_hash = ? AND tombstone.expires_at > now()
+                WHERE tombstone.key_hash = ? AND tombstone.expires_at > LEAST(now(), ?::timestamptz)
                   AND NOT EXISTS (
                       SELECT 1 FROM ${API_KEYS.name} owner WHERE owner.${KEY_HASH.name} = tombstone.key_hash
                   )
@@ -462,9 +468,11 @@ public open class ApiKeyService(
         val hash = hashKey(rawKey)
         storageResolver.getPlatformStorage().connection.use { connection ->
             return RLSConnectionCustomizer.withAdminContext(connection) {
-                expireErasedDeviceKeyTombstones(connection)
+                val cutoff = expirationCutoff(expirationClock)
+                expireErasedDeviceKeyTombstones(connection, cutoff)
                 connection.prepareStatement(LOOKUP_ERASED_KEY_TOMBSTONE_SQL).use { ps ->
                     ps.setString(1, hash)
+                    ps.setObject(2, cutoff)
                     ps.executeQuery().use { rs -> rs.next() && rs.getBoolean(1) }
                 }
             }

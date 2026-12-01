@@ -100,6 +100,7 @@ import com.openlattice.chronicle.webhooks.WebhookEventType
 import java.security.MessageDigest
 import java.sql.Connection
 import java.sql.SQLException
+import java.time.Clock
 import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
@@ -1161,6 +1162,32 @@ class FlywayMigrationCorpusTest {
     }
 
     @Test
+    fun testDeviceKeyAuthenticationDoesNotShortenALaterExpiry() {
+        val fixture = ConcurrentWithdrawalFixture()
+        val device = fixture.devices.first()
+        TestSecurityUtils.setupSecurityContext()
+        try {
+            seedConcurrentWithdrawalFixture(fixture)
+            val rawKey = installRawDeviceKey(device.keyId)
+            fun authenticate() = asDeviceApplication(fixture, device.keyId) { apiKeys(it).authenticateApiKey(rawKey) }
+            assertTrue(requireNotNull(authenticate()).expiresAt.isAfter(OffsetDateTime.now().plusDays(300)))
+            val existingExpiry = OffsetDateTime.now(ZoneOffset.UTC).plusDays(500)
+                .truncatedTo(java.time.temporal.ChronoUnit.MICROS)
+            getConnection().use { connection ->
+                executeSingleUpdate(connection, "UPDATE api_keys SET expires_at = ? WHERE key_id = ?") {
+                    it.setObject(1, existingExpiry)
+                    it.setObject(2, device.keyId)
+                }
+            }
+            assertEquals("an authenticated device key keeps its later expiry",
+                existingExpiry.toInstant(), requireNotNull(authenticate()).expiresAt.toInstant())
+        } finally {
+            cleanupConcurrentWithdrawalFixture(fixture)
+            TestSecurityUtils.clearSecurityContext()
+        }
+    }
+
+    @Test
     fun testResearcherDeletedParticipantDeviceLearnsNotEnrolledAndKeyIsTombstonedAtCompletion() {
         val fixture = ConcurrentWithdrawalFixture()
         val device = fixture.devices.first()
@@ -1338,6 +1365,8 @@ class FlywayMigrationCorpusTest {
     fun testExpiredErasedKeyTombstonesAreDeletedOnLookupAndByTheDeletionWorker() {
         val onLookup = "expired-lookup-${UUID.randomUUID()}"
         val byWorker = "expired-worker-${UUID.randomUUID()}"
+        val rawMarker = "fixture-erased-key-${UUID.randomUUID()}"
+        val clockAhead = sha256Hex(rawMarker)
         val live = "live-${UUID.randomUUID()}"
         fun insertTombstone(hash: String, expiresIn: String) = getConnection().use { connection ->
             executeSingleUpdate(connection,
@@ -1354,6 +1383,15 @@ class FlywayMigrationCorpusTest {
             }
         }
         try {
+            insertTombstone(clockAhead, "-1 day")
+            val applicationClock = Clock.offset(Clock.systemUTC(), Duration.ofDays(-2))
+            val keys = ApiKeyService(storageResolver, Mockito.mock(HazelcastIdGenerationService::class.java),
+                Mockito.mock(AuditingManager::class.java), applicationClock)
+            val worker = DataDeletionOrchestrator(storageResolver, Mockito.mock(AuditingManager::class.java), applicationClock)
+            worker.processDueOperations(limit = 1)
+            assertTrue("a database-only time change leaves the erasure marker intact", exists(clockAhead))
+            assertTrue("the device can still learn its recorded erasure", keys.isErasedDeviceKey(rawMarker))
+
             insertTombstone(onLookup, "-1 second")
             insertTombstone(live, "1 day")
             assertFalse(apiKeys().isErasedDeviceKey("ck_unknown_${UUID.randomUUID()}"))
@@ -1367,11 +1405,12 @@ class FlywayMigrationCorpusTest {
             assertTrue(exists(live))
         } finally {
             getConnection().use { connection ->
-                executeSingleUpdate(connection, "DELETE FROM erased_device_key_tombstones WHERE key_hash IN (?, ?, ?)",
+                executeSingleUpdate(connection, "DELETE FROM erased_device_key_tombstones WHERE key_hash IN (?, ?, ?, ?)",
                     expected = null) {
                     it.setString(1, onLookup)
                     it.setString(2, byWorker)
                     it.setString(3, live)
+                    it.setString(4, clockAhead)
                 }
             }
         }

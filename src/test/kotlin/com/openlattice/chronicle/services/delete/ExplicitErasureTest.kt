@@ -66,6 +66,23 @@ class ExplicitErasureTest : ServerSweepTestFixture() {
         assertEquals(2, telemetryRows(study))
     }
 
+    @Test fun forwardClockStepsAndCorrectionCannotStartParticipantErasure() = withErasure { erasure, study, participant ->
+        val request = erasure.quarantineParticipant(study, participant, DataDeletionMode.WITHDRAW_AND_ERASE,
+            "fixture-researcher", UUID.randomUUID())
+        val start = java.time.Instant.parse("2026-11-29T10:00:00Z")
+        for (days in listOf(1L, 365L, 0L)) {
+            val stepped = Clock.fixed(start.plus(Duration.ofDays(days)), java.time.ZoneOffset.UTC)
+            val scheduler = DataDeletionOrchestrator(storage, Mockito.mock(AuditingManager::class.java), stepped)
+            // Also present the corresponding request age to SQL paths that use the database's now().
+            ageOperations(study, Duration.ofDays(days))
+            assertEquals(0, scheduler.processDueOperations())
+            assertEquals("QUARANTINED", scheduler.getOperation(request).status)
+            assertEquals(2, telemetryRows(study))
+        }
+        assertEquals("COMPLETED", erasure.eraseNow(request, study, "fixture-owner").status)
+        assertEquals(1, telemetryRows(study))
+    }
+
     @Test fun repeatedRequestsForOneParticipantJoinItsOpenOperation() = withErasure { erasure, study, participant ->
         val first = erasure.quarantineParticipant(study, participant, DataDeletionMode.WITHDRAW_AND_ERASE,
             "fixture-researcher", UUID.randomUUID())

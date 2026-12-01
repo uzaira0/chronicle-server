@@ -6,8 +6,10 @@ import com.hazelcast.map.IMap
 import com.openlattice.chronicle.hazelcast.HazelcastMap
 import com.openlattice.chronicle.storage.StorageResolver
 import com.openlattice.chronicle.storage.rls.RLSRequestContext
+import com.openlattice.chronicle.util.expirationCutoff
 import org.slf4j.LoggerFactory
 import java.security.MessageDigest
+import java.time.Clock
 import java.time.Instant
 import java.time.Duration
 import java.time.ZoneOffset
@@ -19,7 +21,9 @@ import java.util.concurrent.TimeUnit
  * so entries auto-expire when the token would have expired anyway.
  */
 public class JwtBlocklist(hazelcastInstance: HazelcastInstance,
-    private val storageResolver: StorageResolver? = null) {
+    private val storageResolver: StorageResolver? = null,
+    private val expirationClock: Clock = Clock.systemUTC(),
+) {
 
     public data class ActivityTiming(val receivedAt: Instant, val age: Duration = Duration.ZERO) {
         internal fun isWithin(window: Duration): Boolean = !age.isNegative && age < window
@@ -82,9 +86,14 @@ public class JwtBlocklist(hazelcastInstance: HazelcastInstance,
         return RLSRequestContext.withSystemContext {
             storage.getDefaultPlatformStorage().dataSource.connection.use { connection ->
                 connection.prepareStatement(
-                    "SELECT state_value FROM jwt_session_state WHERE state_group = ? AND state_key = ? AND (expires_at IS NULL OR expires_at > " +
-                    "now())").use { statement ->
+                    """
+                    SELECT state_value FROM jwt_session_state
+                    WHERE state_group = ? AND state_key = ?
+                      AND (expires_at IS NULL OR expires_at > LEAST(now(), ?::timestamptz))
+                    """.trimIndent(),
+                ).use { statement ->
                     statement.setString(1, map.name); statement.setString(2, key)
+                    statement.setObject(3, expirationCutoff(expirationClock))
                     statement.executeQuery().use { rows -> if (rows.next()) rows.getLong(1) else null }
                 }
             }
@@ -109,11 +118,12 @@ public class JwtBlocklist(hazelcastInstance: HazelcastInstance,
                     connection.prepareStatement("""
                         DELETE FROM jwt_session_state WHERE (state_group, state_key) IN (
                             SELECT state_group, state_key FROM jwt_session_state
-                            WHERE expires_at <= now() ORDER BY expires_at
+                            WHERE expires_at <= LEAST(now(), ?::timestamptz) ORDER BY expires_at
                             LIMIT ? FOR UPDATE SKIP LOCKED
                         )
                     """.trimIndent()).use { statement ->
-                        statement.setInt(1, EXPIRED_STATE_PURGE_LIMIT)
+                        statement.setObject(1, expirationCutoff(expirationClock))
+                        statement.setInt(2, EXPIRED_STATE_PURGE_LIMIT)
                         statement.executeUpdate()
                     }
                 }

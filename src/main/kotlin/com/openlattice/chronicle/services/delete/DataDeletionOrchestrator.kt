@@ -26,6 +26,7 @@ import com.openlattice.chronicle.storage.StorageResolver
 import com.openlattice.chronicle.storage.rls.RLSConnectionCustomizer
 import com.openlattice.chronicle.storage.rls.RLSRequestContext
 import com.openlattice.chronicle.util.LogSanitizer
+import com.openlattice.chronicle.util.expirationCutoff
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.sql.Connection
@@ -833,7 +834,7 @@ public open class DataDeletionOrchestrator(
 
     private fun expireErasedDeviceKeyTombstones() {
         storageResolver.getPlatformStorage().connection.use { connection ->
-            ApiKeyService.expireErasedDeviceKeyTombstones(connection)
+            ApiKeyService.expireErasedDeviceKeyTombstones(connection, expirationCutoff(clock))
         }
     }
 

@@ -7,6 +7,7 @@ import com.openlattice.chronicle.storage.StorageResolver
 import com.openlattice.chronicle.storage.rls.RLSConnectionCustomizer.clearContext
 import com.openlattice.chronicle.storage.rls.RLSConnectionCustomizer.setDeletionWorkerContext
 import com.openlattice.chronicle.util.LogSanitizer
+import com.openlattice.chronicle.util.expirationCutoff
 import com.openlattice.chronicle.util.sqlCause
 import org.slf4j.LoggerFactory
 import java.sql.Connection
@@ -915,26 +916,30 @@ public open class RestoreContinuityReconciler(
     }
 
     private fun dropRestoredContinuitySchema(connection: Connection) {
-        connection.createStatement().use {
-            // Expired checkpoint markers suppress ON CONFLICT renewal during replay only.
-            // They must not become fresh credential tombstones when the replay completes.
-            it.executeUpdate("""
-                DELETE FROM erased_device_key_tombstones target
-                USING chronicle_restore_continuity.erased_device_key_tombstones source
-                WHERE target.key_hash = source.key_hash AND source.expires_at <= now()
-            """.trimIndent())
-            it.executeQuery("""
-                SELECT count(*) FROM erased_device_key_tombstones target
-                JOIN chronicle_restore_continuity.erased_device_key_tombstones source
-                  ON target.key_hash = source.key_hash
-                WHERE source.expires_at <= now()
-            """.trimIndent()).use { rows ->
+        // Expired checkpoint markers suppress ON CONFLICT renewal during replay only.
+        val cutoff = expirationCutoff()
+        connection.prepareStatement("""
+            DELETE FROM erased_device_key_tombstones target
+            USING chronicle_restore_continuity.erased_device_key_tombstones source
+            WHERE target.key_hash = source.key_hash AND source.expires_at <= LEAST(now(), ?::timestamptz)
+        """.trimIndent()).use {
+            it.setObject(1, cutoff)
+            it.executeUpdate()
+        }
+        connection.prepareStatement("""
+            SELECT count(*) FROM erased_device_key_tombstones target
+            JOIN chronicle_restore_continuity.erased_device_key_tombstones source
+              ON target.key_hash = source.key_hash
+            WHERE source.expires_at <= LEAST(now(), ?::timestamptz)
+        """.trimIndent()).use {
+            it.setObject(1, cutoff)
+            it.executeQuery().use { rows ->
                 check(rows.next() && rows.getLong(1) == 0L) {
                     "Expired restored credential markers remain after replay"
                 }
             }
-            it.execute("DROP SCHEMA chronicle_restore_continuity CASCADE")
         }
+        connection.createStatement().use { it.execute("DROP SCHEMA chronicle_restore_continuity CASCADE") }
     }
 
     private fun verifyReceipt(

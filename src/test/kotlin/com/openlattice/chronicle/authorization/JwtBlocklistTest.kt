@@ -24,6 +24,8 @@ import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
 import org.testcontainers.containers.PostgreSQLContainer
 import java.security.MessageDigest
+import java.time.Clock
+import java.time.Duration
 import java.time.Instant
 import java.util.*
 
@@ -225,11 +227,12 @@ class JwtBlocklistTest {
                 connection.createStatement().use { statement ->
                     statement.executeUpdate("""
                         INSERT INTO jwt_session_state (state_group, state_key, state_value, expires_at)
-                        SELECT 'expired-' || (n % 2), n::text, 1, now() - interval '1 day'
-                        FROM generate_series(1, ${limit * 2}) n
+                        SELECT 'expired-' || (n % 2), n::text, 1, now() - interval '3 days'
+                        FROM generate_series(1, ${limit + 1}) n
                     """.trimIndent())
                     statement.executeUpdate("""
                         INSERT INTO jwt_session_state (state_group, state_key, state_value, expires_at) VALUES
+                            ('retained', 'database-ahead', 1, now() - interval '1 day'),
                             ('retained', 'unexpired', 1, now() + interval '1 day'),
                             ('retained', 'permanent', 1, NULL)
                     """.trimIndent())
@@ -245,22 +248,25 @@ class JwtBlocklistTest {
                     val storage = mock<StorageResolver>()
                     whenever(storage.getDefaultPlatformStorage()).thenReturn(
                         ResolvedStorage(PostgresFlavor.VANILLA, RLSDataSources.wrapUncachedRequestScoped(dataSource)))
-                    val durable = JwtBlocklist(hz, storage)
+                    val applicationClock = Clock.offset(Clock.systemUTC(), Duration.ofDays(-2))
+                    val durable = JwtBlocklist(hz, storage, applicationClock)
                     val tokenId = "cleanup-${UUID.randomUUID()}"
                     assertTrue(durable.blockToken(tokenId, Instant.now().plusSeconds(3600)))
                     assertTrue(durable.isBlocked(tokenId))
                     pg.createConnection("").use { connection ->
                         connection.createStatement().use { statement ->
                             statement.executeQuery("""
-                                SELECT count(*) FILTER (WHERE expires_at <= now()),
+                                SELECT count(*) FILTER (WHERE expires_at <= now() - interval '2 days'),
                                     count(*) FILTER (WHERE expires_at > now()),
-                                    count(*) FILTER (WHERE expires_at IS NULL)
+                                    count(*) FILTER (WHERE expires_at IS NULL),
+                                    count(*) FILTER (WHERE state_group = 'retained' AND state_key = 'database-ahead')
                                 FROM jwt_session_state
                             """.trimIndent()).use { rows ->
                                 assertTrue(rows.next())
-                                assertEquals(limit * (1 - index), rows.getInt(1))
+                                assertEquals(1 - index, rows.getInt(1))
                                 assertEquals(index + 2, rows.getInt(2))
                                 assertEquals(1, rows.getInt(3))
+                                assertEquals("a database-only time change cannot remove a live marker", 1, rows.getInt(4))
                             }
                         }
                     }
