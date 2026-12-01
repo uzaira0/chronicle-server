@@ -239,44 +239,61 @@ class SweepRevisionRegressionTest {
             val service = com.openlattice.chronicle.services.notifications.NotificationService(storage, mock(), mock(), mock(), mock(), jobs, ids,
                 mock(), mock())
             try {
-                postgres.createConnection("").use { blocker ->
-                    blocker.autoCommit = false
-                    blocker.createStatement().use { it.execute("LOCK TABLE notifications IN SHARE ROW EXCLUSIVE MODE") }
-                    val notification = executor.submit {
-                        p.connection.use { c ->
-                            c.autoCommit = false
-                            try {
-                                service.sendResearcherNotifications(c, study, listOf(
-                                    com.openlattice.chronicle.services.notifications.ResearcherNotification(
-                                        emptySet(), setOf("+12025550101"),
-                                        com.openlattice.chronicle.notifications.NotificationType.PASSIVE_DATA_COLLECTION_COMPLIANCE,
-                                        java.util.EnumSet.of(com.openlattice.chronicle.notifications.DeliveryType.SMS), "Status", "Body")), false,
-                                    com.openlattice.chronicle.authorization.Principal(com.openlattice.chronicle.authorization.PrincipalType.USER,
-                                        "revision"))
-                                c.commit()
-                            } finally { c.rollback() }
-                        }
-                    }
-                    try {
-                        awaitBlocked("revision-notifier-$study")
-                        val finalizer = executor.submit {
-                            postgres.createConnection("").use { c ->
-                                c.autoCommit = false
-                                c.createStatement().use { it.execute("SET application_name = 'revision-finalizer-$study'")
-                                    it.execute("SET statement_timeout = '3s'")
-                                    listOf("jobs", "notifications").sortedWith(DeletionTableLockOrder.comparator).forEach { table ->
-                                        it.execute("LOCK TABLE $table IN SHARE ROW EXCLUSIVE MODE")
-                                    }
-                                }
-                                c.commit()
-                            }
-                        }
-                        awaitBlocked("revision-finalizer-$study")
-                        blocker.commit()
-                        notification.get(5, TimeUnit.SECONDS); finalizer.get(5, TimeUnit.SECONDS)
-                    } finally { blocker.rollback() }
-                }
+                notifyPastQueuedFinalizer(executor, p, service, study)
             } finally { jobs.shutdown(); executor.shutdownNow() }
+        }
+    }
+
+    private fun notifyPastQueuedFinalizer(
+        executor: java.util.concurrent.ExecutorService,
+        p: HikariDataSource,
+        service: com.openlattice.chronicle.services.notifications.NotificationService,
+        study: UUID,
+    ) {
+        postgres.createConnection("").use { blocker ->
+            blocker.autoCommit = false
+            blocker.createStatement().use { it.execute("LOCK TABLE notifications IN SHARE ROW EXCLUSIVE MODE") }
+            val notification = executor.submit { sendSmsNotification(p, service, study) }
+            try {
+                awaitBlocked("revision-notifier-$study")
+                val finalizer = executor.submit { lockInDeletionTableOrder(study) }
+                awaitBlocked("revision-finalizer-$study")
+                blocker.commit()
+                notification.get(5, TimeUnit.SECONDS); finalizer.get(5, TimeUnit.SECONDS)
+            } finally { blocker.rollback() }
+        }
+    }
+
+    private fun sendSmsNotification(
+        p: HikariDataSource,
+        service: com.openlattice.chronicle.services.notifications.NotificationService,
+        study: UUID,
+    ) {
+        p.connection.use { c ->
+            c.autoCommit = false
+            try {
+                service.sendResearcherNotifications(c, study, listOf(
+                    com.openlattice.chronicle.services.notifications.ResearcherNotification(
+                        emptySet(), setOf("+12025550101"),
+                        com.openlattice.chronicle.notifications.NotificationType.PASSIVE_DATA_COLLECTION_COMPLIANCE,
+                        java.util.EnumSet.of(com.openlattice.chronicle.notifications.DeliveryType.SMS), "Status", "Body")), false,
+                    com.openlattice.chronicle.authorization.Principal(com.openlattice.chronicle.authorization.PrincipalType.USER,
+                        "revision"))
+                c.commit()
+            } finally { c.rollback() }
+        }
+    }
+
+    private fun lockInDeletionTableOrder(study: UUID) {
+        postgres.createConnection("").use { c ->
+            c.autoCommit = false
+            c.createStatement().use { it.execute("SET application_name = 'revision-finalizer-$study'")
+                it.execute("SET statement_timeout = '3s'")
+                listOf("jobs", "notifications").sortedWith(DeletionTableLockOrder.comparator).forEach { table ->
+                    it.execute("LOCK TABLE $table IN SHARE ROW EXCLUSIVE MODE")
+                }
+            }
+            c.commit()
         }
     }
 

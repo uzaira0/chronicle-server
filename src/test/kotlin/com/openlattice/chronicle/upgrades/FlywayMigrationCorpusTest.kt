@@ -779,27 +779,10 @@ class FlywayMigrationCorpusTest {
     fun testAndroidDiagnosticsHistoryPaginatesAndRespectsStudyRls() {
         val visibleStudyId = UUID.randomUUID()
         val hiddenStudyId = UUID.randomUUID()
-        val randomDeviceIds = listOf(
-            UUID.fromString("00000000-0000-4000-8000-000000000001"),
-            UUID.fromString("00000000-0000-4000-8000-000000000002"),
-        )
         val participantId = "history-${UUID.randomUUID()}"
         studyFixture.ensureStudyParticipant(visibleStudyId, participantId)
         studyFixture.ensureStudyParticipant(hiddenStudyId, participantId)
-        val service = UploadDiagnosticsUploadService(storageResolver)
         val baseDay = LocalDate.parse("2026-09-20")
-
-        fun event(day: LocalDate, deviceIndex: Int, issueCode: String) =
-            Triple(randomDeviceIds[deviceIndex], day, AndroidUploadDiagnosticEvent(
-                id = UUID.randomUUID().toString(),
-                day = day,
-                moduleFamily = "LOCAL_STORE",
-                issueCode = issueCode,
-                count = 2,
-                firstOccurredAt = day.atStartOfDay().atOffset(ZoneOffset.UTC),
-                lastOccurredAt = day.atStartOfDay().atOffset(ZoneOffset.UTC),
-                captureHoldReason = AndroidCaptureHoldReason.CAPTURE_CLOCK_DISPUTED.takeIf { issueCode == "SAMPLE_QUARANTINED" },
-            ))
 
         RLSRequestContext.set(
             RLSConnectionContext(
@@ -809,20 +792,7 @@ class FlywayMigrationCorpusTest {
             ),
         )
         try {
-            listOf(
-                event(baseDay, 0, "LOCAL_BUFFER_OVERFLOW"),
-                event(baseDay.plusDays(1), 0, "COLLECTION_PAUSED_STORAGE"),
-                event(baseDay.plusDays(1), 1, "SAMPLE_QUARANTINED"),
-            ).forEach { (randomDeviceId, _, diagnostic) ->
-                service.upload(visibleStudyId, participantId, randomDeviceId, listOf(diagnostic))
-            }
-            service.upload(
-                hiddenStudyId,
-                participantId,
-                randomDeviceIds[0],
-                listOf(event(baseDay, 0, "UPLOAD_FAILURE").third),
-            )
-
+            seedDiagnosticsHistory(visibleStudyId, hiddenStudyId, participantId, baseDay)
             RLSRequestContext.set(
                 RLSConnectionContext(
                     principalId = "diagnostic-history-reader",
@@ -830,20 +800,7 @@ class FlywayMigrationCorpusTest {
                     isAdmin = false,
                 ),
             )
-            val exportedDay = DataDownloadService(storageResolver).getParticipantsUploadDiagnosticsData(
-                visibleStudyId,
-                setOf(participantId),
-                baseDay.atStartOfDay().atOffset(ZoneOffset.ofHours(-3)),
-                baseDay.plusDays(1).atStartOfDay().atOffset(ZoneOffset.ofHours(-3)),
-            ).toList()
-            assertEquals(1, exportedDay.size)
-            assertEquals(baseDay.toString(), exportedDay.single()["diagnostic_day"].toString())
-            val earlyHourExport = DataDownloadService(storageResolver).getParticipantsUploadDiagnosticsData(
-                visibleStudyId, setOf(participantId),
-                baseDay.atStartOfDay().atOffset(ZoneOffset.UTC),
-                baseDay.atStartOfDay().atOffset(ZoneOffset.UTC).plusMinutes(30),
-            ).toList()
-            assertEquals("A non-midnight end must include diagnostics from its day", 1, earlyHourExport.size)
+            assertDiagnosticsExportDays(visibleStudyId, participantId, baseDay)
             val queryService = UploadDiagnosticsQueryService(storageResolver)
             val first = queryService.getPage(visibleStudyId, participantId = participantId, limit = 1)
             assertEquals(1, first.items.size)
@@ -860,11 +817,6 @@ class FlywayMigrationCorpusTest {
             assertEquals(baseDay.plusDays(1), second.items.single().day)
             assertNotEquals(first.items.single().randomDeviceId, second.items.single().randomDeviceId)
             assertEquals(AndroidCaptureHoldReason.CAPTURE_CLOCK_DISPUTED, second.items.single().codes.single().captureHoldReason)
-            val heldExport = DataDownloadService(storageResolver).getParticipantsUploadDiagnosticsData(
-                visibleStudyId, setOf(participantId), baseDay.plusDays(1).atStartOfDay().atOffset(ZoneOffset.UTC),
-                baseDay.plusDays(2).atStartOfDay().atOffset(ZoneOffset.UTC),
-            ).toList().single { it["issue_code"] == "SAMPLE_QUARANTINED" }
-            assertEquals("CAPTURE_CLOCK_DISPUTED", heldExport["capture_hold_reason"])
             val third = queryService.getPage(
                 visibleStudyId,
                 participantId = participantId,
@@ -877,6 +829,62 @@ class FlywayMigrationCorpusTest {
         } finally {
             RLSRequestContext.clear()
         }
+    }
+
+    private fun seedDiagnosticsHistory(visibleStudyId: UUID, hiddenStudyId: UUID, participantId: String, baseDay: LocalDate) {
+        val randomDeviceIds = listOf(
+            UUID.fromString("00000000-0000-4000-8000-000000000001"),
+            UUID.fromString("00000000-0000-4000-8000-000000000002"),
+        )
+        val service = UploadDiagnosticsUploadService(storageResolver)
+
+        fun event(day: LocalDate, deviceIndex: Int, issueCode: String) =
+            Triple(randomDeviceIds[deviceIndex], day, AndroidUploadDiagnosticEvent(
+                id = UUID.randomUUID().toString(),
+                day = day,
+                moduleFamily = "LOCAL_STORE",
+                issueCode = issueCode,
+                count = 2,
+                firstOccurredAt = day.atStartOfDay().atOffset(ZoneOffset.UTC),
+                lastOccurredAt = day.atStartOfDay().atOffset(ZoneOffset.UTC),
+                captureHoldReason = AndroidCaptureHoldReason.CAPTURE_CLOCK_DISPUTED.takeIf { issueCode == "SAMPLE_QUARANTINED" },
+            ))
+
+        listOf(
+            event(baseDay, 0, "LOCAL_BUFFER_OVERFLOW"),
+            event(baseDay.plusDays(1), 0, "COLLECTION_PAUSED_STORAGE"),
+            event(baseDay.plusDays(1), 1, "SAMPLE_QUARANTINED"),
+        ).forEach { (randomDeviceId, _, diagnostic) ->
+            service.upload(visibleStudyId, participantId, randomDeviceId, listOf(diagnostic))
+        }
+        service.upload(
+            hiddenStudyId,
+            participantId,
+            randomDeviceIds[0],
+            listOf(event(baseDay, 0, "UPLOAD_FAILURE").third),
+        )
+    }
+
+    private fun assertDiagnosticsExportDays(visibleStudyId: UUID, participantId: String, baseDay: LocalDate) {
+        val exportedDay = DataDownloadService(storageResolver).getParticipantsUploadDiagnosticsData(
+            visibleStudyId,
+            setOf(participantId),
+            baseDay.atStartOfDay().atOffset(ZoneOffset.ofHours(-3)),
+            baseDay.plusDays(1).atStartOfDay().atOffset(ZoneOffset.ofHours(-3)),
+        ).toList()
+        assertEquals(1, exportedDay.size)
+        assertEquals(baseDay.toString(), exportedDay.single()["diagnostic_day"].toString())
+        val earlyHourExport = DataDownloadService(storageResolver).getParticipantsUploadDiagnosticsData(
+            visibleStudyId, setOf(participantId),
+            baseDay.atStartOfDay().atOffset(ZoneOffset.UTC),
+            baseDay.atStartOfDay().atOffset(ZoneOffset.UTC).plusMinutes(30),
+        ).toList()
+        assertEquals("A non-midnight end must include diagnostics from its day", 1, earlyHourExport.size)
+        val heldExport = DataDownloadService(storageResolver).getParticipantsUploadDiagnosticsData(
+            visibleStudyId, setOf(participantId), baseDay.plusDays(1).atStartOfDay().atOffset(ZoneOffset.UTC),
+            baseDay.plusDays(2).atStartOfDay().atOffset(ZoneOffset.UTC),
+        ).toList().single { it["issue_code"] == "SAMPLE_QUARANTINED" }
+        assertEquals("CAPTURE_CLOCK_DISPUTED", heldExport["capture_hold_reason"])
     }
 
     /**

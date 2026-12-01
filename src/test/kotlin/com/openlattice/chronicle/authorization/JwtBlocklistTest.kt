@@ -24,6 +24,7 @@ import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
 import org.testcontainers.containers.PostgreSQLContainer
 import java.security.MessageDigest
+import java.sql.Statement
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
@@ -223,21 +224,7 @@ class JwtBlocklistTest {
             pg.start()
             ChronicleContractTestSchema.waitForQueryReady(pg)
             ChronicleContractTestSchema.applyFrameworkSchemaAndMigrations(pg)
-            pg.createConnection("").use { connection ->
-                connection.createStatement().use { statement ->
-                    statement.executeUpdate("""
-                        INSERT INTO jwt_session_state (state_group, state_key, state_value, expires_at)
-                        SELECT 'expired-' || (n % 2), n::text, 1, now() - interval '3 days'
-                        FROM generate_series(1, ${limit + 1}) n
-                    """.trimIndent())
-                    statement.executeUpdate("""
-                        INSERT INTO jwt_session_state (state_group, state_key, state_value, expires_at) VALUES
-                            ('retained', 'database-ahead', 1, now() - interval '1 day'),
-                            ('retained', 'unexpired', 1, now() + interval '1 day'),
-                            ('retained', 'permanent', 1, NULL)
-                    """.trimIndent())
-                }
-            }
+            pg.createConnection("").use { connection -> connection.createStatement().use { seedSessionState(it, limit) } }
             for ((index, role) in listOf("chronicle_app", "chronicle").withIndex()) {
                 HikariDataSource().apply {
                     jdbcUrl = pg.jdbcUrl
@@ -253,26 +240,42 @@ class JwtBlocklistTest {
                     val tokenId = "cleanup-${UUID.randomUUID()}"
                     assertTrue(durable.blockToken(tokenId, Instant.now().plusSeconds(3600)))
                     assertTrue(durable.isBlocked(tokenId))
-                    pg.createConnection("").use { connection ->
-                        connection.createStatement().use { statement ->
-                            statement.executeQuery("""
-                                SELECT count(*) FILTER (WHERE expires_at <= now() - interval '2 days'),
-                                    count(*) FILTER (WHERE expires_at > now()),
-                                    count(*) FILTER (WHERE expires_at IS NULL),
-                                    count(*) FILTER (WHERE state_group = 'retained' AND state_key = 'database-ahead')
-                                FROM jwt_session_state
-                            """.trimIndent()).use { rows ->
-                                assertTrue(rows.next())
-                                assertEquals(1 - index, rows.getInt(1))
-                                assertEquals(index + 2, rows.getInt(2))
-                                assertEquals(1, rows.getInt(3))
-                                assertEquals("a database-only time change cannot remove a live marker", 1, rows.getInt(4))
-                            }
-                        }
-                    }
+                    assertBoundedPurge(pg, index)
                 }
             }
         }
+    }
+
+    private fun seedSessionState(statement: Statement, limit: Int) {
+        statement.executeUpdate("""
+            INSERT INTO jwt_session_state (state_group, state_key, state_value, expires_at)
+            SELECT 'expired-' || (n % 2), n::text, 1, now() - interval '3 days'
+            FROM generate_series(1, ${limit + 1}) n
+        """.trimIndent())
+        statement.executeUpdate("""
+            INSERT INTO jwt_session_state (state_group, state_key, state_value, expires_at) VALUES
+                ('retained', 'database-ahead', 1, now() - interval '1 day'),
+                ('retained', 'unexpired', 1, now() + interval '1 day'),
+                ('retained', 'permanent', 1, NULL)
+        """.trimIndent())
+    }
+
+    private fun assertBoundedPurge(pg: PostgreSQLContainer<*>, index: Int) {
+        pg.createConnection("").use { connection -> connection.createStatement().use { statement ->
+            statement.executeQuery("""
+                SELECT count(*) FILTER (WHERE expires_at <= now() - interval '2 days'),
+                    count(*) FILTER (WHERE expires_at > now()),
+                    count(*) FILTER (WHERE expires_at IS NULL),
+                    count(*) FILTER (WHERE state_group = 'retained' AND state_key = 'database-ahead')
+                FROM jwt_session_state
+            """.trimIndent()).use { rows ->
+                assertTrue(rows.next())
+                assertEquals(1 - index, rows.getInt(1))
+                assertEquals(index + 2, rows.getInt(2))
+                assertEquals(1, rows.getInt(3))
+                assertEquals("a database-only time change cannot remove a live marker", 1, rows.getInt(4))
+            }
+        } }
     }
 
     /** `./chronicle rotate-secret dashboard` and restore write this cutoff; the running backend must honour it. */
