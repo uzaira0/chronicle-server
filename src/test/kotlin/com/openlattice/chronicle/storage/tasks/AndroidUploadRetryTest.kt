@@ -291,6 +291,55 @@ class AndroidUploadRetryTest {
     }
 
     @Test
+    fun retryBufferedAfterServerClockRewindKeepsFirstReceipt() {
+        val service = AppDataUploadService(storage, Mockito.mock(StudyManager::class.java))
+        val received = OffsetDateTime.parse("2026-11-29T12:00:00Z")
+        val event = usageEvent("com.example.rewind").copy(timestamp = received.minusDays(2))
+        service.uploadAndroidUsageEvents(study, participant, device, listOf(event), received)
+        service.uploadAndroidUsageEvents(study, participant, device, listOf(event), received.minusDays(1))
+        service.drainEventStorage()
+        assertEquals(mapOf(event.clientEventId.toString() to received.toInstant()), storedReceipts())
+    }
+
+    @Test
+    fun earlierReceiptWinsWhenAClockRewindRetryWouldEnterThePriorDrainBatch() {
+        val service = AppDataUploadService(storage, Mockito.mock(StudyManager::class.java))
+        val received = OffsetDateTime.parse("2026-11-29T12:00:00Z")
+        val event = usageEvent("com.example.rewind").copy(timestamp = received.minusDays(3))
+        service.uploadAndroidUsageEvents(study, participant, device, listOf(event), received)
+        repeat(AppDataUploadService.MOVE_BATCH_SIZE - 1) { index ->
+            val filler = usageEvent("com.example.filler$index").copy(timestamp = received.minusDays(3))
+            service.uploadAndroidUsageEvents(study, participant, device, listOf(filler), received.minusDays(2))
+        }
+        service.uploadAndroidUsageEvents(study, participant, device, listOf(event), received.minusDays(1))
+        assertEquals(AppDataUploadService.MOVE_BATCH_SIZE + 1, bufferedRows())
+
+        service.drainEventStorage()
+
+        val receipts = storedReceipts()
+        assertEquals(AppDataUploadService.MOVE_BATCH_SIZE, receipts.size)
+        assertEquals(received.toInstant(), receipts[event.clientEventId.toString()])
+    }
+
+    @Test
+    fun usageRetryAfterAYearOfflineRetainsTheOriginalRowAndReceipt() {
+        val service = AppDataUploadService(storage, Mockito.mock(StudyManager::class.java))
+        val received = OffsetDateTime.parse("2025-11-29T12:00:00Z")
+        val event = usageEvent("com.example.offline").copy(timestamp = received.minusMinutes(2))
+        service.uploadAndroidUsageEvents(study, participant, device, listOf(event), received)
+        service.drainEventStorage()
+        service.uploadAndroidUsageEvents(study, participant, device, listOf(event), received.plusYears(1))
+        service.drainEventStorage()
+        assertEquals(listOf(event.clientEventId.toString()), column("chronicle_usage_events", "client_event_id"))
+        assertEquals(received.toInstant(), postgres.createConnection("").use { connection ->
+            connection.prepareStatement("SELECT uploaded_at FROM chronicle_usage_events WHERE study_id = ?").use {
+                it.setString(1, study.toString())
+                it.executeQuery().use { rows -> assertTrue(rows.next()); rows.getObject(1, OffsetDateTime::class.java).toInstant() }
+            }
+        })
+    }
+
+    @Test
     fun sensorRetryAfterALostResponseStoresEachSampleOnce() {
         val upload = AndroidSensorDataUploadService(storage)
         val sample = AndroidSensorSample(UUID.randomUUID(), AndroidSensorType.light,

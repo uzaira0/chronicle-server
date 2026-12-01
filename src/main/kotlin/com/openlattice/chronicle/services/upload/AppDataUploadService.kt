@@ -60,7 +60,7 @@ public open class AppDataUploadService(
         private val logger = LoggerFactory.getLogger(AppDataUploadService::class.java)
         private val mapper = ObjectMappers.getJsonMapper()
         private val semaphore = Semaphore(10)
-        private const val MOVE_BATCH_SIZE = 128
+        const val MOVE_BATCH_SIZE = 128
 
 
         /**

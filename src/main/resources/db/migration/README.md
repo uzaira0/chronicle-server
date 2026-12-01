@@ -17,7 +17,8 @@ omitted. Fresh deletion schedules require an operation link and previous status.
 Storage access methods and tablespaces follow the deployment defaults.
 
 Keep Flyway's versioned migration mechanism. Add future schema changes as V2 and
-higher; do not fold them into V1 after the reset release is published. Migration
+higher; do not fold them into V1 after the reset release is published. Versions
+need not be contiguous: V2 was withdrawn before any release shipped it. Migration
 errors and checksum failures abort startup. Migration connections clear the
 server's statement, lock, and idle-transaction timeouts.
 

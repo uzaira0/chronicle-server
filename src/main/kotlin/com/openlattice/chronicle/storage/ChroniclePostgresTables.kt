@@ -1069,32 +1069,34 @@ public class ChroniclePostgresTables private constructor() {
                 "WHERE claimed_bytes <= $MAX_ANDROID_CLAIM_BYTES OR claim_order = 1"
             } else ""
             val returning = if (uploadType == UploadType.Android) {
-                """claimed.${STUDY_ID.name}, claimed.${PARTICIPANT_ID.name}, claimed.${UPLOADED_AT.name},
+                """claimed.${STUDY_ID.name}, claimed.${PARTICIPANT_ID.name}, claimed.${UPLOADED_AT.name}, claimed.enqueue_order,
                     octet_length(claimed.${UPLOAD_DATA.name}::text) AS $CLAIM_PAYLOAD_BYTES,
                     CASE WHEN octet_length(claimed.${UPLOAD_DATA.name}::text) <= $MAX_ANDROID_CLAIM_BYTES
                          THEN claimed.${UPLOAD_DATA.name} ELSE NULL END AS ${UPLOAD_DATA.name}"""
             } else "claimed.*"
             return """
                 WITH candidates AS MATERIALIZED (
-                    SELECT candidate.ctid, candidate.${UPLOADED_AT.name}, octet_length(candidate.${UPLOAD_DATA.name}::text) AS payload_bytes
+                    SELECT candidate.ctid, candidate.enqueue_order, octet_length(candidate.${UPLOAD_DATA.name}::text) AS payload_bytes
                     FROM ${UPLOAD_BUFFER.name} AS candidate
                     WHERE candidate.${UPLOAD_TYPE.name} = '${uploadType.name}'
                       AND chronicle_participant_mutation_allowed(candidate.${STUDY_ID.name}, candidate.${PARTICIPANT_ID.name})
                     $studyFilter
-                    ORDER BY candidate.${UPLOADED_AT.name}, candidate.ctid
+                    ORDER BY candidate.enqueue_order
                     FOR UPDATE SKIP LOCKED
                     LIMIT $batchSize
                 ), bounded AS (
-                    SELECT ctid, row_number() OVER (ORDER BY ${UPLOADED_AT.name}, ctid) AS claim_order,
-                           sum(payload_bytes) OVER (ORDER BY ${UPLOADED_AT.name}, ctid) AS claimed_bytes
+                    SELECT ctid, row_number() OVER (ORDER BY enqueue_order) AS claim_order,
+                           sum(payload_bytes) OVER (ORDER BY enqueue_order) AS claimed_bytes
                     FROM candidates
+                ), moved AS (
+                    DELETE FROM ${UPLOAD_BUFFER.name} AS claimed
+                    WHERE claimed.ctid IN (
+                        SELECT ctid FROM bounded
+                        $byteBound
+                    )
+                    RETURNING $returning
                 )
-                DELETE FROM ${UPLOAD_BUFFER.name} AS claimed
-                WHERE claimed.ctid IN (
-                    SELECT ctid FROM bounded
-                    $byteBound
-                )
-                RETURNING $returning
+                SELECT * FROM moved ORDER BY enqueue_order
             """.trimIndent()
         }
 

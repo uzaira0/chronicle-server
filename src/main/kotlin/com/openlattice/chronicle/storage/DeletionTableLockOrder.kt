@@ -28,7 +28,7 @@ internal object DeletionTableLockOrder {
                 SELECT study_id FROM upload_buffer
                 WHERE upload_type = ?
                   AND chronicle_participant_mutation_allowed(study_id, participant_id)
-                ORDER BY uploaded_at, ctid
+                ORDER BY enqueue_order
                 LIMIT ?
             ) candidates
             """.trimIndent(),
