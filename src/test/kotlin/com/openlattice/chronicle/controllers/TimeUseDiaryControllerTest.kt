@@ -97,7 +97,22 @@ class TimeUseDiaryControllerTest {
         Mockito.verifyNoInteractions(timeUseDiaryService, participantFormSubmissionReceiptService)
     }
 
-    
+    @Test
+    fun diaryClocksKeepTheirSectionBoundaries() {
+        val wake = OffsetDateTime.parse("2027-04-04T07:00-04:00")
+        val day = wake.toLocalDate()
+        fun fits(code: String, start: OffsetDateTime, end: OffsetDateTime? = null): Boolean =
+            diaryResponseFitsDay(TimeUseDiaryResponse(code, code, emptySet(), start, end), day, wake)
+
+        assertTrue(fits("bedTimeBeforeActivityDay", wake.minusHours(1)))
+        assertFalse(fits("bedTimeBeforeActivityDay", wake))
+        assertTrue(fits("todayWakeUpTime", wake.plusDays(1)))
+
+        val midnight = wake.plusDays(1).withHour(0)
+        assertTrue(fits("primaryActivity", wake, midnight))
+        assertFalse(fits("primaryActivity", wake, midnight.plusNanos(1)))
+        assertFalse(fits("primaryActivity", wake, wake.minusMinutes(1)))
+    }
 
     @Test
     fun testGetTimeUseDiarySettingsProjectsConfiguredStudySettings() {

@@ -432,7 +432,13 @@ public open class TimeUseDiaryService(
         val activityDayEndDateTime = answerTime(activityDate, activityDayEndTime,
             responsesByCode[TimeUseDiaryQuestionCodes.DAY_END_TIME]?.endDateTime)
         val bedTimeBeforeActivityDayDateTime = bedTimeBeforeActivityDay?.let {
-            answerTime(activityDate.minusDays(1), it, responsesByCode[TimeUseDiaryQuestionCodes.BED_TIME_BEFORE_ACTIVITY_DAY]?.startDateTime)
+            val explicit = responsesByCode[TimeUseDiaryQuestionCodes.BED_TIME_BEFORE_ACTIVITY_DAY]?.startDateTime
+            val bedDay = if (explicit?.toLocalDate() == activityDate && explicit.isBefore(activityDayStartDateTime.toOffsetDateTime())) {
+                activityDate
+            } else {
+                activityDate.minusDays(1)
+            }
+            answerTime(bedDay, it, explicit)
         }
         val wakeUpTimeAfterActivityDayDateTime = wakeUpTimeAfterActivityDay?.let {
             answerTime(activityDate.plusDays(1), it, responsesByCode[TimeUseDiaryQuestionCodes.WAKE_UP_TIME_AFTER_ACTIVITY_DAY]?.startDateTime)

@@ -50,6 +50,7 @@ import com.openlattice.chronicle.timeusediary.TimeUseDiaryApi.Companion.STUDY_ID
 import com.openlattice.chronicle.timeusediary.TimeUseDiaryApi.Companion.STUDY_ID_PATH
 import com.openlattice.chronicle.timeusediary.TimeUseDiaryApi.Companion.TIME_ZONE
 import com.openlattice.chronicle.timeusediary.TimeUseDiaryDownloadDataType
+import com.openlattice.chronicle.timeusediary.TimeUseDiaryQuestionCodes
 import com.openlattice.chronicle.timeusediary.TimeUseDiaryResponse
 import com.openlattice.chronicle.timeusediary.TimeUseDiarySettings
 import com.openlattice.chronicle.timeusediary.TimeUseDiarySettingsResponse
@@ -141,7 +142,7 @@ public open class TimeUseDiaryController(
                     replayed = false,
                 )
             } else {
-                requireDiaryDateScope(participantScope, realStudyId, participantId, responses)
+                val scopedResponses = responsesForDiaryScope(participantScope, realStudyId, participantId, responses)
                 participantFormSubmissionReceiptService.executeWithSubmissionId(
                     receiptScope = SubmissionReceiptScope(
                         participant = participantScope,
@@ -153,7 +154,7 @@ public open class TimeUseDiaryController(
                     ),
                     payload = responses,
                 ) { connection ->
-                    timeUseDiaryService.submitTimeUseDiary(connection, realStudyId, participantId, responses)
+                    timeUseDiaryService.submitTimeUseDiary(connection, realStudyId, participantId, scopedResponses)
                 }
             }
             val submissionId = submissionResult.value
@@ -188,20 +189,25 @@ public open class TimeUseDiaryController(
         }
     }
 
-    private fun requireDiaryDateScope(
+    private fun responsesForDiaryScope(
         scope: ParticipantFormAccessScope,
         studyId: UUID,
         participantId: String,
         responses: List<TimeUseDiaryResponse>,
-    ) {
-        val outsideScope = responses.any { response ->
-            val start = response.startDateTime ?: response.endDateTime
-            start != null && !scope.permits(
-                ParticipantFormKind.TIME_USE_DIARY, studyId, participantId, null,
-                window = ParticipantFormWindow(start, response.endDateTime ?: start),
-            )
+    ): List<TimeUseDiaryResponse> {
+        fun forbid(): Nothing = throw ForbiddenException(Messages.get(ParticipantFormAccessFilter.INVALID_SESSION_MESSAGE_KEY))
+        if (!scope.permits(ParticipantFormKind.TIME_USE_DIARY, studyId, participantId, null)) forbid()
+        val day = scope.logicalDate ?: return responses
+        val dates = responses.filter { it.code == TimeUseDiaryQuestionCodes.ACTIVITY_DATE }
+        val dayStart = responses.singleOrNull { it.code == TimeUseDiaryQuestionCodes.DAY_START_TIME }?.startDateTime
+        if (dates.size > 1 || dates.any { it.response.singleOrNull() != day.toString() } ||
+            responses.any { !diaryResponseFitsDay(it, day, dayStart) }
+        ) {
+            forbid()
         }
-        if (outsideScope) throw ForbiddenException(Messages.get(ParticipantFormAccessFilter.INVALID_SESSION_MESSAGE_KEY))
+        return if (dates.isEmpty()) responses + TimeUseDiaryResponse(
+            TimeUseDiaryQuestionCodes.ACTIVITY_DATE, TimeUseDiaryQuestionCodes.ACTIVITY_DATE, setOf(day.toString()), null, null,
+        ) else responses
     }
 
     private fun tudSubmissionEvent(studyId: UUID, participantId: String, submissionId: UUID): AuditableEvent =
@@ -491,6 +497,18 @@ public open class TimeUseDiaryController(
         @Valid @ModelAttribute request: TimeUseDiaryParticipantsExportRequest,
         response: HttpServletResponse
     ): Iterable<List<Map<String, Any>>> = getParticipantsTudSubmissions(studyId, request, response)
+}
+
+internal fun diaryResponseFitsDay(response: TimeUseDiaryResponse, day: LocalDate, dayStart: OffsetDateTime?): Boolean {
+    val start = response.startDateTime ?: response.endDateTime ?: return true
+    return when (response.code) {
+        TimeUseDiaryQuestionCodes.BED_TIME_BEFORE_ACTIVITY_DAY ->
+            response.endDateTime == null && (start.toLocalDate() == day.minusDays(1) ||
+                (start.toLocalDate() == day && dayStart != null && start.isBefore(dayStart)))
+        TimeUseDiaryQuestionCodes.WAKE_UP_TIME_AFTER_ACTIVITY_DAY, TimeUseDiaryQuestionCodes.TODAY_WAKEUP_TIME ->
+            response.endDateTime == null && start.toLocalDate() == day.plusDays(1)
+        else -> ParticipantFormWindow(start, response.endDateTime ?: start).isWithin(day)
+    }
 }
 
 /** Query parameters for a whole-study time use diary download. */
