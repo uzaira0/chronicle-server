@@ -147,6 +147,15 @@ class AuthTokenControllerTest {
         assertEquals("sso-session", result.body?.get("tokenSource"))
     }
 
+    /** The sign-in page offers the dashboard password only where dashboard-login can accept one. */
+    @Test
+    fun signedOutSessionSaysWhetherPasswordLoginIsConfigured() {
+        for ((hash, enabled) in listOf(DASHBOARD_PASSWORD_HASH to true, null to false, " " to false)) {
+            val result = dashboardController(hash).getSession(MockHttpServletRequest(), MockHttpServletResponse())
+            assertEquals("hash=$hash", enabled, result.body?.get("passwordLoginEnabled"))
+        }
+    }
+
     @Test
     fun testGetSessionReturnsAuthenticatedMetadataWhenJwtPrincipalExists() {
         val jwt = createJwt("existing-token", "user-456")

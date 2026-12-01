@@ -4471,6 +4471,10 @@
         "testingLoginEnabled": {
           "type": "boolean"
         },
+        "passwordLoginEnabled": {
+          "type": "boolean",
+          "description": "Unauthenticated sessions only; true when the dashboard password sign-in is configured."
+        },
         "tokenSource": {
           "type": "string"
         },

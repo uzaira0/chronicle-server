@@ -643,6 +643,8 @@ public open class AuthTokenController(
         }
         val session = mutableMapOf<String, Any>(
             "authenticated" to false,
+            // The sign-in page offers the dashboard password only where dashboard-login has a hash to check.
+            "passwordLoginEnabled" to !chronicleAuthConfiguration.dashboardPasswordHash.isNullOrBlank(),
             "providerLabel" to providerLabel,
             "status" to "awaiting-sso",
             "testingLoginEnabled" to hasTestingToken,
