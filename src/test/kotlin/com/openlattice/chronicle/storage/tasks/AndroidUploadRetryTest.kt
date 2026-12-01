@@ -1,6 +1,9 @@
 package com.openlattice.chronicle.storage.tasks
 
 import com.openlattice.chronicle.contract.seedCandidate
+import java.time.LocalDateTime
+import java.sql.PreparedStatement
+import java.time.ZoneId
 
 import com.codahale.metrics.MetricRegistry
 import com.codahale.metrics.health.HealthCheckRegistry
@@ -224,6 +227,62 @@ class AndroidUploadRetryTest {
             assertTrue(logs.messages.toString(), logs.messages.any { it.startsWith("Removed 1 logical duplicate usage events") })
         }
         assertEquals(1, column("chronicle_usage_events", "client_event_id").size)
+    }
+
+    @Test
+    fun santiagoCivilDayExportKeepsBothRepeatedHoursAndTheFirstHourAfterSkippedMidnight() {
+        val upload = AppDataUploadService(storage, Mockito.mock(StudyManager::class.java))
+        val dateTimes = listOf("2027-04-03T23:30-03:00", "2027-04-03T23:30-04:00",
+            "2027-09-04T23:59-04:00", "2027-09-05T01:00-03:00").map(OffsetDateTime::parse)
+        val events = dateTimes.map { usageEvent("com.example.clock").copy(timestamp = it, timezone = "America/Santiago") }
+        upload.uploadAndroidUsageEvents(study, participant, device, events)
+        upload.drainEventStorage()
+        val zone = java.time.ZoneId.of("America/Santiago")
+        val exports = com.openlattice.chronicle.services.download.DataDownloadService(storage)
+        for (day in dateTimes.map { it.toLocalDate() }.distinct()) {
+            val range = com.openlattice.chronicle.services.surveys.AppUsageDays.bounds(day, zone)
+            val rows = exports.getParticipantsUsageEventsData(study, setOf(participant),
+                range.start.atOffset(ZoneOffset.UTC), range.endExclusive.atOffset(ZoneOffset.UTC))
+            assertEquals(dateTimes.filter { it.toLocalDate() == day }, rows.map { it["event_timestamp"] })
+        }
+    }
+
+    @Test
+    fun serverJvmAndPostgresUseTheExpectedSouthernZoneRulesIndependentOfSessionZone() {
+        val summer = OffsetDateTime.parse("2027-01-15T03:30Z")
+        val winter = OffsetDateTime.parse("2027-06-15T03:30Z")
+        val offsets = mapOf("America/Santiago" to listOf(-3, -4), "Pacific/Easter" to listOf(-5, -6),
+            "America/Coyhaique" to listOf(-3, -3), "America/Punta_Arenas" to listOf(-3, -3))
+        postgres.createConnection("").use { connection ->
+            connection.createStatement().use { it.execute("SET TIME ZONE 'Asia/Tokyo'") }
+            connection.prepareStatement("SELECT timezone(?, ?::timestamptz)").use { statement ->
+                for ((name, expected) in offsets) {
+                    assertSeasonalLocalTimes(statement, name, listOf(summer, winter), expected)
+                }
+            }
+        }
+    }
+
+    private fun assertSeasonalLocalTimes(
+        statement: PreparedStatement,
+        name: String,
+        instants: List<OffsetDateTime>,
+        offsets: List<Int>,
+    ) {
+        for ((instant, offset) in instants.zip(offsets)) {
+            assertPostgresAndJvmLocalTime(statement, name, instant, offset)
+        }
+    }
+
+    private fun assertPostgresAndJvmLocalTime(statement: PreparedStatement, name: String, instant: OffsetDateTime, offset: Int) {
+        val local = instant.withOffsetSameInstant(ZoneOffset.ofHours(offset)).toLocalDateTime()
+        assertEquals(name, local, instant.atZoneSameInstant(ZoneId.of(name)).toLocalDateTime())
+        statement.setString(1, name)
+        statement.setObject(2, instant)
+        statement.executeQuery().use { rows ->
+            assertTrue(rows.next())
+            assertEquals(name, local, rows.getObject(1, LocalDateTime::class.java))
+        }
     }
 
     @Test
