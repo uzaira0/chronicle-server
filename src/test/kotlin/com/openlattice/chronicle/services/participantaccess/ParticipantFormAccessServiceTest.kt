@@ -5,6 +5,7 @@ import com.openlattice.chronicle.participantaccess.ParticipantFormKind
 import com.openlattice.chronicle.storage.StorageResolver
 import com.openlattice.chronicle.util.tests.participantFormAccessServiceForTest
 import com.zaxxer.hikari.HikariDataSource
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -17,6 +18,7 @@ import java.sql.Connection
 import java.sql.PreparedStatement
 import java.sql.ResultSet
 import java.time.Clock
+import java.time.Duration
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
 import java.util.UUID
@@ -187,7 +189,14 @@ class ParticipantFormAccessServiceTest {
     }
 
     @Test
-    fun replacingReviewerCodeLocksIssuanceScopeBeforeRevokingAndInserting() {
+    fun replacingReviewerCodeLocksIssuanceScopeBeforeRevokingAndInserting() =
+        assertResearcherInvitationExpiry(Duration.ofMinutes(15), Duration.ofMinutes(15))
+
+    @Test
+    fun researcherInvitationWithoutAnExplicitExpiryUsesTwentyNineServerDays() =
+        assertResearcherInvitationExpiry(null, Duration.ofDays(29))
+
+    private fun assertResearcherInvitationExpiry(requestedLifetime: Duration?, expectedLifetime: Duration) {
         val now = OffsetDateTime.parse("2026-08-17T12:00:00Z")
         val resolver = Mockito.mock(StorageResolver::class.java)
         val dataSource = Mockito.mock(HikariDataSource::class.java)
@@ -218,16 +227,17 @@ class ParticipantFormAccessServiceTest {
             clock = Clock.fixed(now.toInstant(), ZoneOffset.UTC),
         )
 
-        lockingService.createReplacingAccessCode(
+        val issued = lockingService.createReplacingAccessCode(
             studyId = UUID.randomUUID(),
             participantId = "play-reviewer",
             formKind = ParticipantFormKind.ENROLLMENT,
             resourceId = null,
             logicalDate = null,
-            requestedExpiresAt = now.plusMinutes(15),
+            requestedExpiresAt = requestedLifetime?.let(now::plus),
             issuerType = ParticipantAccessCodeIssuerType.RESEARCHER,
             issuedBy = "play-reviewer-bootstrap",
         )
+        assertEquals(now.plus(expectedLifetime), issued.expiresAt)
 
         val order = inOrder(lockStatement, revokeStatement, insertStatement)
         order.verify(lockStatement, Mockito.times(2)).execute()

@@ -183,6 +183,7 @@ public class ParticipantFormAccessService(
 
     internal companion object {
         private val DEFAULT_ACCESS_CODE_LIFETIME: Duration = Duration.ofDays(7)
+        private val DEFAULT_ENROLLMENT_INVITATION_LIFETIME: Duration = Duration.ofDays(29)
         private val MAX_ACCESS_CODE_LIFETIME: Duration = Duration.ofDays(30)
         private val SESSION_LIFETIME: Duration = Duration.ofHours(24)
         internal val IDLE_LIFETIME: Duration = Duration.ofMinutes(30)
@@ -336,9 +337,7 @@ public class ParticipantFormAccessService(
         now: OffsetDateTime,
         replacePrior: Boolean,
     ): ParticipantFormAccessCodeResponse {
-        val expiresAt = command.requestedExpiresAt ?: now.plus(DEFAULT_ACCESS_CODE_LIFETIME)
-        require(expiresAt.isAfter(now)) { "Access code expiry must be in the future" }
-        require(!expiresAt.isAfter(now.plus(MAX_ACCESS_CODE_LIFETIME))) { "Access code expiry exceeds 30 days" }
+        val expiresAt = accessCodeExpiry(command, now)
         val accessCodeId = UUID.randomUUID()
         val rawToken = if (!command.isEnrollmentInvitation) generateToken()
         else ParticipantSessionSecrets.enrollmentInvitationCode(accessCodeId, sessionSecret)
@@ -395,6 +394,15 @@ public class ParticipantFormAccessService(
             command.resourceId,
             command.logicalDate,
         )
+    }
+
+    private fun accessCodeExpiry(command: ParticipantAccessCodeCommand, now: OffsetDateTime): OffsetDateTime {
+        val defaultLifetime = if (command.isEnrollmentInvitation) DEFAULT_ENROLLMENT_INVITATION_LIFETIME
+            else DEFAULT_ACCESS_CODE_LIFETIME
+        val expiresAt = command.requestedExpiresAt ?: now.plus(defaultLifetime)
+        require(expiresAt.isAfter(now)) { "Access code expiry must be in the future" }
+        require(!expiresAt.isAfter(now.plus(MAX_ACCESS_CODE_LIFETIME))) { "Access code expiry exceeds 30 days" }
+        return expiresAt
     }
 
     /** Whether a cancel (dashboard or phone) ended this enrollment attempt; its enroll is answered as cancelled. */
