@@ -10,6 +10,9 @@ import com.openlattice.chronicle.participantaccess.ParticipantFormKind
 import com.openlattice.chronicle.services.participantaccess.EnrollmentAttemptRepository
 import com.openlattice.chronicle.storage.rls.RLSConnectionCustomizer
 import com.openlattice.chronicle.study.StudyLifecycleStatus
+import com.openlattice.chronicle.util.processClockEstimate
+import com.openlattice.chronicle.util.requireCaptureClockEvidence
+import com.openlattice.chronicle.util.requireServerClockAgreement
 import java.sql.Connection
 import java.sql.ResultSet
 import java.sql.Timestamp
@@ -53,14 +56,19 @@ internal class ParticipantCollectionGate(private val connection: Connection) {
             val studyLock = if (lockRows) "$lock OF studies" else ""
             return """
             SELECT lifecycle_status, collection_closed_at, participant.participation_status, participant.capture_cutoff,
-                   participant.processing_blocked_at,
+                   participant.processing_blocked_at, clock_timestamp() AS database_time,
+                   (studies.capture_clock_dispute_event_id IS NOT NULL OR
+                    participant.capture_clock_dispute_event_id IS NOT NULL) AS capture_clock_disputed,
+                   CASE WHEN limits.study_ends <= now() THEN limits.study_ends END AS elapsed_study_end,
                    ARRAY(SELECT lower(closed) FROM unnest($CLOSED_WINDOWS) closed) AS closed_from,
                    ARRAY(SELECT upper(closed) FROM unnest($CLOSED_WINDOWS) closed) AS closed_until
             FROM studies LEFT JOIN LATERAL (
-                SELECT participation_status, capture_cutoff, processing_blocked_at, closed_capture_windows FROM study_participants
+                SELECT participation_status, capture_cutoff, processing_blocked_at, closed_capture_windows,
+                       capture_clock_dispute_event_id FROM study_participants
                 WHERE study_id = studies.study_id AND participant_id = ? $lock
             ) participant ON true
-            WHERE study_id = ? $studyLock
+            LEFT JOIN study_limits limits ON limits.study_id = studies.study_id
+            WHERE studies.study_id = ? $studyLock
         """.trimIndent()
         }
     }
@@ -78,15 +86,18 @@ internal class ParticipantCollectionGate(private val connection: Connection) {
         val lifecycle: StudyLifecycleStatus,
         val participation: ParticipationStatus?,
         val studyCutoff: Instant?,
+        val elapsedStudyEnd: Instant?,
         val participantCutoff: Instant?,
         val processingBlockedAt: Instant?,
+        val databaseTime: OffsetDateTime?,
+        val clockDisputed: Boolean,
         val closed: List<OpenEndRange<Instant>>,
     ) {
         /** Withdrawal and Mark not enrolled are a hard stop: NOT_ENROLLED is never collecting. */
         fun window(participantRequired: Boolean): Window {
             if (processingBlockedAt != null) return Window.Unavailable
             val studyClose = when (lifecycle) {
-                StudyLifecycleStatus.ACTIVE -> null
+                StudyLifecycleStatus.ACTIVE -> elapsedStudyEnd
                 StudyLifecycleStatus.ARCHIVED -> studyCutoff ?: return Window.Unavailable
                 StudyLifecycleStatus.SCHEDULED_FOR_DELETION -> return Window.Unavailable
             }
@@ -102,10 +113,14 @@ internal class ParticipantCollectionGate(private val connection: Connection) {
         }
 
         /** Every past window, then the ones still open: a pause or completion, an archive, a processing block. */
-        fun captureWindows(): List<CaptureWindow> =
-            (closed.map { CaptureWindow(it.start.utc(), it.endExclusive.utc()) } +
-                listOfNotNull(participantCutoff, studyCutoff, processingBlockedAt).map { CaptureWindow(it.utc()) })
+        fun captureWindows(processTime: Instant): List<CaptureWindow> {
+            // A tentative deadline can pause new acquisition, but only a corroborated deadline can erase queued rows.
+            val studyStop = if (lifecycle == StudyLifecycleStatus.ACTIVE) elapsedStudyEnd?.takeIf { it <= processTime }
+                else studyCutoff
+            return (closed.map { CaptureWindow(it.start.utc(), it.endExclusive.utc()) } +
+                listOfNotNull(participantCutoff, studyStop, processingBlockedAt).map { CaptureWindow(it.utc()) })
                 .sortedBy { it.start }
+        }
     }
 
     /**
@@ -114,7 +129,15 @@ internal class ParticipantCollectionGate(private val connection: Connection) {
      */
     fun isActive(studyId: UUID, participantId: String? = null, allowQueuedCaptures: Boolean = false,
                  checkConsent: Boolean = true): Boolean =
-        when (loadLockedWindow(studyId, participantId)) {
+        allowsCollection(studyId, participantId, allowQueuedCaptures, checkConsent, requireClockAgreement = false)
+
+    fun isUploadActive(studyId: UUID, participantId: String, allowQueuedCaptures: Boolean): Boolean =
+        allowsCollection(studyId, participantId, allowQueuedCaptures, checkConsent = false, requireClockAgreement = true)
+
+    private fun allowsCollection(
+        studyId: UUID, participantId: String?, allowQueuedCaptures: Boolean, checkConsent: Boolean, requireClockAgreement: Boolean,
+    ): Boolean =
+        when (loadLockedWindow(studyId, participantId, requireClockAgreement)) {
             is Window.Open -> !checkConsent || participantId == null || !consentHalted(studyId, participantId)
             is Window.ClosedAt -> allowQueuedCaptures
             Window.Unavailable -> false
@@ -131,8 +154,8 @@ internal class ParticipantCollectionGate(private val connection: Connection) {
     }
 
     /** The windows the phone's status poll publishes, read without row locks. */
-    fun captureWindows(studyId: UUID, participantId: String): List<CaptureWindow> =
-        loadState(studyId, participantId)?.captureWindows().orEmpty()
+    fun captureWindows(studyId: UUID, participantId: String, processTime: OffsetDateTime = processClockEstimate()): List<CaptureWindow> =
+        loadState(studyId, participantId)?.captureWindows(processTime.toInstant()).orEmpty()
 
     /**
      * Survey admission for days the participant was enrolled, whatever the current status. The daily app-usage survey
@@ -141,7 +164,7 @@ internal class ParticipantCollectionGate(private val connection: Connection) {
      * study scheduled for deletion.
      */
     fun surveyEnrollment(studyId: UUID, participantId: String): SurveyEnrollment? {
-        val until = when (val window = loadLockedWindow(studyId, participantId)) {
+        val until = when (val window = loadLockedWindow(studyId, participantId, requireClockAgreement = true)) {
             is Window.Open -> null to window.closed
             is Window.ClosedAt -> window.cutoff to window.closed
             Window.Unavailable -> return null
@@ -173,9 +196,15 @@ internal class ParticipantCollectionGate(private val connection: Connection) {
         if (kind == ParticipantFormKind.APP_USAGE) surveyEnrollment(studyId, participantId) != null
         else isActive(studyId, participantId)
 
-    private fun loadLockedWindow(studyId: UUID, participantId: String?): Window {
+    private fun loadLockedWindow(studyId: UUID, participantId: String?, requireClockAgreement: Boolean = false): Window {
         if (lockRows) DeletionStudyFence.shared(connection, studyId)
-        return loadState(studyId, participantId, lockRows)?.window(participantId != null) ?: Window.Unavailable
+        val state = loadState(studyId, participantId, lockRows) ?: return Window.Unavailable
+        val window = state.window(participantId != null)
+        if (requireClockAgreement && window != Window.Unavailable) {
+            requireServerClockAgreement(checkNotNull(state.databaseTime))
+            requireCaptureClockEvidence(state.clockDisputed)
+        }
+        return window
     }
 
     private fun loadState(studyId: UUID, participantId: String?, lock: Boolean = false): State? =
@@ -187,8 +216,11 @@ internal class ParticipantCollectionGate(private val connection: Connection) {
                     StudyLifecycleStatus.valueOf(rows.getString("lifecycle_status")),
                     rows.getString("participation_status")?.let(ParticipationStatus::valueOf),
                     rows.getObject("collection_closed_at", OffsetDateTime::class.java)?.toInstant(),
+                    rows.getObject("elapsed_study_end", OffsetDateTime::class.java)?.toInstant(),
                     rows.getObject("capture_cutoff", OffsetDateTime::class.java)?.toInstant(),
                     rows.getObject("processing_blocked_at", OffsetDateTime::class.java)?.toInstant(),
+                    rows.getObject("database_time", OffsetDateTime::class.java),
+                    rows.getBoolean("capture_clock_disputed"),
                     instants(rows, "closed_from").zip(instants(rows, "closed_until")) { from, until -> from..<until },
                 )
             }

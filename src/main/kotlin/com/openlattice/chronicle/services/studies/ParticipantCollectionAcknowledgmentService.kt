@@ -227,7 +227,8 @@ public open class ParticipantCollectionAcknowledgmentService(
      * ([decisionSeq]) the phone stamped at capture, never by a time. A batch without them is judged at the latest
      * revision by every recorded decision. A standing required decline, an unissued revision or an unavailable
      * participant refuses the whole write ([CollectionHaltedException], 403); otherwise each module is accepted or
-     * discarded, nothing is held. With [allowPartial] false the write is refused unless every module is accepted.
+     * discarded, nothing is held. Clock disagreement refuses the request for retry without calling [write].
+     * With [allowPartial] false the write is refused unless every module is accepted.
      *
      * [isCollectionHalted] is a cheap fast-fail that commits and releases its lock before the caller writes. This
      * opens one transaction, takes the per-device advisory lock that [persistAcknowledgment] also takes, evaluates the
@@ -242,7 +243,7 @@ public open class ParticipantCollectionAcknowledgmentService(
         val (studyId, participantId, randomDeviceId) = request
         val halted = { CollectionHaltedException(studyId, participantId, randomDeviceId) }
         val authorization = RLSConnectionCustomizer.withRestoredAdminTransactionContext(connection) {
-            if (!ParticipantCollectionGate(connection).isActive(studyId, participantId, allowQueuedCaptures, checkConsent = false)) {
+            if (!ParticipantCollectionGate(connection).isUploadActive(studyId, participantId, allowQueuedCaptures)) {
                 throw halted()
             }
             val settings = CollectionSettingsRepository(connection)

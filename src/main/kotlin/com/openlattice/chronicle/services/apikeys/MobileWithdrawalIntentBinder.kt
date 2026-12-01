@@ -9,6 +9,7 @@ import com.openlattice.chronicle.authorization.AclKey
 import com.openlattice.chronicle.data.ParticipationStatus
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.REVOKED
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.STUDY_ID
+import com.openlattice.chronicle.storage.captureClockDisputed
 import com.openlattice.chronicle.storage.rls.RLSConnectionCustomizer
 import java.sql.Connection
 import java.util.UUID
@@ -53,7 +54,8 @@ internal class MobileWithdrawalIntentBinder(
 
         private const val CLAIM_PARTICIPANT_WITHDRAWAL_SQL = """
             UPDATE study_participants
-            SET participation_status = 'NOT_ENROLLED'
+            SET participation_status = 'NOT_ENROLLED',
+                capture_clock_dispute_event_id = coalesce(capture_clock_dispute_event_id, ?)
             WHERE study_id = ? AND participant_id = ?
               AND participation_status IN ('ENROLLED', 'NOT_ENROLLED', 'PAUSED', 'COLLECTION_COMPLETED')
         """
@@ -74,9 +76,10 @@ internal class MobileWithdrawalIntentBinder(
         requestId: UUID,
     ): MobileWithdrawalIntent {
         lockParticipant(connection, studyId, participantId)
-        val binding = resolveIntent(connection, studyId, participantId, randomDeviceId, keyId, requestId)
+        val eventId = UUID.randomUUID()
+        val binding = resolveIntent(connection, studyId, participantId, randomDeviceId, keyId, requestId, eventId)
         revokeWithdrawalKey(connection, studyId, participantId, randomDeviceId, keyId)
-        auditingManager.recordEvents(connection, withdrawalAudit(binding, studyId, participantId, keyId))
+        auditingManager.recordEvents(connection, withdrawalAudit(binding, studyId, participantId, keyId, eventId))
         return MobileWithdrawalIntent(binding.intent.requestId, binding.intent.alreadyWithdrawn)
     }
 
@@ -87,6 +90,7 @@ internal class MobileWithdrawalIntentBinder(
         randomDeviceId: UUID,
         keyId: UUID,
         requestId: UUID,
+        eventId: UUID,
     ): WithdrawalBindingResult {
         val revoked = requireWithdrawalKey(connection, studyId, participantId, randomDeviceId, keyId)
         resolveExistingIntent(connection, keyId, requestId, studyId, participantId, randomDeviceId)?.let { return it }
@@ -99,10 +103,12 @@ internal class MobileWithdrawalIntentBinder(
             WithdrawalIntentRecord(requestId, studyId, participantId, randomDeviceId, alreadyWithdrawn),
             keyId,
         )
-        if (!alreadyWithdrawn) RLSConnectionCustomizer.withWithdrawalEnrollmentContext(connection) {
-            claimParticipantWithdrawal(connection, studyId, participantId)
+        val disputed = !alreadyWithdrawn && RLSConnectionCustomizer.withWithdrawalEnrollmentContext(connection) {
+            val dispute = captureClockDisputed(connection)
+            claimParticipantWithdrawal(connection, studyId, participantId, eventId.takeIf { dispute })
+            dispute
         }
-        return WithdrawalBindingResult(intent, statusChanged = !alreadyWithdrawn)
+        return WithdrawalBindingResult(intent, statusChanged = !alreadyWithdrawn, captureClockDisputed = disputed)
     }
 
     private fun resolveExistingIntent(
@@ -182,10 +188,11 @@ internal class MobileWithdrawalIntentBinder(
         }
     }
 
-    private fun claimParticipantWithdrawal(connection: Connection, studyId: UUID, participantId: String) {
+    private fun claimParticipantWithdrawal(connection: Connection, studyId: UUID, participantId: String, disputeEventId: UUID?) {
         connection.prepareStatement(CLAIM_PARTICIPANT_WITHDRAWAL_SQL).use { statement ->
-            statement.setObject(1, studyId)
-            statement.setString(2, participantId)
+            statement.setObject(1, disputeEventId)
+            statement.setObject(2, studyId)
+            statement.setString(3, participantId)
             if (statement.executeUpdate() != 1) invalidWithdrawal()
         }
     }
@@ -195,6 +202,7 @@ internal class MobileWithdrawalIntentBinder(
         studyId: UUID,
         participantId: String,
         keyId: UUID,
+        eventId: UUID,
     ): List<AuditableEvent> = buildList {
         if (result.statusChanged) add(
             AuditableEvent(
@@ -203,7 +211,10 @@ internal class MobileWithdrawalIntentBinder(
                 description =
                     "Participant ${AuditService.participantReference(participantId)} withdrew from study $studyId; collection stopped",
                 study = studyId,
-                data = mapOf("status" to ParticipationStatus.NOT_ENROLLED.name, "requestId" to result.intent.requestId.toString()),
+                data = mapOf("status" to ParticipationStatus.NOT_ENROLLED.name, "requestId" to result.intent.requestId.toString(),
+                    "participantRef" to AuditService.participantReference(participantId),
+                    "captureClockDisputed" to result.captureClockDisputed),
+                eventId = eventId,
             ),
         )
         add(
@@ -298,4 +309,5 @@ private data class WithdrawalIntentRecord(
 private data class WithdrawalBindingResult(
     val intent: WithdrawalIntentRecord,
     val statusChanged: Boolean,
+    val captureClockDisputed: Boolean = false,
 )

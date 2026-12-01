@@ -56,6 +56,7 @@ import com.openlattice.chronicle.storage.ChroniclePostgresTables.Companion.STUDI
 import com.openlattice.chronicle.storage.ChroniclePostgresTables.Companion.STUDY_PARTICIPANTS
 import com.openlattice.chronicle.storage.ChroniclePostgresTables.Companion.STUDY_PARTICIPANTS_WITH_WITHDRAWALS
 import com.openlattice.chronicle.storage.DeletionStudyFence
+import com.openlattice.chronicle.storage.captureClockDisputed
 import com.openlattice.chronicle.storage.PinnedPlatformConnection
 import com.openlattice.chronicle.storage.PostgresColumns
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.ACL_KEY
@@ -600,7 +601,8 @@ public open class StudyService(
          */
         internal val SET_PARTICIPATION_STATUS_SQL = """
             UPDATE ${STUDY_PARTICIPANTS.name}
-            SET ${PARTICIPATION_STATUS.name} = ?
+            SET ${PARTICIPATION_STATUS.name} = ?,
+                capture_clock_dispute_event_id = coalesce(capture_clock_dispute_event_id, ?)
             WHERE ${STUDY_ID.name} = ? AND ${PARTICIPANT_ID.name} = ?
         """.trimIndent()
 
@@ -844,7 +846,7 @@ public open class StudyService(
                 .transaction { conn ->
                     DeletionStudyFence.shared(conn, studyId)
                     loadLockedStudySettings(conn, studyId)
-                    if (!studyHasExpired(conn, studyId)) return@transaction 0
+                    if (!studyHasExpired(conn, studyId) || captureClockDisputed(conn)) return@transaction 0
                     conn.prepareStatement(PAUSE_ENROLLED_PARTICIPANTS_SQL).use { statement ->
                         statement.setObject(1, studyId)
                         statement.executeUpdate()
@@ -922,10 +924,13 @@ public open class StudyService(
             LogSanitizer.stableFingerprint(participantId, "participant"),
         )
         DeletionStudyFence.shared(connection, studyId)
+        val dispute = captureClockDisputed(connection)
+        val eventId = UUID.randomUUID()
         connection.prepareStatement(SET_PARTICIPATION_STATUS_SQL).use { ps ->
             ps.setString(1, participationStatus.name)
-            ps.setObject(2, studyId)
-            ps.setString(3, participantId)
+            ps.setObject(2, eventId.takeIf { dispute })
+            ps.setObject(3, studyId)
+            ps.setString(4, participantId)
             ps.executeUpdate()
         }
         return AuditableEvent(
@@ -935,7 +940,13 @@ public open class StudyService(
                 "Set participation status of participant ${AuditService.participantReference(participantId)} " +
                     "in study $studyId to $participationStatus",
             study = studyId,
-            data = listOfNotNull(previousStatus?.let { "oldStatus" to it }, "newStatus" to participationStatus.name).toMap(),
+            data = buildMap {
+                previousStatus?.let { put("oldStatus", it) }
+                put("newStatus", participationStatus.name)
+                put("participantRef", AuditService.participantReference(participantId))
+                if (dispute) put("captureClockDisputed", true)
+            },
+            eventId = eventId,
         )
     }
 

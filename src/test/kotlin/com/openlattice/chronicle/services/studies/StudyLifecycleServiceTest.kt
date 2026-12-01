@@ -255,6 +255,17 @@ class StudyLifecycleServiceTest {
         }
     }
 
+    private fun clockReading(): PreparedStatement {
+        val statement = Mockito.mock(PreparedStatement::class.java)
+        val rows = Mockito.mock(ResultSet::class.java)
+        val at = OffsetDateTime.now()
+        `when`(rows.next()).thenReturn(true)
+        `when`(rows.getObject(1, OffsetDateTime::class.java)).thenReturn(at)
+        `when`(rows.getObject(2, OffsetDateTime::class.java)).thenReturn(at)
+        `when`(statement.executeQuery()).thenReturn(rows)
+        return statement
+    }
+
     // --- archiveStudy tests ---
 
     @Test
@@ -277,6 +288,7 @@ class StudyLifecycleServiceTest {
 
         `when`(mockConnection.prepareStatement(kAnyString()))
             .thenReturn(statusPs)
+            .thenReturn(clockReading())
             .thenReturn(updatePs)
             .thenReturn(insertPs)
 
@@ -356,6 +368,7 @@ class StudyLifecycleServiceTest {
 
         `when`(mockConnection.prepareStatement(kAnyString()))
             .thenReturn(statusPs)
+            .thenReturn(clockReading())
             .thenReturn(updatePs)
             .thenReturn(insertPs)
 
@@ -410,6 +423,7 @@ class StudyLifecycleServiceTest {
         `when`(schedulePs.executeUpdate()).thenReturn(1)
         `when`(mockConnection.prepareStatement(kAnyString()))
             .thenReturn(statusPs)
+            .thenReturn(clockReading())
             .thenReturn(updatePs)
             .thenReturn(eventPs)
             .thenReturn(schedulePs)
@@ -552,7 +566,7 @@ class StudyLifecycleServiceTest {
         `when`(status.next()).thenReturn(true)
         `when`(status.getString(kAnyString())).thenReturn(StudyLifecycleStatus.ACTIVE.name)
         `when`(deadline.next()).thenReturn(true)
-        `when`(deadline.getBoolean(1)).thenReturn(false)
+        `when`(deadline.getBoolean("reached_in_database")).thenReturn(false)
         `when`(selectedStatement.executeQuery()).thenReturn(selected)
         `when`(statusStatement.executeQuery()).thenReturn(status)
         `when`(deadlineStatement.executeQuery()).thenReturn(deadline)
@@ -577,7 +591,9 @@ class StudyLifecycleServiceTest {
         `when`(selectedStatement.executeQuery()).thenReturn(selected)
         `when`(mockRs.next()).thenReturn(true)
         `when`(mockRs.getString(kAnyString())).thenReturn(StudyLifecycleStatus.ACTIVE.name)
-        `when`(mockRs.getBoolean(1)).thenReturn(true)
+        `when`(mockRs.getBoolean("reached_in_database")).thenReturn(true)
+        `when`(mockRs.getBoolean("reached_by_process")).thenReturn(true)
+        `when`(mockRs.getObject("study_ends", OffsetDateTime::class.java)).thenReturn(OffsetDateTime.now().minusMinutes(1))
         `when`(mockConnection.autoCommit).thenReturn(true)
         var prepared = 0
         `when`(mockConnection.prepareStatement(kAnyString())).thenAnswer {

@@ -6617,6 +6617,9 @@
           }
         ],
         "responses": {
+          "503": {
+            "$ref": "#/components/responses/CollectionClockUnavailable"
+          },
           "406": {
             "$ref": "#/components/responses/NotAcceptable"
           },
@@ -6699,6 +6702,9 @@
           }
         },
         "responses": {
+          "503": {
+            "$ref": "#/components/responses/CollectionClockUnavailable"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
@@ -6762,6 +6768,9 @@
           }
         },
         "responses": {
+          "503": {
+            "$ref": "#/components/responses/CollectionClockUnavailable"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
@@ -6829,6 +6838,9 @@
           }
         },
         "responses": {
+          "503": {
+            "$ref": "#/components/responses/CollectionClockUnavailable"
+          },
           "406": {
             "$ref": "#/components/responses/NotAcceptable"
           },
@@ -6899,6 +6911,9 @@
           }
         },
         "responses": {
+          "503": {
+            "$ref": "#/components/responses/CollectionClockUnavailable"
+          },
           "406": {
             "$ref": "#/components/responses/NotAcceptable"
           },
@@ -6969,6 +6984,9 @@
           }
         },
         "responses": {
+          "503": {
+            "$ref": "#/components/responses/CollectionClockUnavailable"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
@@ -7042,6 +7060,9 @@
           }
         },
         "responses": {
+          "503": {
+            "$ref": "#/components/responses/CollectionClockUnavailable"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
@@ -7115,6 +7136,9 @@
           }
         },
         "responses": {
+          "503": {
+            "$ref": "#/components/responses/CollectionClockUnavailable"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
@@ -7188,6 +7212,9 @@
           }
         },
         "responses": {
+          "503": {
+            "$ref": "#/components/responses/CollectionClockUnavailable"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
@@ -7261,6 +7288,9 @@
           }
         },
         "responses": {
+          "503": {
+            "$ref": "#/components/responses/CollectionClockUnavailable"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
@@ -7334,6 +7364,9 @@
           }
         },
         "responses": {
+          "503": {
+            "$ref": "#/components/responses/CollectionClockUnavailable"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
@@ -7407,6 +7440,9 @@
           }
         },
         "responses": {
+          "503": {
+            "$ref": "#/components/responses/CollectionClockUnavailable"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
@@ -7480,6 +7516,9 @@
           }
         },
         "responses": {
+          "503": {
+            "$ref": "#/components/responses/CollectionClockUnavailable"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
@@ -7553,6 +7592,9 @@
           }
         },
         "responses": {
+          "503": {
+            "$ref": "#/components/responses/CollectionClockUnavailable"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
@@ -7626,6 +7668,9 @@
           }
         },
         "responses": {
+          "503": {
+            "$ref": "#/components/responses/CollectionClockUnavailable"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
@@ -7699,6 +7744,9 @@
           }
         },
         "responses": {
+          "503": {
+            "$ref": "#/components/responses/CollectionClockUnavailable"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
@@ -7783,6 +7831,9 @@
           }
         },
         "responses": {
+          "503": {
+            "$ref": "#/components/responses/CollectionClockUnavailable"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
@@ -7846,6 +7897,9 @@
           }
         },
         "responses": {
+          "503": {
+            "$ref": "#/components/responses/CollectionClockUnavailable"
+          },
           "406": {
             "$ref": "#/components/responses/NotAcceptable"
           },
@@ -7924,6 +7978,9 @@
           }
         },
         "responses": {
+          "503": {
+            "$ref": "#/components/responses/CollectionClockUnavailable"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
@@ -7991,6 +8048,9 @@
           }
         },
         "responses": {
+          "503": {
+            "$ref": "#/components/responses/CollectionClockUnavailable"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
@@ -8065,6 +8125,9 @@
           }
         },
         "responses": {
+          "503": {
+            "$ref": "#/components/responses/CollectionClockUnavailable"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
@@ -8139,6 +8202,9 @@
           }
         },
         "responses": {
+          "503": {
+            "$ref": "#/components/responses/CollectionClockUnavailable"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
@@ -13302,6 +13368,9 @@
           }
         ],
         "responses": {
+          "503": {
+            "$ref": "#/components/responses/CollectionClockUnavailable"
+          },
           "200": {
             "description": "OK",
             "content": {
@@ -13723,6 +13792,9 @@
           }
         ],
         "responses": {
+          "503": {
+            "$ref": "#/components/responses/CollectionClockUnavailable"
+          },
           "200": {
             "description": "OK",
             "content": {
@@ -13783,6 +13855,9 @@
           }
         ],
         "responses": {
+          "503": {
+            "$ref": "#/components/responses/CollectionClockUnavailable"
+          },
           "200": {
             "description": "OK",
             "content": {
@@ -13833,6 +13908,9 @@
           }
         ],
         "responses": {
+          "503": {
+            "$ref": "#/components/responses/CollectionClockUnavailable"
+          },
           "200": {
             "description": "OK",
             "content": {

@@ -35,6 +35,7 @@ internal fun stubOpenCollection(connection: Connection) {
 
 /** The gate row of a study and participant that were never paused or archived. */
 internal fun stubNoClosedCaptureWindows(rows: ResultSet) {
+    Mockito.`when`(rows.getObject("database_time", OffsetDateTime::class.java)).thenReturn(OffsetDateTime.now())
     for (column in listOf("closed_from", "closed_until")) {
         val empty = Mockito.mock(java.sql.Array::class.java)
         Mockito.`when`(empty.array).thenReturn(emptyArray<java.sql.Timestamp>())

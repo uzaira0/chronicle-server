@@ -46,3 +46,10 @@ subsequent uploads use the earliest covered instant. Erasure removes a bucket th
 crosses the cutoff. A later submission of that bucket returns the existing row
 refusal before committing any row in the batch. A bucket wholly after the cutoff
 can be collected separately.
+
+## Collection clock disagreements
+
+V7 adds nullable audit references to study and participant rows. A new disputed
+boundary stays on hold until its exact scope and recorded intervals receive
+[operator review](../../../../../docs/capture-clock-review.md). Existing rows
+have no audit reference when the migration runs.

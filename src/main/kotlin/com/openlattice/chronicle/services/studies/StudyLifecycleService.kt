@@ -32,6 +32,7 @@ import com.openlattice.chronicle.storage.PostgresColumns.Companion.REASON
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.SCHEDULED_BY
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.STUDY_ID
 import com.openlattice.chronicle.storage.StorageResolver
+import com.openlattice.chronicle.storage.captureClockDisputed
 import com.openlattice.chronicle.storage.ChroniclePostgresTables.Companion.STUDY_LIMITS
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.STUDY_ENDS
 import com.openlattice.chronicle.study.Study
@@ -82,6 +83,8 @@ public open class StudyLifecycleService(
         private val UPDATE_LIFECYCLE_STATUS_SQL = """
             UPDATE ${STUDIES.name}
             SET ${LIFECYCLE_STATUS.name} = ?, updated_at = now(),
+                collection_closed_at = coalesce(?::timestamptz, collection_closed_at),
+                capture_clock_dispute_event_id = coalesce(capture_clock_dispute_event_id, ?),
                 -- Every lifecycle writer advances the study revision that dashboard If-Match is checked against.
                 settings_revision = settings_revision + 1
             WHERE ${STUDY_ID.name} = ?
@@ -263,12 +266,14 @@ public open class StudyLifecycleService(
                 check(!inserted) { "Study deletion is already requested" }
                 return@quarantineStudyAtomically
             }
-            check(
-                previousStatus == StudyLifecycleStatus.ACTIVE ||
-                    previousStatus == StudyLifecycleStatus.ARCHIVED
-            ) { "Study cannot be scheduled for deletion from $previousStatus" }
+            check(previousStatus == StudyLifecycleStatus.ACTIVE || previousStatus == StudyLifecycleStatus.ARCHIVED) {
+                "Study cannot be scheduled for deletion from $previousStatus"
+            }
 
-            updateStatus(connection, studyId, StudyLifecycleStatus.SCHEDULED_FOR_DELETION)
+            val eventId = UUID.randomUUID()
+            val disputed = previousStatus == StudyLifecycleStatus.ACTIVE && captureClockDisputed(connection)
+            updateStatus(connection, studyId, StudyLifecycleStatus.SCHEDULED_FOR_DELETION,
+                disputeEventId = eventId.takeIf { disputed })
             insertLifecycleEvent(
                 connection,
                 studyId,
@@ -300,7 +305,8 @@ public open class StudyLifecycleService(
                     description = "Deletion requested",
                     study = studyId,
                     organization = IdConstants.UNINITIALIZED.id,
-                    data = mapOf("operationId" to deletionOperationId.toString()),
+                    data = mapOf("operationId" to deletionOperationId.toString(), "captureClockDisputed" to disputed),
+                    eventId = eventId,
                 )
             )
         }
@@ -327,8 +333,11 @@ public open class StudyLifecycleService(
                     restoredStatus == StudyLifecycleStatus.ARCHIVED
             ) { "Scheduled deletion has no restorable lifecycle state" }
 
+            val eventId = UUID.randomUUID()
+            val disputed = currentStatus != restoredStatus && restoredStatus == StudyLifecycleStatus.ACTIVE &&
+                captureClockDisputed(connection)
             if (currentStatus != restoredStatus) {
-                updateStatus(connection, studyId, restoredStatus)
+                updateStatus(connection, studyId, restoredStatus, disputeEventId = eventId.takeIf { disputed })
                 insertLifecycleEvent(
                     connection,
                     studyId,
@@ -356,7 +365,8 @@ public open class StudyLifecycleService(
                     description = "Scheduled deletion cancelled",
                     study = studyId,
                     organization = IdConstants.UNINITIALIZED.id,
-                    data = mapOf("cancelledOperations" to cancelledCount),
+                    data = mapOf("cancelledOperations" to cancelledCount, "captureClockDisputed" to disputed),
+                    eventId = eventId,
                 )
             )
         }
@@ -393,12 +403,13 @@ public open class StudyLifecycleService(
         expectedRevision: Long? = null,
     ): Boolean {
         val aclKey = AclKey(studyId)
+        val eventId = UUID.randomUUID()
         return storageResolver.getPlatformStorage().connection.use { connection ->
-            AuditedTransactionBuilder<Boolean>(connection, auditingManager)
+            AuditedTransactionBuilder<Boolean?>(connection, auditingManager)
                 .transaction { conn ->
                     val currentStatus = getCurrentStatusForUpdate(conn, studyId)
                     if (expectedRevision != null) {
-                        if (currentStatus == targetStatus) return@transaction false
+                        if (currentStatus == targetStatus) return@transaction null
                         if (studyService.getStudySettingsRevision(conn, studyId) != expectedRevision) {
                             throw ResponseStatusException(HttpStatus.PRECONDITION_FAILED, Messages.get("error.study.lifecycleChanged"))
                         }
@@ -406,14 +417,15 @@ public open class StudyLifecycleService(
                     check(currentStatus == expectedFrom) {
                         "Cannot transition study $studyId from $currentStatus to $targetStatus (expected $expectedFrom)"
                     }
-                    if (onlyIfExpired && !studyHasExpired(conn, studyId)) return@transaction false
-                    updateStatus(conn, studyId, targetStatus)
+                    val confirmedEnd = if (onlyIfExpired) confirmedStudyEnd(conn, studyId) ?: return@transaction null else null
+                    val disputed = confirmedEnd == null && captureClockDisputed(conn)
+                    updateStatus(conn, studyId, targetStatus, confirmedEnd, eventId.takeIf { disputed })
                     insertLifecycleEvent(conn, studyId, currentStatus, targetStatus, userId, reason)
                     enqueueStudyStatusChanged(conn, studyId, targetStatus, reason, currentStatus)
-                    true
+                    disputed
                 }
-                .audit { changed ->
-                    if (!changed) emptyList() else listOf(
+                .audit { disputed ->
+                    if (disputed == null) emptyList() else listOf(
                         AuditableEvent(
                             aclKey,
                             eventType = if (targetStatus == StudyLifecycleStatus.ARCHIVED)
@@ -423,12 +435,14 @@ public open class StudyLifecycleService(
                             organization = IdConstants.UNINITIALIZED.id,
                             data = mapOf(
                                 "previousStatus" to expectedFrom.name,
-                                "newStatus" to targetStatus.name
-                            )
+                                "newStatus" to targetStatus.name,
+                                "captureClockDisputed" to disputed,
+                            ),
+                            eventId = eventId,
                         )
                     )
                 }
-                .buildAndRun()
+                .buildAndRun() != null
         }.also { changed -> if (changed) studyService.refreshStudyCache(setOf(studyId)) }
     }
 
@@ -473,10 +487,15 @@ public open class StudyLifecycleService(
         }
     }
 
-    private fun updateStatus(connection: Connection, studyId: UUID, status: StudyLifecycleStatus) {
+    private fun updateStatus(
+        connection: Connection, studyId: UUID, status: StudyLifecycleStatus, closedAt: OffsetDateTime? = null,
+        disputeEventId: UUID? = null,
+    ) {
         connection.prepareStatement(UPDATE_LIFECYCLE_STATUS_SQL).use { ps ->
             ps.setString(1, status.name)
-            ps.setObject(2, studyId)
+            ps.setObject(2, closedAt)
+            ps.setObject(3, disputeEventId)
+            ps.setObject(4, studyId)
             val rs = ps.executeQuery()
             if (!rs.next()) throw StudyNotFoundException(studyId)
         }
