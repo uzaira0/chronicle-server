@@ -252,8 +252,10 @@ class RateLimitIdentityTest : RateLimitFixture() {
     fun liveParticipantSessionRecoveryPassesAnExhaustedAddress() {
         SecurityContextHolder.clearContext()
         val live = "synthetic-live-session-cookie"
+        val tab = "synthetic-tab-csrf-header"
         val service = mock<ParticipantFormAccessService>()
-        whenever(service.isAdmittedSession(live, null, false)).thenReturn(true)
+        // Recovery checks the tab credential when the request carries one.
+        whenever(service.isAdmittedSession(live, tab, true)).thenReturn(true)
         val preAuthentication = createPreAuthenticationFilter(singleAttemptAuthentication, participantForms = service)
         val participants = ParticipantFormAccessFilter(service)
         val path = ParticipantFormAccessFilter.SESSION_RECOVERY_PATH
@@ -261,7 +263,7 @@ class RateLimitIdentityTest : RateLimitFixture() {
             MockHttpServletResponse().also { response ->
                 val request = createRequest(route, method).apply {
                     setCookies(Cookie(ParticipantFormAccessFilter.SESSION_COOKIE, cookie))
-                    addHeader(ParticipantFormAccessFilter.CSRF_HEADER, "ignored-tab-csrf-header")
+                    addHeader(ParticipantFormAccessFilter.CSRF_HEADER, tab)
                 }
                 preAuthentication.doFilter(request, response, FilterChain { incoming, outgoing ->
                     participants.doFilter(incoming, outgoing, FilterChain { _, result ->

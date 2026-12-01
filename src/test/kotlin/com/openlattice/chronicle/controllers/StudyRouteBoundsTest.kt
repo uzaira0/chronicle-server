@@ -41,6 +41,12 @@ class StudyRouteBoundsTest : ChronicleServerTests() {
                 }
             }
         }
+        // Compliance reports a participant only after the study's upload grace period.
+        hds.connection.use { connection ->
+            connection.prepareStatement("UPDATE study_participants SET updated_at = now() - interval '2 days' WHERE study_id = ?").use {
+                it.setObject(1, study); assertEquals(3, it.executeUpdate())
+            }
+        }
         assertEquals(listOf("page-b"), read("/chronicle/v3/study/$study/participants/ios/upload-status?limit=1&offset=1")
             .fieldNames().asSequence().toList())
         assertEquals(listOf("page-b"), read("/chronicle/v3/study/$study/pending-enrollments?limit=1&offset=1")

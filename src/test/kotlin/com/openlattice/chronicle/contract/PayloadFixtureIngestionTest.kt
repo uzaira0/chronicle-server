@@ -35,6 +35,7 @@ import com.openlattice.chronicle.auditing.AuditingManager
 import com.openlattice.chronicle.services.studies.StudyManager
 import com.openlattice.chronicle.services.upload.ActivityRecognitionEventsUploadService
 import com.openlattice.chronicle.services.upload.AndroidSensorDataUploadService
+import com.openlattice.chronicle.services.upload.UploadRowRejectedException
 import com.openlattice.chronicle.services.upload.UploadType
 import com.openlattice.chronicle.services.upload.AppAudioActivityUploadService
 import com.openlattice.chronicle.services.upload.AppAudioContentUploadService
@@ -60,6 +61,7 @@ import com.openlattice.chronicle.util.RandomDeviceIdUtils
 import com.zaxxer.hikari.HikariDataSource
 import org.junit.AfterClass
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.BeforeClass
@@ -391,15 +393,18 @@ class PayloadFixtureIngestionTest {
         val operation = orchestrator.quarantineParticipant(SHARED_STUDY_ID, participantId,
             DataDeletionMode.COLLECTED_DATA_PURGE, "fixture-purge", UUID.randomUUID())
         assertEquals("COMPLETED", orchestrator.eraseNow(operation, SHARED_STUDY_ID, "test-owner").status)
-        assertEquals(expected.size, ingest(SHARED_STUDY_ID, participantId, valid))
-        assertEquals("$familyName: old-only retry must be acknowledged and dropped", 0,
-            scopedCount(table, SHARED_STUDY_ID, participantId))
+        // A batch with any row from before the erasure is refused whole, so the device keeps it to retry.
+        assertThrows("$familyName: old-only retry must be refused", UploadRowRejectedException::class.java) {
+            ingest(SHARED_STUDY_ID, participantId, valid)
+        }
+        assertEquals("$familyName: a refused retry stores nothing", 0, scopedCount(table, SHARED_STUDY_ID, participantId))
         val old = mapper.readTree(valid).first()
         fun freshEvent(days: Long) = old.deepCopy<com.fasterxml.jackson.databind.node.ObjectNode>().apply {
             val observed = OffsetDateTime.now().plusDays(days)
             put("id", UUID.randomUUID().toString()); put("timestamp", observed.toString())
-            // A reread time does not make an old health record/network window fresh.
-            listOf("startMillis" to "endMillis", "bucketStartMillis" to "bucketEndMillis").forEach { (start, end) ->
+            // A reread time does not make an old health record, network window or sleep segment fresh.
+            listOf("startMillis" to "endMillis", "bucketStartMillis" to "bucketEndMillis",
+                "segmentStartMillis" to "segmentEndMillis").forEach { (start, end) ->
                 if (has(start) && has(end)) {
                     val duration = path(end).asLong() - path(start).asLong()
                     val endMillis = observed.toInstant().toEpochMilli()
@@ -413,9 +418,13 @@ class PayloadFixtureIngestionTest {
         val mixed = File(fixtureDir, "$familyName-${UUID.randomUUID()}.json")
         try {
             mapper.writeValue(mixed, listOf(old, fresh, newest))
-            assertEquals(3, ingest(SHARED_STUDY_ID, participantId, mixed))
-            assertEquals("$familyName: mixed retry keeps only fresh rows", 2,
-                scopedCount(table, SHARED_STUDY_ID, participantId))
+            assertThrows("$familyName: mixed retry must be refused", UploadRowRejectedException::class.java) {
+                ingest(SHARED_STUDY_ID, participantId, mixed)
+            }
+            assertEquals("$familyName: a refused mixed retry stores nothing", 0, scopedCount(table, SHARED_STUDY_ID, participantId))
+            mapper.writeValue(mixed, listOf(fresh, newest))
+            assertEquals(2, ingest(SHARED_STUDY_ID, participantId, mixed))
+            assertEquals("$familyName: the fresh-only retry is stored", 2, scopedCount(table, SHARED_STUDY_ID, participantId))
             val stop = OffsetDateTime.parse(fresh.path("timestamp").asText()).plusHours(12)
             for (status in listOf("PAUSED", "COLLECTION_COMPLETED")) {
                 stopParticipant(SHARED_STUDY_ID, participantId, status)
@@ -453,8 +462,9 @@ class PayloadFixtureIngestionTest {
     fun `battery-telemetry fixtures ingest through BatteryTelemetryUploadService`() {
         val service = BatteryTelemetryUploadService(storageResolver)
         val deviceId = UUID.randomUUID()
+        // The Android battery route uses the exact receipt, which refuses a batch with an erased row.
         assertDirectFamilyContract("battery-telemetry", service::class.java, "sample_id") { s, p, f ->
-            service.upload(s, p, deviceId, decodeList(f, BatterySample::class.java))
+            service.uploadWithExactReceipt(s, p, deviceId, decodeList(f, BatterySample::class.java))
         }
     }
 

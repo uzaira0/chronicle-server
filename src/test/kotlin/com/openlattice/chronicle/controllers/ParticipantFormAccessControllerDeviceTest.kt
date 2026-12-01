@@ -217,7 +217,9 @@ class ParticipantFormAccessControllerDeviceTest {
 
         val result = controller.exchangeAccessCode(ExchangeParticipantFormAccessCodeRequest("fresh-code", attempt), response)
 
-        assertEquals("a deleted study's session still opens, just without policy links", session, result)
+        // The study day and server instant are covered by ParticipantFormPolicyLinksTest.
+        assertEquals("a deleted study's session still opens, just without policy links", session,
+            result.copy(studyToday = null, serverTime = null))
         val cookie = checkNotNull(response.getHeader("Set-Cookie"))
         assertTrue(cookie, cookie.startsWith("${ParticipantFormAccessFilter.SESSION_COOKIE}=raw-session;"))
         for (attribute in listOf("Path=/", "Secure", "HttpOnly", "SameSite=Strict")) {

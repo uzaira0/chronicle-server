@@ -141,7 +141,7 @@ BEGIN
     END LOOP;
 
     FOR attributes IN
-        SELECT a.attname, a.attnotnull, a.attgenerated, a.atttypid, t.typcategory,
+        SELECT a.attname, a.attnotnull, a.attgenerated, a.attidentity, a.atttypid, t.typcategory,
                format_type(a.atttypid, a.atttypmod) AS type,
                d.adbin IS NOT NULL AS has_default,
                EXISTS (SELECT 1 FROM pg_constraint p WHERE p.conrelid = relation
@@ -150,7 +150,8 @@ BEGIN
         LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
         WHERE a.attrelid = relation AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum
     LOOP
-        IF attributes.attgenerated <> '' THEN CONTINUE; END IF;
+        -- Identity columns have no pg_attrdef default and refuse a supplied value.
+        IF attributes.attgenerated <> '' OR attributes.attidentity <> '' THEN CONTINUE; END IF;
         IF overrides ? attributes.attname THEN
             IF overrides -> attributes.attname = 'null'::jsonb THEN
                 expression := 'NULL';

@@ -49,6 +49,7 @@ class UploadDiagnosticsUploadServiceTest {
     private val cutoffStatement = Mockito.mock(PreparedStatement::class.java)
     private val stateStatement = Mockito.mock(PreparedStatement::class.java)
     private val upsertStatement = Mockito.mock(PreparedStatement::class.java)
+    private val erasedIdsStatement = Mockito.mock(PreparedStatement::class.java)
 
     private fun storage(erasureCutoff: OffsetDateTime?, captureCutoff: OffsetDateTime? = null): ResultSet {
         val dataSource = Mockito.mock(HikariDataSource::class.java)
@@ -61,6 +62,7 @@ class UploadDiagnosticsUploadServiceTest {
                 sql.contains("pg_advisory_xact_lock_shared") -> lockStatement
                 sql.contains("SELECT max(cutoff)") -> cutoffStatement
                 sql == ParticipantCollectionGate.WINDOW_QUERY -> stateStatement
+                sql.contains("SELECT count(*) FROM upload_diagnostic_erasures") -> erasedIdsStatement
                 else -> upsertStatement
             }
         }
@@ -113,6 +115,11 @@ class UploadDiagnosticsUploadServiceTest {
     @Test
     fun `events older than a completed erasure are discarded and never stored again`() {
         storage(erasureCutoff = OffsetDateTime.parse("2026-08-27T00:00:00Z"))
+        // The erasure left a tombstone for the old event ID; without one the upload is refused for retry.
+        val tombstones = Mockito.mock(ResultSet::class.java)
+        Mockito.`when`(erasedIdsStatement.executeQuery()).thenReturn(tombstones)
+        Mockito.`when`(tombstones.next()).thenReturn(true)
+        Mockito.`when`(tombstones.getInt(1)).thenReturn(1)
         val erased = fixture()
         val later = fixture(firstOccurredAt = OffsetDateTime.parse("2026-08-27T01:00:00Z"))
 

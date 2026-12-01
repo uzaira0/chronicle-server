@@ -19,6 +19,7 @@ import com.openlattice.chronicle.services.delete.DataDeletionMode
 import com.openlattice.chronicle.services.delete.DataDeletionOrchestrator
 import com.openlattice.chronicle.services.studies.StudyManager
 import com.openlattice.chronicle.services.upload.AppDataUploadService
+import com.openlattice.chronicle.services.upload.UploadRowRejectedException
 import com.openlattice.chronicle.storage.StorageResolver
 import org.junit.AfterClass
 import org.junit.Assert.assertEquals
@@ -72,17 +73,16 @@ class AndroidUsageErasureReplayTest {
     }
 
     @Test
-    fun admissionAcknowledgesOldOnlyAndMixedRetriesWithoutRestoringPrePurgeEvents() = withFixture { fixture ->
+    fun admissionRefusesOldOnlyAndMixedRetriesWithoutRestoringPrePurgeEvents() = withFixture { fixture ->
         val fresh = fixture.original.copy(timestamp = OffsetDateTime.now(java.time.ZoneOffset.UTC).plusDays(1).truncatedTo(
             java.time.temporal.ChronoUnit.MICROS), clientEventId = UUID.randomUUID())
         val newest = fresh.copy(timestamp = fresh.timestamp!!.plusDays(1), clientEventId = UUID.randomUUID())
         Mockito.reset(fixture.studies)
-        assertEquals(emptySet<UUID>(), fixture.upload.uploadAndroidUsageEvents(fixture.studyId, fixture.participantId,
-            fixture.randomDeviceId, listOf(fixture.original)))
-        assertEquals(0, count(fixture.studyId, "upload_buffer"))
+        assertRefused(fixture, listOf(fixture.original))
         Mockito.verifyNoInteractions(fixture.studies)
+        assertRefused(fixture, listOf(fixture.original, fresh, newest))
         assertEquals(setOf(fresh.clientEventId, newest.clientEventId), fixture.upload.uploadAndroidUsageEvents(fixture.studyId, fixture.participantId,
-            fixture.randomDeviceId, listOf(fixture.original, fresh, newest)))
+            fixture.randomDeviceId, listOf(fresh, newest)))
         fixture.upload.drainEventStorage()
         assertEquals(listOf(fresh.timestamp, newest.timestamp), eventDates(fixture.studyId))
     }
@@ -92,27 +92,33 @@ class AndroidUsageErasureReplayTest {
         // The test schema carries the production usage-event key (ChronicleContractTestSchema).
         val fresh = fixture.original.copy(timestamp = OffsetDateTime.now(java.time.ZoneOffset.UTC)
             .plusDays(1).truncatedTo(java.time.temporal.ChronoUnit.MICROS), clientEventId = UUID.randomUUID())
-        assertEquals(emptySet<UUID>(), fixture.upload.uploadAndroidUsageEvents(fixture.studyId, fixture.participantId,
-            fixture.randomDeviceId, listOf(fixture.original), OffsetDateTime.now().plusSeconds(1)))
-        assertEquals(0, count(fixture.studyId, "upload_buffer"))
+        assertRefused(fixture, listOf(fixture.original), OffsetDateTime.now().plusSeconds(1))
+        assertRefused(fixture, listOf(fixture.original, fresh), OffsetDateTime.now().plusSeconds(2))
         assertEquals(setOf(fresh.clientEventId), fixture.upload.uploadAndroidUsageEvents(fixture.studyId, fixture.participantId,
-            fixture.randomDeviceId, listOf(fixture.original, fresh), OffsetDateTime.now().plusSeconds(2)))
+            fixture.randomDeviceId, listOf(fresh), OffsetDateTime.now().plusSeconds(3)))
         fixture.upload.drainEventStorage()
         assertEquals(listOf(fresh.timestamp), eventDates(fixture.studyId))
     }
 
     @Test
-    fun bufferedOnlyPurgeAcknowledgesOldOnlyAndMixedRetries() = withFixture(bufferedOnly = true) { fixture ->
+    fun bufferedOnlyPurgeRefusesOldOnlyAndMixedRetries() = withFixture(bufferedOnly = true) { fixture ->
         val fresh = fixture.original.copy(timestamp = OffsetDateTime.now(java.time.ZoneOffset.UTC).plusDays(1).truncatedTo(
             java.time.temporal.ChronoUnit.MICROS), clientEventId = UUID.randomUUID())
         val newest = fresh.copy(timestamp = fresh.timestamp!!.plusDays(1), clientEventId = UUID.randomUUID())
-        assertEquals(emptySet<UUID>(), fixture.upload.uploadAndroidUsageEvents(fixture.studyId, fixture.participantId,
-            fixture.randomDeviceId, listOf(fixture.original)))
-        assertEquals(0, count(fixture.studyId, "upload_buffer"))
+        assertRefused(fixture, listOf(fixture.original))
+        assertRefused(fixture, listOf(fixture.original, fresh, newest))
         assertEquals(setOf(fresh.clientEventId, newest.clientEventId), fixture.upload.uploadAndroidUsageEvents(fixture.studyId, fixture.participantId,
-            fixture.randomDeviceId, listOf(fixture.original, fresh, newest)))
+            fixture.randomDeviceId, listOf(fresh, newest)))
         backgroundDrain()
         assertEquals(listOf(fresh.timestamp, newest.timestamp), eventDates(fixture.studyId))
+    }
+
+    /** A retry holding an erased event is refused whole, so the device keeps its originals to retry. */
+    private fun assertRefused(fixture: Fixture, events: List<ChronicleUsageEvent>, uploadedAt: OffsetDateTime = OffsetDateTime.now()) {
+        assertThrows(UploadRowRejectedException::class.java) {
+            fixture.upload.uploadAndroidUsageEvents(fixture.studyId, fixture.participantId, fixture.randomDeviceId, events, uploadedAt)
+        }
+        assertEquals(0, count(fixture.studyId, "upload_buffer"))
     }
 
     @Test

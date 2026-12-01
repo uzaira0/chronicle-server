@@ -952,8 +952,9 @@ class RestoreContinuityReconcilerTest {
                 com.openlattice.chronicle.services.studies.StudyService.SET_PARTICIPATION_STATUS_SQL,
             ).use {
                 it.setString(1, com.openlattice.chronicle.data.ParticipationStatus.NOT_ENROLLED.name)
-                it.setObject(2, fixture.studyId)
-                it.setString(3, fixture.participantId)
+                it.setObject(2, null)
+                it.setObject(3, fixture.studyId)
+                it.setString(4, fixture.participantId)
                 assertEquals(1, it.executeUpdate())
             }
         }
@@ -1014,8 +1015,9 @@ class RestoreContinuityReconcilerTest {
     private fun setWithdrawn(withdrawn: Boolean) = bootstrapConnection().use { connection ->
         connection.prepareStatement(com.openlattice.chronicle.services.studies.StudyService.SET_PARTICIPATION_STATUS_SQL).use {
             it.setString(1, if (withdrawn) "NOT_ENROLLED" else "ENROLLED")
-            it.setObject(2, fixture.studyId)
-            it.setString(3, fixture.participantId)
+            it.setObject(2, null)
+            it.setObject(3, fixture.studyId)
+            it.setString(4, fixture.participantId)
             assertEquals(1, it.executeUpdate())
         }
         connection.prepareStatement("UPDATE api_keys SET revoked = ? WHERE key_id = ?").use {
@@ -1465,8 +1467,9 @@ class RestoreContinuityReconcilerTest {
                 com.openlattice.chronicle.services.studies.StudyService.SET_PARTICIPATION_STATUS_SQL,
             ).use {
                 it.setString(1, com.openlattice.chronicle.data.ParticipationStatus.NOT_ENROLLED.name)
-                it.setObject(2, fixture.studyId)
-                it.setString(3, fixture.participantId)
+                it.setObject(2, null)
+                it.setObject(3, fixture.studyId)
+                it.setString(4, fixture.participantId)
                 assertEquals(1, it.executeUpdate())
             }
         }

@@ -315,7 +315,26 @@ class FlywayMigrationCorpusTest {
         studyFixture.ensureStudyParticipant(studyId, participantId)
         val randomDeviceId = UUID.randomUUID()
         val purgeStarted = OffsetDateTime.parse("2026-09-20T12:00:00Z")
+        fun event(at: OffsetDateTime) =
+            AndroidUploadDiagnosticEvent(UUID.randomUUID().toString(), at.toLocalDate(), "LOCAL_STORE", "LOCAL_WRITE_FAILED", 1, at, at)
+        val erased = event(purgeStarted.minusHours(3))
+        val later = event(purgeStarted.plusHours(3))
+        fun upload(events: List<AndroidUploadDiagnosticEvent>): UploadReceipt {
+            RLSRequestContext.set(
+                RLSConnectionContext(principalId = "purge-replay", authorizedStudyIds = setOf(studyId), isAdmin = false),
+            )
+            try {
+                return UploadDiagnosticsUploadService(storageResolver).upload(studyId, participantId, randomDeviceId, events)
+            } finally {
+                RLSRequestContext.clear()
+            }
+        }
+        upload(listOf(erased))
         getConnection().use { connection ->
+            // The purge's delete records the stored event ID as erased; only a recorded ID is acknowledged later.
+            connection.prepareStatement("DELETE FROM upload_diagnostics WHERE study_id = ? AND participant_id = ?").use {
+                it.setObject(1, studyId); it.setString(2, participantId); assertEquals(1, it.executeUpdate())
+            }
             // A completed purge as the orchestrator leaves it: participant_id cleared, block token kept.
             connection.prepareStatement(
                 """
@@ -336,28 +355,9 @@ class FlywayMigrationCorpusTest {
                 assertEquals(1, statement.executeUpdate())
             }
         }
-        fun event(firstOccurredAt: OffsetDateTime) = AndroidUploadDiagnosticEvent(
-            id = UUID.randomUUID().toString(),
-            day = firstOccurredAt.toLocalDate(),
-            moduleFamily = "LOCAL_STORE",
-            issueCode = "LOCAL_WRITE_FAILED",
-            count = 1,
-            firstOccurredAt = firstOccurredAt,
-            lastOccurredAt = firstOccurredAt,
-        )
-        val erased = event(purgeStarted.minusHours(3))
-        val later = event(purgeStarted.plusHours(3))
-
-        RLSRequestContext.set(
-            RLSConnectionContext(principalId = "purge-replay", authorizedStudyIds = setOf(studyId), isAdmin = false),
-        )
-        try {
-            val receipt = UploadDiagnosticsUploadService(storageResolver).upload(studyId, participantId, randomDeviceId, listOf(erased, later))
-            assertEquals(setOf(UUID.fromString(later.id)), receipt.acceptedIds)
-            assertEquals(setOf(UUID.fromString(erased.id)), receipt.discardedIds)
-        } finally {
-            RLSRequestContext.clear()
-        }
+        val receipt = upload(listOf(erased, later))
+        assertEquals(setOf(UUID.fromString(later.id)), receipt.acceptedIds)
+        assertEquals(setOf(UUID.fromString(erased.id)), receipt.discardedIds)
 
         getConnection().use { connection ->
             connection.prepareStatement(
@@ -671,12 +671,12 @@ class FlywayMigrationCorpusTest {
             firstOccurredAt = at,
             lastOccurredAt = at,
         )
-        val existing = event(purgeStarted.minusHours(2))
+        // The deletion below erases this stored event and records its ID; the racing upload retries it.
         val erased = event(purgeStarted.minusHours(1))
         val later = event(purgeStarted.plusHours(1))
         RLSRequestContext.set(RLSConnectionContext("diagnostic-seed", setOf(studyId), isAdmin = false))
         try {
-            UploadDiagnosticsUploadService(storageResolver).upload(studyId, participantId, randomDeviceId, listOf(existing))
+            UploadDiagnosticsUploadService(storageResolver).upload(studyId, participantId, randomDeviceId, listOf(erased))
         } finally {
             RLSRequestContext.clear()
         }

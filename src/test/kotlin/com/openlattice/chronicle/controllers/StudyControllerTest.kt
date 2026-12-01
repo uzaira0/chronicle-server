@@ -1074,10 +1074,13 @@ class StudyControllerTest {
             notificationActivityUploadService, sleepEventsUploadService, activityRecognitionEventsUploadService,
             healthMetricsUploadService, connectivityStateEventsUploadService, appNetworkUsageUploadService,
             deviceSettingsUploadService).forEach { service ->
-            assertEquals("Every batch stream reaches its row admission even when its maximum crosses the cutoff", 8,
-                Mockito.mockingDetails(service).invocations.count { it.method.name == "upload" })
+            // Battery admits through its exact receipt; it and the health upload are internal, so their JVM names carry a module suffix.
+            val admissions = Mockito.mockingDetails(service).invocations
+                .count { it.method.name.substringBefore('$') in setOf("upload", "uploadWithExactReceipt") }
+            assertEquals("Every batch stream reaches its row admission even when its maximum crosses the cutoff", 8, admissions)
         }
-        verify(batteryTelemetryUploadService, Mockito.times(8)).upload(kEq(studyId), kEq(participantId), kEq(randomDeviceId), kAnyList())
+        verify(batteryTelemetryUploadService, Mockito.times(8))
+            .uploadWithExactReceipt(kEq(studyId), kEq(participantId), kEq(randomDeviceId), kAnyList())
         verify(batteryTelemetryUploadService, Mockito.times(8)).uploadIos(kEq(studyId), kEq(participantId), kEq(randomDeviceId), kAnyList())
         verify(statement, Mockito.never()).executeUpdate()
     }
@@ -2098,7 +2101,7 @@ class StudyControllerTest {
         receipt.validateSubmitted(setOf(accepted.id, discarded.id, light.id))
         assertEquals(setOf(accepted.id), receipt.acceptedIds)
         assertEquals(setOf(discarded.id, light.id), receipt.discardedIds)
-        verify(androidSensorDataUploadService).upload(study, participant, device, listOf(accepted))
+        verify(androidSensorDataUploadService).uploadWithExactReceipt(study, participant, device, listOf(accepted))
 
         val cutoff = accepted.timestamp.plusSeconds(1)
         val atStop = accepted.copy(id = UUID.randomUUID(), timestamp = cutoff)
@@ -2120,7 +2123,7 @@ class StudyControllerTest {
         // phone stamp against the server's cutoff.
         assertEquals(setOf(accepted.id, atStop.id), stopped.acceptedIds)
         assertEquals(setOf(discarded.id, light.id, lateLight.id), stopped.discardedIds)
-        verify(androidSensorDataUploadService).upload(study, participant, device, listOf(accepted, atStop))
+        verify(androidSensorDataUploadService).uploadWithExactReceipt(study, participant, device, listOf(accepted, atStop))
     }
 
 }

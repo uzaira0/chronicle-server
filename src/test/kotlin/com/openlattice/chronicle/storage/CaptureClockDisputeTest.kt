@@ -231,10 +231,15 @@ class CaptureClockDisputeTest : MobileCaptureClockTestFixture() {
         val staleState = correctClock(hds, study, participant, outdated, corrected)
         assertTrue(staleState.stderr, staleState.stderr.contains("revision, current boundaries or audit event changed"))
         // Force the final append to fail after the row rewrite. Nothing should commit, including trigger state.
+        // DDL takes no bind parameters: the study arrives as a session setting, so the executed SQL stays constant.
         hds.connection.use { connection ->
+            connection.prepareStatement("SELECT set_config('chronicle.test_failing_study', ?, false)").use {
+                it.setString(1, study.toString()); it.execute()
+            }
             connection.createStatement().use {
-                it.execute("""ALTER TABLE audit ADD CONSTRAINT synthetic_clock_recovery_failure CHECK (
-                    study_id <> '$study' OR audit_event_type <> 'CAPTURE_CLOCK_DISPUTE_RESOLVED')""")
+                it.execute("""DO $$ BEGIN EXECUTE format('ALTER TABLE audit ADD CONSTRAINT synthetic_clock_recovery_failure CHECK (
+                    study_id <> %L OR audit_event_type <> ''CAPTURE_CLOCK_DISPUTE_RESOLVED'')',
+                    current_setting('chronicle.test_failing_study')); END $$""")
             }
         }
         try {

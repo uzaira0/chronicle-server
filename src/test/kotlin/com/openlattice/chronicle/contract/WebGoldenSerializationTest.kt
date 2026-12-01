@@ -118,7 +118,7 @@ class WebGoldenSerializationTest {
                 {"items":[{"participantId":"p-1","randomDeviceId":"00000000-0000-4000-8000-000000000001","day":"2026-04-04",
                   "codes":[{"eventId":"9b2f6c1e-4d0a-4c55-9a51-7f1b0f8f2a10","moduleFamily":"USAGE_LIFECYCLE",
                     "issueCode":"HTTP_SERVER_ERROR","occurrenceCount":3,"firstOccurredAt":"2026-04-04T15:00:00Z",
-                    "lastOccurredAt":"2026-04-04T15:00:00Z","httpStatus":503,"errorType":null}]}],
+                    "lastOccurredAt":"2026-04-04T15:00:00Z","httpStatus":503,"errorType":null,"captureHoldReason":null}]}],
                  "nextCursor":"2026-04-04~cC0x~x~0~_"}
             """,
         )
