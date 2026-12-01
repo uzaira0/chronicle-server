@@ -9,15 +9,11 @@ import com.openlattice.chronicle.storage.ChroniclePostgresTables.Companion.MAX_B
 import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.TIMESTAMP
 import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.UPLOADED_AT
 import com.openlattice.chronicle.storage.PostgresEventTables.Companion.CHRONICLE_USAGE_EVENTS
+import com.openlattice.chronicle.storage.PostgresEventTables.Companion.DELETE_LOGICAL_DUPLICATE_USAGE_EVENTS
 import com.openlattice.chronicle.storage.PostgresEventTables.Companion.buildMultilineInsertUsageEvents
-import com.openlattice.chronicle.storage.PostgresEventTables.Companion.buildTempTableOfDuplicates
-import com.openlattice.chronicle.storage.PostgresEventTables.Companion.createTempTableOfDuplicates
-import com.openlattice.chronicle.storage.PostgresEventTables.Companion.getDeleteUsageEventsFromTempTable
 import com.openlattice.chronicle.storage.PostgresEventTables.Companion.getInsertUsageEventColumnIndex
 import com.openlattice.chronicle.util.LogSanitizer
-import com.openlattice.chronicle.util.SqlIdentifierValidator
 import com.zaxxer.hikari.HikariDataSource
-import org.apache.commons.lang3.RandomStringUtils
 import org.slf4j.Logger
 import org.slf4j.event.Level
 import java.security.InvalidParameterException
@@ -175,28 +171,6 @@ internal object UsageEventStorageWriter {
                     }
                 }
 
-                @Suppress("DEPRECATION") val tempTableName = SqlIdentifierValidator.validateTempTableName(
-                    "duplicate_events_${RandomStringUtils.randomAlphanumeric(10)}"
-                )
-
-                StopWatch(
-                    log = "Creating duplicates table for studies = {} and participantRefs = {} ",
-                    level = Level.INFO,
-                    logger = logger,
-                    studies,
-                    LogSanitizer.stableFingerprints(participants, "participant")
-                ).use {
-                    connection.createStatement()
-                        .use { stmt -> stmt.execute(createTempTableOfDuplicates(tempTableName)) }
-                    connection.prepareStatement(buildTempTableOfDuplicates(tempTableName)).use { ps ->
-                        ps.setArray(1, PostgresArrays.createTextArray(connection, studies))
-                        ps.setArray(2, PostgresArrays.createTextArray(connection, participants))
-                        ps.setObject(3, minEventTimestamp)
-                        ps.setObject(4, maxEventTimestamp)
-                        ps.execute()
-                    }
-                }
-
                 StopWatch(
                     log = "Deleting duplicates for studies = {} and participantRefs = {} ",
                     level = Level.INFO,
@@ -204,12 +178,14 @@ internal object UsageEventStorageWriter {
                     studies,
                     LogSanitizer.stableFingerprints(participants, "participant")
                 ).use {
-                    connection.createStatement().use { stmt ->
-                        val duplicates = stmt.executeUpdate(getDeleteUsageEventsFromTempTable(tempTableName))
-                        stmt.execute("DROP TABLE $tempTableName")
+                    connection.prepareStatement(DELETE_LOGICAL_DUPLICATE_USAGE_EVENTS).use { ps ->
+                        ps.setArray(1, PostgresArrays.createTextArray(connection, studies))
+                        ps.setArray(2, PostgresArrays.createTextArray(connection, participants))
+                        ps.setObject(3, minEventTimestamp)
+                        ps.setObject(4, maxEventTimestamp)
                         logger.info(
                             "Removed {} logical duplicate usage events for studies = {} and participantRefs = {}",
-                            duplicates,
+                            ps.executeUpdate(),
                             studies,
                             LogSanitizer.stableFingerprints(participants, "participant")
                         )

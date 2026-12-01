@@ -56,7 +56,7 @@ class LogPrivacyRegressionTest {
             assertEquals(1, UsageEventStorageWriter.write(pool, listOf(entry),
                 LoggerFactory.getLogger(UsageEventStorageWriter::class.java)) {})
         }
-        assertTrue(logs.contains("Creating duplicates table"))
+        assertTrue(logs.contains("Deleting duplicates"))
         assertTrue(logs.contains(LogSanitizer.stableFingerprints(setOf(participant), "participant")))
         assertFalse(logs.contains(participant))
     }

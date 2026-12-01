@@ -215,7 +215,7 @@ class UsageEventTimestampContractTest {
 
     @Test
     fun transportTimestampsDoNotChangeLogicalDeduplicationIdentity() {
-        val sql = PostgresEventTables.buildTempTableOfDuplicates("duplicate_events_test")
+        val sql = PostgresEventTables.DELETE_LOGICAL_DUPLICATE_USAGE_EVENTS
         val partition = sql.substringAfter("PARTITION BY ").substringBefore("ORDER BY")
 
         assertFalse(partition.contains(UPLOADED_AT.name))

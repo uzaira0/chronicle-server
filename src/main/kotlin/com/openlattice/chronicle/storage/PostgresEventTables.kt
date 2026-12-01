@@ -43,8 +43,6 @@ public class PostgresEventTables private constructor() {
     internal companion object {
         public const val POSTGRES_EVENT_ENVIRONMENT = "postgres_event"
         internal const val POSTGRES_EVENT_DATASOURCE_NAME = "chronicle"
-        private const val DUPLICATE_TABLE_OID = "duplicate_tableoid"
-        private const val DUPLICATE_ROW_ID = "duplicate_ctid"
 
         @JvmField
         public val CHRONICLE_USAGE_EVENTS = PostgresTableDefinition("chronicle_usage_events")
@@ -139,31 +137,19 @@ public class PostgresEventTables private constructor() {
         }
 
         /**
-         * Generates SQL for creating a temp table of duplicate rows that may have been inserted.
-         *
-         * Default chronicle usage events table
-         * 1. study id
-         * 2. participant id
-         * 3. event_timestamp lowerbound
-         * 4. event_timestamp upperbound.
-         * @param tempTableName The
+         * Deletes logical duplicates of the usage events in one study/participant/time window. Transport metadata
+         * (uploaded_at, client_event_id) is not part of logical identity: a retry or re-read of the same event stays
+         * one research event. The row received first is kept (physical identity breaks ties).
+         * Parameters: study ids, participant ids, event_timestamp lower and upper bound.
          */
-        public fun createTempTableOfDuplicates(tempTableName: String): String =
-            "CREATE TEMPORARY TABLE $tempTableName ($DUPLICATE_TABLE_OID oid, $DUPLICATE_ROW_ID tid)"
-
-        /**
-         * Transport metadata (uploaded_at, client_event_id) is excluded from logical duplicate
-         * identity: a retry of the same event remains one research event. The retained row is the
-         * actual row received first (physical identity breaks ties),
-         * never a combination of minima that may have come from different rows.
-         */
-        public fun buildTempTableOfDuplicates(tempTableName: String): String {
+        public val DELETE_LOGICAL_DUPLICATE_USAGE_EVENTS: String = run {
             val logicalIdentityCols =
                 (CHRONICLE_USAGE_EVENTS.columns - UPLOADED_AT - CLIENT_EVENT_ID).joinToString(",") { it.name }
-            return """
-                INSERT INTO $tempTableName ($DUPLICATE_TABLE_OID, $DUPLICATE_ROW_ID)
-                    SELECT $DUPLICATE_TABLE_OID, $DUPLICATE_ROW_ID FROM (
-                        SELECT tableoid AS $DUPLICATE_TABLE_OID, ctid AS $DUPLICATE_ROW_ID,
+            """
+            DELETE FROM ${CHRONICLE_USAGE_EVENTS.name} event
+                USING (
+                    SELECT duplicate_table, duplicate_row FROM (
+                        SELECT tableoid AS duplicate_table, ctid AS duplicate_row,
                             row_number() OVER (
                                 PARTITION BY $logicalIdentityCols
                                 ORDER BY ${UPLOADED_AT.name} ASC, tableoid, ctid
@@ -171,20 +157,10 @@ public class PostgresEventTables private constructor() {
                         FROM ${CHRONICLE_USAGE_EVENTS.name}
                         WHERE ${STUDY_ID.name} = ANY(?) AND ${PARTICIPANT_ID.name} = ANY(?) AND
                             ${TIMESTAMP.name} >= ? AND ${TIMESTAMP.name} <= ?
-                    ) ranked_duplicates
+                    ) ranked
                     WHERE duplicate_rank > 1
-            """.trimIndent()
-        }
-
-        /**
-         * Deletes ranked duplicate rows by physical identity, including equal transport stamps.
-         */
-        public fun getDeleteUsageEventsFromTempTable(tempTableName: String): String {
-            return """
-            DELETE FROM ${CHRONICLE_USAGE_EVENTS.name}
-                USING $tempTableName
-                WHERE ${CHRONICLE_USAGE_EVENTS.name}.tableoid = $tempTableName.$DUPLICATE_TABLE_OID
-                    AND ${CHRONICLE_USAGE_EVENTS.name}.ctid = $tempTableName.$DUPLICATE_ROW_ID
+                ) duplicate
+                WHERE event.tableoid = duplicate.duplicate_table AND event.ctid = duplicate.duplicate_row
             """.trimIndent()
         }
 
