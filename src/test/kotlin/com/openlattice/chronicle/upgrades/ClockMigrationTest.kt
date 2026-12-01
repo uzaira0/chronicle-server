@@ -20,6 +20,64 @@ class ClockMigrationTest {
         }
     }
 
+    /** Usage rows Android build 92 uploaded with a blank zone take the nearest recorded zone, else the study zone. */
+    @Test fun blankUsageZonesTakeTheParticipantsNearestRecordedZoneElseTheStudyZone() {
+        val schema = ChronicleContractTestSchema
+        schema.prodPostgresContainer("blank_zone_migration").use { database ->
+            database.start()
+            database.createConnection("").use(schema::applyFrameworkSchema)
+            FlywayMigrationService.baseConfiguration()
+                .dataSource(database.jdbcUrl, database.username, database.password).target("7").load().migrate()
+            database.createConnection("").use { connection -> connection.createStatement().use(::insertBlankZoneRows) }
+            assertTrue(schema.migrate(database).success)
+            database.createConnection("").use { connection ->
+                assertEquals(BLANK_ZONE_ROWS.map { (row, filled) -> row.copy(zone = filled) },
+                    connection.createStatement().use(::storedZoneRows))
+            }
+        }
+    }
+
+    private fun insertBlankZoneRows(statement: Statement) {
+        statement.executeUpdate("""INSERT INTO studies (study_id, title, settings) VALUES
+            ('$ZONED_STUDY', 'zoned', '{"TimeUseDiary": {"timeZone": "America/Bogota"}}'),
+            ('$PLAIN_STUDY', 'plain', '{}')""")
+        for ((row, _) in BLANK_ZONE_ROWS) statement.executeUpdate(usageRow(row))
+    }
+
+    private fun storedZoneRows(statement: Statement): List<ZoneRow> =
+        statement.executeQuery("""SELECT study_id, participant_id, event_timestamp, timezone
+            FROM chronicle_usage_events WHERE participant_id LIKE 'zone-%'
+            ORDER BY participant_id, event_timestamp""").use { rows ->
+            buildList {
+                while (rows.next()) add(ZoneRow(rows.getString(1), rows.getString(2),
+                    rows.getObject(3, java.time.OffsetDateTime::class.java).toInstant().toString(), rows.getString(4)))
+            }
+        }
+
+    private data class ZoneRow(val study: String, val participant: String, val at: String, val zone: String)
+
+    private fun usageRow(row: ZoneRow) = """INSERT INTO chronicle_usage_events
+        (study_id, participant_id, app_package_name, interaction_type, event_type, event_timestamp, timezone,
+         username, application_label, client_event_id) VALUES
+        ('${row.study}', '${row.participant}', 'org.example', 'Move to Foreground', 1, '${row.at}', '${row.zone}', '',
+         'Example', gen_random_uuid())"""
+
+    private companion object {
+        const val ZONED_STUDY = "00000000-0000-4000-8000-0000000000a1"
+        const val PLAIN_STUDY = "00000000-0000-4000-8000-0000000000a2"
+
+        /** Each stored row and the zone it holds after the migration, in (participant, time) order. */
+        val BLANK_ZONE_ROWS = listOf(
+            ZoneRow(ZONED_STUDY, "zone-a", "2026-11-29T14:00:00Z", "America/Santiago") to "America/Santiago",
+            ZoneRow(ZONED_STUDY, "zone-a", "2026-11-29T15:00:00Z", "") to "America/Santiago",
+            ZoneRow(ZONED_STUDY, "zone-a", "2026-11-29T23:00:00Z", "") to "Pacific/Auckland",
+            ZoneRow(ZONED_STUDY, "zone-a", "2026-11-30T00:00:00Z", "Pacific/Auckland") to "Pacific/Auckland",
+            ZoneRow(ZONED_STUDY, "zone-b", "2026-11-29T15:00:00Z", "") to "America/Bogota",
+            ZoneRow(ZONED_STUDY, "zone-c", "2026-11-29T15:00:00Z", "Asia/Tokyo") to "Asia/Tokyo",
+            ZoneRow(PLAIN_STUDY, "zone-d", "2026-11-29T15:00:00Z", "") to "UTC",
+        )
+    }
+
     private fun insertReleaseRows(statement: Statement) {
         statement.executeUpdate("""INSERT INTO chronicle_usage_events
             (study_id, participant_id, app_package_name, interaction_type, event_type, event_timestamp, timezone,

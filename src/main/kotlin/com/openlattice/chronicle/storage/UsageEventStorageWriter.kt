@@ -158,6 +158,23 @@ internal object UsageEventStorageWriter {
                         }
                 }
 
+                // Before deduplication, so a filled row matches its earlier upload (rule owner: V8).
+                connection.prepareStatement("SELECT public.chronicle_fill_blank_usage_zones(?, ?, ?, ?)").use { ps ->
+                    ps.setArray(1, PostgresArrays.createTextArray(connection, studies))
+                    ps.setArray(2, PostgresArrays.createTextArray(connection, participants))
+                    ps.setObject(3, minEventTimestamp)
+                    ps.setObject(4, maxEventTimestamp)
+                    ps.executeQuery().use { rows ->
+                        rows.next()
+                        logger.info(
+                            "Filled {} blank usage-event time zones for studies = {} and participantRefs = {}",
+                            rows.getLong(1),
+                            studies,
+                            LogSanitizer.stableFingerprints(participants, "participant")
+                        )
+                    }
+                }
+
                 @Suppress("DEPRECATION") val tempTableName = SqlIdentifierValidator.validateTempTableName(
                     "duplicate_events_${RandomStringUtils.randomAlphanumeric(10)}"
                 )

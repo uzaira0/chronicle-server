@@ -53,3 +53,11 @@ V7 adds nullable audit references to study and participant rows. A new disputed
 boundary stays on hold until its exact scope and recorded intervals receive
 [operator review](../../../../../docs/capture-clock-review.md). Existing rows
 have no audit reference when the migration runs.
+
+## Blank usage-event time zones
+
+V8 owns the rule for an Android usage event stored with a blank `timezone`: it takes
+the same participant's nearest-in-time recorded zone, else the study time zone, else
+UTC. The table has no device column, so the participant is the scope. The migration
+fills stored rows and reports the count; ingest applies the same function to each
+stored batch. A filled zone is stored like a recorded one.

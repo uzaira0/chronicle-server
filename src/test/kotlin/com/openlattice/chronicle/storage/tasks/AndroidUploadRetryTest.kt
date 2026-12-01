@@ -417,6 +417,42 @@ class AndroidUploadRetryTest {
         .readValue(historicalUsageJson(at, UUID.randomUUID(), """"timezone":"$zone","""), ChronicleData::class.java)
         .single() as ChronicleUsageEvent
 
+    /**
+     * Export contract: an Android usage row exports the zone it was recorded in. Android build 92 sent UsageStats rows
+     * with a blank zone; such a row takes the participant's nearest-in-time recorded zone, else the study time zone.
+     */
+    @Test fun exportContractAndroidUsageRowsCarryTheRecordedZone() {
+        postgres.createConnection("").use { connection ->
+            connection.prepareStatement("UPDATE studies SET settings = jsonb_build_object('TimeUseDiary', " +
+                "jsonb_build_object('timeZone', ?::text)) WHERE study_id = ?").use {
+                it.setString(1, "America/Bogota"); it.setObject(2, study); assertEquals(1, it.executeUpdate())
+            }
+        }
+        val service = AppDataUploadService(storage, Mockito.mock(StudyManager::class.java))
+        val received = OffsetDateTime.parse("2026-11-30T02:00Z")
+        val alone = wireUsageEvent("2026-11-20T12:00:00Z", "")
+        service.uploadAndroidUsageEvents(study, participant, device, listOf(alone), received)
+        service.drainEventStorage()
+        val santiago = wireUsageEvent("2026-11-29T14:00:00Z", "America/Santiago")
+        val auckland = wireUsageEvent("2026-11-30T00:00:00Z", "Pacific/Auckland")
+        val nearSantiago = wireUsageEvent("2026-11-29T15:00:00Z", "")
+        val nearAuckland = wireUsageEvent("2026-11-29T23:00:00Z", "")
+        service.uploadAndroidUsageEvents(study, participant, device, listOf(santiago, auckland, nearSantiago, nearAuckland),
+            received.plusMinutes(1))
+        service.drainEventStorage()
+
+        val rows = DataDownloadService(storage).getParticipantsUsageEventsData(study, setOf(participant),
+            OffsetDateTime.parse("2026-11-01T00:00Z"), OffsetDateTime.parse("2026-12-01T00:00Z")).toList()
+        val expected = mapOf(alone to "America/Bogota", santiago to "America/Santiago", auckland to "Pacific/Auckland",
+            nearSantiago to "America/Santiago", nearAuckland to "Pacific/Auckland")
+        assertEquals(expected.map { (event, zone) -> event.clientEventId.toString() to zone }.toMap(),
+            rows.associate { it["client_event_id"] to it["timezone"] })
+        for ((event, zone) in expected) {
+            val row = rows.single { it["client_event_id"] == event.clientEventId.toString() }
+            assertEquals(event.timestamp!!.atZoneSameInstant(ZoneId.of(zone)).toOffsetDateTime(), row["event_timestamp"])
+        }
+    }
+
     /** As before blank zones existed, an event without a recorded zone counts its own offset day toward days with data. */
     @Test fun blankZoneEventsCountTheirOwnOffsetDay() {
         val studies = Mockito.mock(StudyManager::class.java)
@@ -449,7 +485,8 @@ class AndroidUploadRetryTest {
         assertEquals(event.clientEventId.toString(), row["client_event_id"])
         assertEquals(captured.toInstant(), (row["event_timestamp"] as OffsetDateTime).toInstant())
         assertEquals(received.toInstant(), (row["uploaded_at"] as OffsetDateTime).toInstant())
-        assertEquals("", row["timezone"])
+        // No recorded zone and no study zone: the blank zone takes the study default, UTC.
+        assertEquals("UTC", row["timezone"])
         assertTrue(near(received).isEmpty())
     }
 
