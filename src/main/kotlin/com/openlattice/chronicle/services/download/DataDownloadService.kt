@@ -175,7 +175,7 @@ public open class DataDownloadService(
         private val UPLOAD_DIAGNOSTICS_COLUMNS = listOf(
             "study_id", "participant_id", "random_device_id", "event_id", "diagnostic_day", "module_family",
             "issue_code", "occurrence_count", "first_occurred_at", "last_occurred_at", "http_status",
-            "error_type", "uploaded_at",
+            "error_type", "uploaded_at", "capture_hold_reason",
         )
         
 
@@ -191,7 +191,7 @@ public open class DataDownloadService(
         ): String = """
             SELECT study_id, participant_id, random_device_id, event_id, diagnostic_day, module_family,
                    issue_code, occurrence_count, first_occurred_at, last_occurred_at,
-                   http_status, error_type, uploaded_at
+                   http_status, error_type, uploaded_at, capture_hold_reason
             FROM upload_diagnostics
             WHERE study_id = ?
               ${participantFilterSql(filterParticipants)}
@@ -471,19 +471,20 @@ public open class DataDownloadService(
         ) { resultSet ->
             val httpStatus = resultSet.getInt("http_status").let { if (resultSet.wasNull()) "" else it }
             mapOf(
-                "study_id" to (resultSet.getString("study_id") ?: ""),
-                "participant_id" to (resultSet.getString("participant_id") ?: ""),
-                "random_device_id" to (resultSet.getString("random_device_id") ?: ""),
-                "event_id" to (resultSet.getString("event_id") ?: ""),
+                "study_id" to resultSet.getString("study_id").orEmpty(),
+                "participant_id" to resultSet.getString("participant_id").orEmpty(),
+                "random_device_id" to resultSet.getString("random_device_id").orEmpty(),
+                "event_id" to resultSet.getString("event_id").orEmpty(),
                 "diagnostic_day" to (resultSet.getObject("diagnostic_day") ?: ""),
-                "module_family" to (resultSet.getString("module_family") ?: ""),
-                "issue_code" to (resultSet.getString("issue_code") ?: ""),
+                "module_family" to resultSet.getString("module_family").orEmpty(),
+                "issue_code" to resultSet.getString("issue_code").orEmpty(),
                 "occurrence_count" to resultSet.getLong("occurrence_count"),
                 "first_occurred_at" to (resultSet.getObject("first_occurred_at", OffsetDateTime::class.java) ?: ""),
                 "last_occurred_at" to (resultSet.getObject("last_occurred_at", OffsetDateTime::class.java) ?: ""),
                 "http_status" to httpStatus,
-                "error_type" to (resultSet.getString("error_type") ?: ""),
+                "error_type" to resultSet.getString("error_type").orEmpty(),
                 "uploaded_at" to (resultSet.getObject("uploaded_at", OffsetDateTime::class.java) ?: ""),
+                "capture_hold_reason" to resultSet.getString("capture_hold_reason").orEmpty(),
             )
         }
         return PostgresDownloadWrapper(iterable).withColumnAdvice(UPLOAD_DIAGNOSTICS_COLUMNS)

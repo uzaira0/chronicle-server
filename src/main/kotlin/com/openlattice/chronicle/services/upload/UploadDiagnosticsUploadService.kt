@@ -26,8 +26,8 @@ public open class UploadDiagnosticsUploadService(
             INSERT INTO $TABLE (
                 study_id, participant_id, random_device_id, event_id, diagnostic_day,
                 module_family, issue_code, occurrence_count, first_occurred_at,
-                last_occurred_at, http_status, error_type, uploaded_at
-            ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, now()
+                last_occurred_at, http_status, error_type, capture_hold_reason, uploaded_at
+            ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, now()
             WHERE NOT EXISTS (
                 SELECT 1 FROM upload_diagnostic_erasures
                 WHERE study_id = ?
@@ -178,9 +178,10 @@ public open class UploadDiagnosticsUploadService(
         val httpStatus = event.httpStatus
         if (httpStatus == null) statement.setNull(11, Types.INTEGER) else statement.setInt(11, httpStatus)
         statement.setString(12, event.errorType?.takeIf { ERROR_TYPE.matches(it) })
-        statement.setObject(13, studyId)
-        statement.setString(14, studyId.toString())
-        statement.setString(15, participantId)
-        statement.setString(16, event.id)
+        statement.setString(13, event.captureHoldReason?.name)
+        statement.setObject(14, studyId)
+        statement.setString(15, studyId.toString())
+        statement.setString(16, participantId)
+        statement.setString(17, event.id)
     }
 }

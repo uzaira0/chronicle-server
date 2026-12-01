@@ -19,5 +19,6 @@ val pilotExportColumns = mapOf(
         "screen_width_pixels", "screen_height_pixels", "screen_density_dpi", "display_rotation",
         "interaction_pointer_capture_capability"),
     ParticipantDataType.UploadDiagnostics to setOf("random_device_id", "event_id", "diagnostic_day", "module_family",
-        "issue_code", "occurrence_count", "first_occurred_at", "last_occurred_at", "http_status", "error_type", "uploaded_at"),
+        "issue_code", "occurrence_count", "first_occurred_at", "last_occurred_at", "http_status", "error_type", "uploaded_at",
+        "capture_hold_reason"),
 ).mapValues { it.value + setOf("study_id", "participant_id") }

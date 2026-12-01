@@ -2,6 +2,7 @@ package com.openlattice.chronicle.services.upload
 
 import com.fasterxml.jackson.databind.JsonNode
 import com.geekbeast.mappers.mappers.ObjectMappers
+import com.openlattice.chronicle.collection.AndroidCaptureHoldReason
 import com.openlattice.chronicle.storage.StorageResolver
 import com.openlattice.chronicle.study.AndroidDiagnosticCodeSummary
 import com.openlattice.chronicle.study.AndroidDiagnosticsHistoryRow
@@ -117,7 +118,8 @@ public class UploadDiagnosticsQueryService(
                            'firstOccurredAt', to_char(first_occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') || '+00:00',
                            'lastOccurredAt', to_char(last_occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') || '+00:00',
                            'httpStatus', http_status,
-                           'errorType', error_type
+                           'errorType', error_type,
+                           'captureHoldReason', capture_hold_reason
                        ) ORDER BY module_family, issue_code, event_id) AS codes_json
                 FROM upload_diagnostics AS diagnostic
                 WHERE page_keys.row_kind = 0
@@ -206,6 +208,8 @@ public class UploadDiagnosticsQueryService(
                 lastOccurredAt = OffsetDateTime.parse(node.required("lastOccurredAt").asText()),
                 httpStatus = node.get("httpStatus")?.let { if (it.isNull) null else it.asInt() },
                 errorType = node.get("errorType")?.let { if (it.isNull) null else it.asText() },
+                captureHoldReason = node.get("captureHoldReason")?.takeUnless { it.isNull }?.asText()
+                    ?.let(AndroidCaptureHoldReason::valueOf),
             )
         }
 

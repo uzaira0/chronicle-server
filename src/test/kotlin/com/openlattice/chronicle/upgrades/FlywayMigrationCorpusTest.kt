@@ -29,6 +29,7 @@ import com.openlattice.chronicle.authorization.Principal
 import com.openlattice.chronicle.authorization.PrincipalType
 import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
 import com.openlattice.chronicle.collection.AndroidUploadDiagnosticEvent
+import com.openlattice.chronicle.collection.AndroidCaptureHoldReason
 import com.openlattice.chronicle.collection.CollectionModuleId
 import com.openlattice.chronicle.collection.CollectionModuleSetting
 import com.openlattice.chronicle.configuration.ChronicleStorageConfiguration
@@ -796,6 +797,7 @@ class FlywayMigrationCorpusTest {
                 count = 2,
                 firstOccurredAt = day.atStartOfDay().atOffset(ZoneOffset.UTC),
                 lastOccurredAt = day.atStartOfDay().atOffset(ZoneOffset.UTC),
+                captureHoldReason = AndroidCaptureHoldReason.CAPTURE_CLOCK_DISPUTED.takeIf { issueCode == "SAMPLE_QUARANTINED" },
             ))
 
         RLSRequestContext.set(
@@ -856,6 +858,12 @@ class FlywayMigrationCorpusTest {
             assertEquals(1, second.items.size)
             assertEquals(baseDay.plusDays(1), second.items.single().day)
             assertNotEquals(first.items.single().randomDeviceId, second.items.single().randomDeviceId)
+            assertEquals(AndroidCaptureHoldReason.CAPTURE_CLOCK_DISPUTED, second.items.single().codes.single().captureHoldReason)
+            val heldExport = DataDownloadService(storageResolver).getParticipantsUploadDiagnosticsData(
+                visibleStudyId, setOf(participantId), baseDay.plusDays(1).atStartOfDay().atOffset(ZoneOffset.UTC),
+                baseDay.plusDays(2).atStartOfDay().atOffset(ZoneOffset.UTC),
+            ).toList().single { it["issue_code"] == "SAMPLE_QUARANTINED" }
+            assertEquals("CAPTURE_CLOCK_DISPUTED", heldExport["capture_hold_reason"])
             val third = queryService.getPage(
                 visibleStudyId,
                 participantId = participantId,
