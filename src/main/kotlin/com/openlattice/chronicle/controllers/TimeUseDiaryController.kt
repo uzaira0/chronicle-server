@@ -124,38 +124,9 @@ public open class TimeUseDiaryController(
                 // Authenticated caller rather than a participant capability: authentication alone
                 // is not authorization to write another study's PHI.
                 ensureWriteAccess(AclKey(realStudyId))
-                IdempotentSubmissionResult(
-                    storageResolver.getPlatformStorage().connection.use { conn ->
-                        conn.withTransaction {
-                            PinnedPlatformConnection.committing(storageResolver.getPlatformStorage(), conn) {
-                                storageResolver.getPlatformStorage().connection.use { borrowed ->
-                                    AuditedTransactionBuilder<UUID>(borrowed, auditingManager)
-                                        .transaction { connection ->
-                                            timeUseDiaryService.submitTimeUseDiary(connection, realStudyId, participantId, responses)
-                                        }
-                                        .audit { listOf(tudSubmissionEvent(realStudyId, participantId, it)) }
-                                        .buildAndRun()
-                                }
-                            }
-                        }
-                    },
-                    replayed = false,
-                )
+                IdempotentSubmissionResult(submitAuthenticatedDiary(realStudyId, participantId, responses), replayed = false)
             } else {
-                val scopedResponses = responsesForDiaryScope(participantScope, realStudyId, participantId, responses)
-                participantFormSubmissionReceiptService.executeWithSubmissionId(
-                    receiptScope = SubmissionReceiptScope(
-                        participant = participantScope,
-                        formKind = ParticipantFormKind.TIME_USE_DIARY,
-                        resourceKey = ParticipantFormKind.TIME_USE_DIARY.dailySubmissionResourceKey(
-                            ParticipantFormAccessFilter.requireSubmissionDate(),
-                        ),
-                        idempotencyKey = ParticipantFormAccessFilter.requireIdempotencyKey(),
-                    ),
-                    payload = responses,
-                ) { connection ->
-                    timeUseDiaryService.submitTimeUseDiary(connection, realStudyId, participantId, scopedResponses)
-                }
+                submitParticipantDiary(participantScope, realStudyId, participantId, responses)
             }
             val submissionId = submissionResult.value
             if (participantScope != null && !submissionResult.replayed) {
@@ -186,6 +157,44 @@ public open class TimeUseDiaryController(
                 additionalData(mapOf("participantRef" to LogSanitizer.stableFingerprint(participantId, "participant")))
             }
             throw ex
+        }
+    }
+
+    private fun submitAuthenticatedDiary(studyId: UUID, participantId: String, responses: List<TimeUseDiaryResponse>): UUID =
+        storageResolver.getPlatformStorage().connection.use { conn ->
+            conn.withTransaction {
+                PinnedPlatformConnection.committing(storageResolver.getPlatformStorage(), conn) {
+                    storageResolver.getPlatformStorage().connection.use { borrowed ->
+                        AuditedTransactionBuilder<UUID>(borrowed, auditingManager)
+                            .transaction { connection ->
+                                timeUseDiaryService.submitTimeUseDiary(connection, studyId, participantId, responses)
+                            }
+                            .audit { listOf(tudSubmissionEvent(studyId, participantId, it)) }
+                            .buildAndRun()
+                    }
+                }
+            }
+        }
+
+    private fun submitParticipantDiary(
+        participantScope: ParticipantFormAccessScope,
+        studyId: UUID,
+        participantId: String,
+        responses: List<TimeUseDiaryResponse>,
+    ): IdempotentSubmissionResult<UUID> {
+        val scopedResponses = responsesForDiaryScope(participantScope, studyId, participantId, responses)
+        return participantFormSubmissionReceiptService.executeWithSubmissionId(
+            receiptScope = SubmissionReceiptScope(
+                participant = participantScope,
+                formKind = ParticipantFormKind.TIME_USE_DIARY,
+                resourceKey = ParticipantFormKind.TIME_USE_DIARY.dailySubmissionResourceKey(
+                    ParticipantFormAccessFilter.requireSubmissionDate(),
+                ),
+                idempotencyKey = ParticipantFormAccessFilter.requireIdempotencyKey(),
+            ),
+            payload = responses,
+        ) { connection ->
+            timeUseDiaryService.submitTimeUseDiary(connection, studyId, participantId, scopedResponses)
         }
     }
 
