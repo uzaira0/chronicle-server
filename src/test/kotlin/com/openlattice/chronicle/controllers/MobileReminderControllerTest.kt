@@ -185,9 +185,11 @@ class MobileReminderControllerTest {
             listOf(CaptureWindow(pausedAt)))
         whenever(enrollmentManager.getDeviceCollectionStatus(studyId, participantId)).thenReturn(published)
 
-        val status = controller.getParticipationStatus(studyId, participantId, deviceToken(), MockHttpServletResponse())
+        val response = MockHttpServletResponse()
+        val status = controller.getParticipationStatus(studyId, participantId, deviceToken(), response)
 
         assertEquals(published, status)
+        assertEquals("1", response.getHeader("X-Chronicle-Screen-Time-Capture-Sequence"))
     }
 
     @Test

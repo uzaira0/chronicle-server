@@ -13,6 +13,7 @@ import com.openlattice.chronicle.services.studies.ParticipantCollectionAcknowled
 import com.openlattice.chronicle.services.studies.StudyService
 import com.openlattice.chronicle.services.surveys.SurveysManager
 import com.openlattice.chronicle.services.surveys.appUsageDayRules
+import com.openlattice.chronicle.services.upload.ScreenTimeUsageEnvelope
 import com.openlattice.chronicle.study.StudySettings
 import com.openlattice.chronicle.survey.AppUsageDayState
 import com.openlattice.chronicle.util.validateParticipantId
@@ -92,7 +93,9 @@ public open class MobileReminderController(
             return MobileParticipationStatus(ParticipationStatus.ERASED, OffsetDateTime.now(ZoneOffset.UTC))
         }
         boundDevice(studyId, participantId, authentication)
-        return enrollmentManager.getDeviceCollectionStatus(studyId, participantId)
+        val status = enrollmentManager.getDeviceCollectionStatus(studyId, participantId)
+        response.setHeader(ScreenTimeUsageEnvelope.CAPTURE_SEQUENCE_HEADER, "1")
+        return status
     }
 
     private fun boundDevice(studyId: UUID, participantId: String, authentication: Authentication): ApiKeyAuthenticationToken {

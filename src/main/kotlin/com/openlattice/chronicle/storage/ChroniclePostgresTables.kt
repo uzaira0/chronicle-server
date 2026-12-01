@@ -727,9 +727,8 @@ public class ChroniclePostgresTables private constructor() {
          * iOS Screen Time (DeviceActivity App & Web Usage): one row per uploaded
          * `ScreenTimeUsageRecord` capture, written in the upload transaction. Apple reports a
          * cumulative total per hour, so the phone sends each app/domain hour again on every
-         * capture; every capture is kept. V1 adds `ios_screen_time_usage_capture_key`
-         * (UNIQUE NULLS NOT DISTINCT over [ScreenTimeUsageCaptures.CAPTURE_KEY]), so a retried
-         * upload of the same capture writes nothing.
+         * capture. Flyway makes legacy retries idempotent with [ScreenTimeUsageCaptures.CAPTURE_KEY]
+         * and sequenced retries idempotent by enrolled device and record ID.
          */
         @JvmField
         public val IOS_SCREEN_TIME_USAGE = PostgresTableDefinition("ios_screen_time_usage")

@@ -7,9 +7,11 @@ import com.openlattice.chronicle.storage.PostgresColumns.Companion.SCREEN_TIME_A
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.SCREEN_TIME_BUNDLE_IDENTIFIER
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.SCREEN_TIME_CAPTURED_AT
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.SCREEN_TIME_CATEGORY_NAME
+import com.openlattice.chronicle.storage.PostgresColumns.Companion.SCREEN_TIME_DURATION_SECONDS
+import com.openlattice.chronicle.storage.PostgresColumns.Companion.SCREEN_TIME_NOTIFICATION_COUNT
+import com.openlattice.chronicle.storage.PostgresColumns.Companion.SCREEN_TIME_PICKUP_COUNT
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.SCREEN_TIME_OBSERVATION_END
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.SCREEN_TIME_OBSERVATION_START
-import com.openlattice.chronicle.storage.PostgresColumns.Companion.SCREEN_TIME_RECORD_ID
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.SCREEN_TIME_ROW_KIND
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.SCREEN_TIME_TIMEZONE
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.SCREEN_TIME_WEB_DOMAIN
@@ -30,11 +32,16 @@ internal object ScreenTimeUsageCaptures {
     )
 
     /** Logical capture identity; V1 hashes its nullable labels to keep the unique btree key small. */
-    val CAPTURE_KEY = WINDOW_ENTRY + SCREEN_TIME_CAPTURED_AT
+    val CAPTURE_KEY = WINDOW_ENTRY + listOf(SCREEN_TIME_CAPTURED_AT, SCREEN_TIME_TIMEZONE, SCREEN_TIME_DURATION_SECONDS,
+        SCREEN_TIME_NOTIFICATION_COUNT, SCREEN_TIME_PICKUP_COUNT)
+
+    const val CAPTURE_ORDER_COLUMN = "capture_order"
 
     const val LABELS_HASH_COLUMN = "capture_labels_hash"
 
-    const val CAPTURE_KEY_CONSTRAINT = "ios_screen_time_usage_capture_key"
+    const val CAPTURE_SEQUENCE_GENERATION_COLUMN = "capture_sequence_generation"
+
+    const val CAPTURE_SEQUENCE_COLUMN = "capture_sequence"
 
     /**
      * The instant up to which a capture counts as collected, for the purge cutoff at upload and for erasure: a
@@ -60,19 +67,28 @@ internal object ScreenTimeUsageCaptures {
     """.trimIndent()
 
     /**
-     * Every column of the newest capture of each window entry among the rows matching [where]. Callers
-     * filter on window-entry columns only, which every capture of a window shares.
+     * Newest capture of each window entry among rows matching [where]. Sequence orders revisions inside one
+     * generation. Cross-generation and legacy chronology is unknown, so their candidates use capture time.
      */
     fun newestCapturesSql(where: String): String {
         val columns = IOS_SCREEN_TIME_USAGE.columns.joinToString(", ") { it.name }
+        val window = WINDOW_ENTRY.joinToString(", ") { it.name }
+        val legacyOrder = "${SCREEN_TIME_CAPTURED_AT.name} DESC, $CAPTURE_ORDER_COLUMN DESC"
         return """
-            SELECT $columns FROM (
-                SELECT $columns, row_number() OVER (
-                    PARTITION BY ${WINDOW_ENTRY.joinToString(", ") { it.name }}
-                    ORDER BY ${SCREEN_TIME_CAPTURED_AT.name} DESC, ${SCREEN_TIME_RECORD_ID.name} DESC
-                ) AS capture_rank
+            WITH generation_candidates AS (
+                SELECT $columns, $CAPTURE_ORDER_COLUMN, row_number() OVER (
+                    PARTITION BY $window, $CAPTURE_SEQUENCE_GENERATION_COLUMN
+                    ORDER BY $CAPTURE_SEQUENCE_COLUMN DESC NULLS LAST, $legacyOrder
+                ) AS generation_rank
                 FROM ${IOS_SCREEN_TIME_USAGE.name}
                 WHERE $where
+            )
+            SELECT $columns FROM (
+                SELECT $columns, row_number() OVER (
+                    PARTITION BY $window ORDER BY $legacyOrder
+                ) AS capture_rank
+                FROM generation_candidates
+                WHERE generation_rank = 1
             ) AS ranked
             WHERE capture_rank = 1
         """.trimIndent()

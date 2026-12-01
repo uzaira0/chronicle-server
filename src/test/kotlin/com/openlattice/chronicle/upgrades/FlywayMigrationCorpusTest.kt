@@ -3790,16 +3790,18 @@ class FlywayMigrationCorpusTest {
     @Test
     fun testIosScreenTimeUsageTableShape() {
         assertEquals(ChroniclePostgresTables.IOS_SCREEN_TIME_USAGE.columns.map { it.name }.toSet() +
-            ScreenTimeUsageCaptures.LABELS_HASH_COLUMN,
+            ScreenTimeUsageCaptures.LABELS_HASH_COLUMN + ScreenTimeUsageCaptures.CAPTURE_ORDER_COLUMN +
+            ScreenTimeUsageCaptures.CAPTURE_SEQUENCE_GENERATION_COLUMN + ScreenTimeUsageCaptures.CAPTURE_SEQUENCE_COLUMN,
             getColumnNames(ChroniclePostgresTables.IOS_SCREEN_TIME_USAGE.name).toSet())
         getConnection().use { connection ->
             connection.prepareStatement("""
-                SELECT pg_get_constraintdef(oid) FROM pg_constraint
-                WHERE conrelid = 'public.ios_screen_time_usage'::regclass AND conname = 'ios_screen_time_usage_capture_key'
+                SELECT indexdef FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'ios_screen_time_usage'
+                    AND indexname = 'ios_screen_time_usage_capture_key'
             """.trimIndent()).use { statement ->
                 statement.executeQuery().use { rows ->
                     assertTrue(rows.next())
-                    assertTrue(rows.getString(1).startsWith("UNIQUE NULLS NOT DISTINCT"))
+                    assertTrue(rows.getString(1).startsWith("CREATE UNIQUE INDEX"))
+                    assertTrue(rows.getString(1).contains("NULLS NOT DISTINCT WHERE (capture_sequence_generation IS NULL)"))
                 }
             }
         }

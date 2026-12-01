@@ -33,7 +33,7 @@ import java.sql.PreparedStatement
 import java.sql.ResultSet
 import java.sql.SQLException
 import java.time.OffsetDateTime
-import java.time.ZonedDateTime
+import java.time.LocalDate
 import java.util.ArrayDeque
 import java.util.Collections
 import java.util.IdentityHashMap
@@ -72,7 +72,8 @@ public open class ParticipantStatsMapstore(hds: HikariDataSource) : AbstractBase
         connection: Connection,
         studyId: UUID,
         participantId: String,
-        captures: Collection<ZonedDateTime>,
+        captures: Collection<OffsetDateTime>,
+        knownDays: Set<LocalDate>,
     ) {
         require(captures.isNotEmpty()) { "An iOS upload records at least one capture" }
         mergeUsing(
@@ -80,9 +81,9 @@ public open class ParticipantStatsMapstore(hds: HikariDataSource) : AbstractBase
             ParticipantStats(
                 studyId, participantId,
                 iosLastPing = receiptTime(connection),
-                iosFirstDate = captures.min().toOffsetDateTime(),
-                iosLastDate = captures.max().toOffsetDateTime(),
-                iosUniqueDates = captures.mapTo(linkedSetOf()) { it.toLocalDate() },
+                iosFirstDate = captures.min(),
+                iosLastDate = captures.max(),
+                iosUniqueDates = knownDays,
             ),
         )
     }

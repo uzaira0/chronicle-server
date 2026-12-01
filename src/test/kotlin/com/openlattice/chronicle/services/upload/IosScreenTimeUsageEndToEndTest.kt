@@ -42,6 +42,7 @@ import com.openlattice.chronicle.study.ParticipantDataType
 import com.openlattice.chronicle.study.Study
 import com.openlattice.chronicle.study.StudyFeature
 import com.openlattice.chronicle.util.RandomDeviceIdUtils
+import java.sql.ResultSet
 import java.time.Instant
 import java.time.LocalDate
 import java.time.OffsetDateTime
@@ -73,6 +74,105 @@ class IosScreenTimeUsageEndToEndTest : ServerSweepTestFixture() {
 
     private data class Window(val start: OffsetDateTime, val end: OffsetDateTime)
 
+    @Test fun emptySchemaOneUploadDoesNotAdvanceReceiptOrEnqueueDataWebhook() = withRoute { route ->
+        assertEquals(0, route.upload(PARTICIPANT))
+        assertEquals(null, route.lastScreenTimeReceipt())
+        route.verifyDataSubmissionCount(0)
+
+        val reading = record(Window(HOUR, HOUR.plusHours(1)), HOUR.plusMinutes(30), 30, app = "Maps")
+        assertEquals(1, route.upload(PARTICIPANT, reading))
+        val receipt = checkNotNull(route.lastScreenTimeReceipt())
+        assertEquals(0, route.upload(PARTICIPANT))
+        assertEquals(receipt, route.lastScreenTimeReceipt())
+        route.verifyDataSubmissionCount(1)
+    }
+
+    @Test fun sameSecondCorrectionsSurviveRetryAndExportInReceivedOrder() = withRoute { route ->
+        val window = Window(HOUR, HOUR.plusHours(1))
+        val initial = record(window, HOUR.plusMinutes(30), 120, app = "Maps")
+            .copy(id = UUID.fromString("ffffffff-ffff-4fff-8fff-ffffffffffff"))
+        val correction = initial.copy(id = UUID.fromString("00000000-0000-4000-8000-000000000001"), durationSeconds = 90)
+        assertEquals(2, route.upload(PARTICIPANT, initial, correction))
+        assertEquals(1, route.upload(PARTICIPANT, initial.copy(id = UUID.randomUUID())))
+        assertEquals(listOf(90, 120), route.stored(PARTICIPANT).map { it.second }.sorted())
+        assertEquals(listOf("Maps" to 90), route.exported(HOUR, HOUR.plusHours(1)))
+        assertEquals(90.0, route.deltaTotals().values.single(), 0.0)
+    }
+
+    @Test fun aBatchRetainsAReturnToAnEarlierValueAndReplaysIdempotently() = withRoute { route ->
+        val window = Window(HOUR, HOUR.plusHours(1))
+        val initial = record(window, HOUR.plusHours(2), 120, app = "Maps")
+            .copy(captureSequenceGeneration = UUID.randomUUID(), captureSequence = 1)
+        val correction = initial.copy(id = UUID.randomUUID(), durationSeconds = 90, captureSequence = 2)
+        val recapture = initial.copy(id = UUID.randomUUID(), captureSequence = 3)
+        assertEquals(3, route.upload(PARTICIPANT, initial, correction, recapture))
+        assertEquals(3, route.upload(PARTICIPANT, initial, correction, recapture))
+        assertEquals(listOf(90, 120, 120), route.stored(PARTICIPANT).map { it.second }.sorted())
+        assertEquals(listOf("Maps" to 120), route.exported(HOUR, HOUR.plusHours(1)))
+        assertEquals(120.0, route.deltaTotals().values.single(), 0.0)
+    }
+
+    @Test fun aDelayedOlderCaptureDoesNotReplaceANewerLegacyCapture() = withRoute { route ->
+        val window = Window(HOUR, HOUR.plusHours(1))
+        val newer = record(window, HOUR.plusHours(2), 120, app = "Maps")
+        val delayed = newer.copy(id = UUID.randomUUID(), capturedAt = HOUR.plusMinutes(75), durationSeconds = 90)
+        assertEquals(1, route.upload(PARTICIPANT, newer))
+        assertEquals(1, route.upload(PARTICIPANT, delayed))
+        assertEquals(listOf(90, 120), route.stored(PARTICIPANT).map { it.second }.sorted())
+        assertEquals(listOf("Maps" to 120), route.exported(HOUR, HOUR.plusHours(1)))
+        assertEquals(120.0, route.deltaTotals().values.single(), 0.0)
+    }
+
+    @Test fun aClockCorrectionDoesNotHideARetainedRecapture() = withRoute { route ->
+        val window = Window(HOUR, HOUR.plusHours(1))
+        val initial = record(window, HOUR.plusHours(2), 120, app = "Maps")
+            .copy(captureSequenceGeneration = UUID.randomUUID(), captureSequence = 1)
+        val correction = initial.copy(id = UUID.randomUUID(), capturedAt = HOUR.plusHours(3), durationSeconds = 90, captureSequence = 2)
+        val recapture = initial.copy(id = UUID.randomUUID(), capturedAt = HOUR.plusMinutes(75), captureSequence = 3)
+        assertEquals(1, route.upload(PARTICIPANT, recapture))
+        assertEquals(2, route.upload(PARTICIPANT, correction, initial))
+        assertEquals(3, route.upload(PARTICIPANT, recapture, correction, initial))
+        assertEquals(listOf(90, 120, 120), route.stored(PARTICIPANT).map { it.second }.sorted())
+        assertEquals(listOf("Maps" to 120), route.exported(HOUR, HOUR.plusHours(1)))
+        assertEquals(120.0, route.deltaTotals().values.single(), 0.0)
+    }
+
+    @Test fun sequencesAreComparableOnlyInsideTheirGeneration() = withRoute { route ->
+        val window = Window(HOUR, HOUR.plusHours(1))
+        val initial = record(window, HOUR.plusHours(3), 120, app = "Maps")
+            .copy(captureSequenceGeneration = UUID.randomUUID(), captureSequence = 100)
+        val correction = initial.copy(id = UUID.randomUUID(), capturedAt = HOUR.plusMinutes(75), durationSeconds = 90, captureSequence = 101)
+        val reset = initial.copy(id = UUID.randomUUID(), capturedAt = HOUR.plusHours(2), durationSeconds = 150,
+            captureSequenceGeneration = UUID.randomUUID(), captureSequence = 1)
+        val legacy = initial.copy(id = UUID.randomUUID(), capturedAt = HOUR.plusHours(4), durationSeconds = 210,
+            captureSequenceGeneration = null, captureSequence = null)
+        assertEquals(3, route.upload(PARTICIPANT, reset, correction, initial))
+        assertEquals(listOf("Maps" to 150), route.exported(HOUR, HOUR.plusHours(1)))
+        assertEquals(150.0, route.deltaTotals().values.single(), 0.0)
+        assertEquals(1, route.upload(PARTICIPANT, legacy))
+        assertEquals(listOf("Maps" to 210), route.exported(HOUR, HOUR.plusHours(1)))
+        assertEquals(210.0, route.deltaTotals().values.single(), 0.0)
+        assertEquals(listOf(90, 120, 150, 210), route.stored(PARTICIPANT).map { it.second }.sorted())
+    }
+
+    @Test fun incompleteOrNonpositiveCaptureSequencesRefuseTheWholeBatch() = withRoute { route ->
+        val capture = record(Window(HOUR, HOUR.plusHours(1)), HOUR.plusHours(2), 120, app = "Maps")
+        val generation = UUID.randomUUID()
+        for (invalid in listOf(capture.copy(captureSequenceGeneration = generation), capture.copy(captureSequence = 1),
+            capture.copy(captureSequenceGeneration = generation, captureSequence = 0))) {
+            assertEquals(UploadLimits.UPLOAD_ROW_REJECTED_CODE, route.refusalCode(PARTICIPANT, capture, invalid))
+        }
+        assertEquals(emptyList<Pair<String, Int>>(), route.stored(PARTICIPANT))
+    }
+
+    @Test fun capturesOneMicrosecondApartRetainBothInstantsOnTheUploadRoute() = withRoute { route ->
+        val initial = record(Window(HOUR, HOUR.plusHours(1)), HOUR.plusMinutes(30).plusNanos(123456000), 120, app = "Maps")
+        val later = initial.copy(id = UUID.randomUUID(), capturedAt = initial.capturedAt.plusNanos(1000))
+        assertEquals(2, route.upload(PARTICIPANT, initial, later))
+        assertEquals(1, route.upload(PARTICIPANT, initial))
+        assertEquals(2, route.stored(PARTICIPANT).size)
+    }
+
     @Test fun acceptedUnicodeLabelsFitTheCaptureKeyAndRetriesRemainIdempotent() = withRoute { route ->
         val random = java.util.Random(42)
         val labels = List(2) { buildString { repeat(500) { append((0x400 + random.nextInt(0x4000)).toChar()) } } }
@@ -81,6 +181,56 @@ class IosScreenTimeUsageEndToEndTest : ServerSweepTestFixture() {
         assertEquals(1, route.upload(PARTICIPANT, capture))
         assertEquals(1, route.upload(PARTICIPANT, capture.copy(id = UUID.randomUUID())))
         assertEquals(listOf(labels[0] to 120), route.exported(HOUR, HOUR.plusHours(1)))
+    }
+
+    @Test fun aDelayedRereadKeepsReadoutZonesWithoutClaimingAnObservationZone() = withRoute { route ->
+        val start = OffsetDateTime.parse("2026-01-24T04:00:00Z")
+        val window = Window(start, start.plusHours(1))
+        val first = record(window, start.plusMinutes(75), 120, app = "Maps")
+            .copy(timezoneIdentifier = "America/New_York")
+        val later = first.copy(id = UUID.randomUUID(), capturedAt = start.plusDays(2).plusMinutes(30),
+            timezoneIdentifier = "America/Santiago", durationSeconds = 180)
+        assertEquals(1, route.upload(PARTICIPANT, first))
+        assertEquals(1, route.upload(PARTICIPANT, later))
+        assertEquals(listOf("Maps" to 180), route.exported(start, window.end))
+        assertEquals(setOf(LocalDate.parse("2026-01-24"), LocalDate.parse("2026-01-26")),
+            route.iosUniqueDates(PARTICIPANT).toSet())
+        route.assertHistoricalWindow(window, first, later)
+    }
+
+    /** Export contract: every timestamp of a raw Screen Time row prints in the row's recorded zone, as other modules do. */
+    @Test fun exportContractScreenTimeTimestampsUseTheRecordedZone() = withRoute { route ->
+        val start = OffsetDateTime.parse("2026-01-24T04:00:00Z")
+        val window = Window(start, start.plusHours(1))
+        val capture = record(window, start.plusDays(2), 180, app = "Maps")
+            .copy(timezoneIdentifier = "America/Santiago")
+        assertEquals(1, route.upload(PARTICIPANT, capture))
+
+        val row = route.exportedRows(start, window.end).single()
+        val recorded = java.time.ZoneId.of("America/Santiago")
+        assertEquals(recorded.id, row["timezone"])
+        val instants = mapOf("captured_at" to capture.capturedAt, "observation_start" to start, "observation_end" to window.end)
+        for ((column, instant) in instants) {
+            assertEquals(column, instant.atZoneSameInstant(recorded).toOffsetDateTime(), row[column])
+        }
+        val uploadedAt = row["uploaded_at"] as OffsetDateTime
+        assertEquals(recorded.rules.getOffset(uploadedAt.toInstant()), uploadedAt.offset)
+    }
+
+    @Test fun unresolvedReadoutZoneDeliversTheRowWithoutAddingALocalDay() = withRoute { route ->
+        val start = OffsetDateTime.parse("2026-01-24T03:00:00Z")
+        val window = Window(start, start.plusHours(1))
+        val unknown = record(window, start.plusMinutes(90), 120, app = "Maps")
+            .copy(timezoneIdentifier = "America/Chronicle_Future")
+        val known = record(window, OffsetDateTime.parse("2026-01-26T02:00:00Z"), 90, app = "Calendar")
+        assertEquals(2, route.upload(PARTICIPANT, unknown, known))
+
+        val exported = route.exportedRows(start, window.end).associateBy { it["app_name"] }
+        assertEquals(setOf("Maps", "Calendar"), exported.keys)
+        assertEquals(unknown.timezoneIdentifier, exported.getValue("Maps")["timezone"])
+        assertEquals(unknown.capturedAt, exported.getValue("Maps")["captured_at"])
+        assertEquals(known.capturedAt.withOffsetSameInstant(ZoneOffset.ofHours(-3)), exported.getValue("Calendar")["captured_at"])
+        assertEquals(listOf(LocalDate.parse("2026-01-25")), route.iosUniqueDates(PARTICIPANT))
     }
 
     @Test fun unusedAmbientAudioUploadIsNotExposed() = withRoute { route -> route.assertAmbientAudioRetired() }
@@ -212,6 +362,21 @@ class IosScreenTimeUsageEndToEndTest : ServerSweepTestFixture() {
 
         fun uploadStatus() = RLSRequestContext.withContext(participantScope) { controller.getIosUploadStatus(study) }
 
+        fun lastScreenTimeReceipt(): OffsetDateTime? = postgres.createConnection("").use { connection ->
+            connection.prepareStatement("SELECT max(ios_last_ping) FROM participant_stats WHERE study_id = ? AND participant_id = ?").use {
+                it.setObject(1, study)
+                it.setString(2, PARTICIPANT)
+                it.executeQuery().use { rows ->
+                    check(rows.next())
+                    rows.getObject(1, OffsetDateTime::class.java)
+                }
+            }
+        }
+
+        fun verifyDataSubmissionCount(expected: Int) {
+            Mockito.verify(controller.webhookService, Mockito.times(expected)).enqueueEvent(any(), any(), any(), any())
+        }
+
         fun disableAppUsage() {
             val settings = AndroidDataCollectionSetting(modules = mapOf(
                 CollectionModuleId.USAGE_EVENTS to CollectionModuleSetting(enabled = false),
@@ -258,7 +423,7 @@ class IosScreenTimeUsageEndToEndTest : ServerSweepTestFixture() {
 
         private fun send(participant: String, records: List<ScreenTimeUsageRecord>): MockHttpServletResponse {
             val envelope = ScreenTimeUsageEnvelope(randomDeviceId = sourceDevice, studyId = study.toString(),
-                participantId = participant, generatedAt = OffsetDateTime.now(), records = records)
+                participantId = participant, generatedAt = OffsetDateTime.now(), records = records, schemaVersion = 1)
             return RLSRequestContext.withContext(participantScope) {
                 mvc.perform(post("/chronicle/v4/study/$study/participant/$participant/ios/screen-time")
                     .contextPath("/chronicle")
@@ -287,13 +452,49 @@ class IosScreenTimeUsageEndToEndTest : ServerSweepTestFixture() {
         }
 
         fun exported(start: OffsetDateTime, end: OffsetDateTime): List<Pair<String, Int>> =
+            exportedRows(start, end).map { row ->
+                ((row["app_name"] as String).ifEmpty { row["web_domain"] as String }) to row["duration_seconds"] as Int
+            }
+
+        fun exportedRows(start: OffsetDateTime, end: OffsetDateTime): List<Map<String, Any>> =
             RLSRequestContext.withContext(participantScope) {
                 DataDownloadService(storage).getParticipantsCollectionData(
                     study, setOf(PARTICIPANT), ParticipantDataType.IOSScreenTime, start, end,
-                ).map { row -> ((row["app_name"] as String).ifEmpty { row["web_domain"] as String }) to row["duration_seconds"] as Int }
+                ).toList()
             }
 
         fun uploadAuditEvents(): List<AuditEventType> = audit.events.map { it.eventType }
+
+        fun assertHistoricalWindow(window: Window, vararg expected: ScreenTimeUsageRecord) =
+            postgres.createConnection("").use { connection ->
+                connection.prepareStatement("""
+                    SELECT capture.captured_at, capture.observation_start, capture.observation_end, capture.timezone,
+                           delta.bucket_start_utc, delta.bucket_end_utc, delta.source_timezone
+                    FROM ios_screen_time_usage capture LEFT JOIN screen_time_usage_deltas delta USING (study_id, record_id)
+                    WHERE capture.study_id = ? AND capture.participant_id = ? ORDER BY capture.captured_at
+                """.trimIndent()).use { statement ->
+                    statement.setObject(1, study)
+                    statement.setString(2, PARTICIPANT)
+                    statement.executeQuery().use { rows -> assertHistoricalCaptures(rows, window, expected) }
+                }
+            }
+
+        private fun assertHistoricalCaptures(rows: ResultSet, window: Window, expected: Array<out ScreenTimeUsageRecord>) {
+            fun instant(column: Int) = rows.getObject(column, OffsetDateTime::class.java)?.toInstant()
+            for ((index, record) in expected.withIndex()) {
+                assertTrue(rows.next())
+                assertEquals(record.capturedAt.toInstant(), instant(1))
+                assertEquals(window.start.toInstant(), instant(2))
+                assertEquals(window.end.toInstant(), instant(3))
+                assertEquals(record.timezoneIdentifier, rows.getString(4))
+                if (index == expected.lastIndex) {
+                    assertEquals(window.start.toInstant(), instant(5))
+                    assertEquals(window.end.toInstant(), instant(6))
+                    assertEquals("the delta view carries the recorded zone", record.timezoneIdentifier, rows.getString(7))
+                }
+            }
+            assertEquals(false, rows.next())
+        }
 
         fun deltaTotals(): Map<Pair<ScreenTimeUsageRowKind, String>, Double> = postgres.createConnection("").use { connection ->
             connection.prepareStatement("""
@@ -399,7 +600,7 @@ class IosScreenTimeUsageEndToEndTest : ServerSweepTestFixture() {
             apiKeyService = mock(),
             dataDeletionOrchestrator = mock(),
             studyLifecycleService = mock(),
-            webhookService = WebhookService(storage, mock()),
+            webhookService = Mockito.spy(WebhookService(storage, mock())),
             enrollmentManifestService = mock(),
         )
     }

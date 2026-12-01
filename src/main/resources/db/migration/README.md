@@ -25,3 +25,18 @@ server's statement, lock, and idle-transaction timeouts.
 Run `scripts/local-ci.sh migration-safety selfhost-restore contract-drift engineering`
 from the enclosing checkout. Destructive SQL requires a leading
 `-- chronicle:destructive-approved <reason>` comment describing the decision.
+
+## Screen Time captures
+
+After the device status response advertises `X-Chronicle-Screen-Time-Capture-Sequence: 1`,
+a device can send `captureSequenceGeneration` and `captureSequence` together. The
+device assigns a positive sequence once per queued row, keeps the row ID and sequence
+on retry, and starts a new generation if its sequence counter resets. The server scopes
+record IDs by study, participant and enrolled device. Legacy captures deduplicate by content.
+
+Exports use sequence to choose the newest revision within one generation. Across
+generations and legacy captures, source order is unknown and the projection falls
+back to the recorded capture time. Delta intervals continue to use recorded times.
+The raw `timezone` is the time zone the device recorded with the capture. The raw
+CSV and JSON print every timestamp in that zone, and the delta view carries it as
+`source_timezone`.

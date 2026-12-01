@@ -126,7 +126,7 @@ class IosScreenTimeExportCollapseTest {
     @Test
     fun `a capture key with missing labels admits one row`() {
         insert(HOUR.plusMinutes(30), 300)
-        val duplicate = assertThrows(SQLException::class.java) { insert(HOUR.plusMinutes(30), 400) }
+        val duplicate = assertThrows(SQLException::class.java) { insert(HOUR.plusMinutes(30), 300) }
         assertEquals("23505", duplicate.sqlState)
         assertEquals(listOf("Instagram" to 300), export(HOUR, HOUR.plusHours(1)))
     }

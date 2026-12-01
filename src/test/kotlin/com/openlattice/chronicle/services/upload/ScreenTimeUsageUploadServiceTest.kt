@@ -3,10 +3,12 @@ package com.openlattice.chronicle.services.upload
 import com.openlattice.chronicle.services.delete.ServerSweepTestFixture
 import com.openlattice.chronicle.storage.ChroniclePostgresTables.Companion.IOS_SCREEN_TIME_USAGE
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.UPLOADED_AT
+import com.openlattice.chronicle.storage.ScreenTimeUsageCaptures
 import java.time.OffsetDateTime
 import java.util.UUID
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertThrows
 import org.junit.Test
 
@@ -106,12 +108,13 @@ class ScreenTimeUsageUploadServiceTest : ServerSweepTestFixture() {
     }
 
     @Test fun everyColumnButTheReceiptInstantIsBoundOnce() {
-        val bound = ScreenTimeUsageUploadService.BINDINGS.map { it.first }
+        val bound = ScreenTimeUsageUploadService.BINDINGS.map { it.first.name }
         assertEquals(bound.distinct(), bound)
-        assertEquals((IOS_SCREEN_TIME_USAGE.columns - UPLOADED_AT).toSet(), bound.toSet())
+        assertEquals((IOS_SCREEN_TIME_USAGE.columns - UPLOADED_AT).map { it.name }.toSet() +
+            ScreenTimeUsageCaptures.CAPTURE_SEQUENCE_GENERATION_COLUMN + ScreenTimeUsageCaptures.CAPTURE_SEQUENCE_COLUMN, bound.toSet())
     }
 
-    @Test fun theTableHoldsOnlyWhatTheBareAppSends() {
+    @Test fun theTableHoldsTheWirePayloadAndStorageMetadata() {
         val columns = postgres.createConnection("").use { connection ->
             connection.prepareStatement(
                 "SELECT column_name FROM information_schema.columns WHERE table_name = 'ios_screen_time_usage'",
@@ -122,16 +125,34 @@ class ScreenTimeUsageUploadServiceTest : ServerSweepTestFixture() {
                 "study_id", "participant_id", "random_device_id", "record_id", "row_kind", "captured_at",
                 "observation_start", "observation_end", "timezone", "app_name", "bundle_identifier", "web_domain",
                 "category_name", "duration_seconds", "notification_count", "pickup_count", "uploaded_at",
-                "capture_labels_hash",
+                "capture_labels_hash", "capture_order", "capture_sequence_generation", "capture_sequence",
             ),
             columns,
         )
     }
 
-    @Test fun anUnknownTimezoneRejectsTheRowBeforeAnyWrite() = withStudy { study, service ->
+    @Test fun newerPhoneTimezoneDoesNotRefuseItsRecordOrItsNeighbor() = withStudy { study, service ->
+        // A region name newer than this JVM's tzdb. The device's UTC instant and unrecognized name are preserved.
+        val name = "America/Chronicle_Future"
+        val futureZone = app("Maps").copy(timezoneIdentifier = name)
+        assertEquals(2, service.upload(study, PARTICIPANT, device, envelope(study, futureZone, app("Calendar"))))
+        assertEquals(setOf("Maps", "Calendar"), storedApps(study).toSet())
+        postgres.createConnection("").use { connection ->
+            connection.prepareStatement("SELECT timezone, captured_at FROM ios_screen_time_usage WHERE study_id = ? AND record_id = ?").use {
+                it.setObject(1, study)
+                it.setObject(2, futureZone.id)
+                it.executeQuery().use { rows ->
+                    assertTrue(rows.next())
+                    assertEquals(name, rows.getString(1))
+                    assertEquals(futureZone.capturedAt.toInstant(), rows.getObject(2, OffsetDateTime::class.java).toInstant())
+                }
+            }
+        }
+    }
+
+    @Test fun malformedTimezoneStillRejectsTheRow() = withStudy { study, service ->
         assertThrows(UploadRowRejectedException::class.java) {
-            service.upload(study, PARTICIPANT, device,
-                envelope(study, app("Maps"), app("Instagram").copy(timezoneIdentifier = "Invalid/Timezone")))
+            service.upload(study, PARTICIPANT, device, envelope(study, app("Maps").copy(timezoneIdentifier = "Bad zone!")))
         }
         assertEquals(emptyList<String>(), storedApps(study))
     }

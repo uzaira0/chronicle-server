@@ -1,6 +1,7 @@
 package com.openlattice.chronicle.services.upload
 
 import com.geekbeast.postgres.PostgresColumnDefinition
+import com.geekbeast.postgres.PostgresDatatype
 import com.openlattice.chronicle.mapstores.stats.ParticipantStatsMapstore
 import com.openlattice.chronicle.observability.ChronicleMetrics
 import com.openlattice.chronicle.storage.ChroniclePostgresTables.Companion.IOS_SCREEN_TIME_USAGE
@@ -25,15 +26,12 @@ import com.openlattice.chronicle.storage.ParticipantPurgeCutoff
 import com.openlattice.chronicle.storage.ScreenTimeUsageCaptures
 import com.openlattice.chronicle.storage.StorageResolver
 import java.sql.Connection
-import java.time.ZoneId
-import java.time.ZonedDateTime
 import java.util.UUID
 
 /**
  * Writes iOS Screen Time (DeviceActivity App & Web Usage) uploads to [IOS_SCREEN_TIME_USAGE] in the upload
- * transaction. Each app or web-domain record becomes one row; a retried capture hits
- * [ScreenTimeUsageCaptures.CAPTURE_KEY_CONSTRAINT] and writes nothing. A record whose labels contradict its row
- * kind, or whose zone id this server does not know, refuses the upload as a row defect.
+ * transaction. Legacy captures retry by content. Sequenced captures retry by scoped record ID.
+ * Contradictory row labels, malformed zone identifiers and invalid sequence metadata refuse the batch.
  */
 public class ScreenTimeUsageUploadService(private val storageResolver: StorageResolver) {
 
@@ -64,13 +62,17 @@ public class ScreenTimeUsageUploadService(private val storageResolver: StorageRe
             SCREEN_TIME_DURATION_SECONDS to { it.record.durationSeconds },
             SCREEN_TIME_NOTIFICATION_COUNT to { it.record.notificationCount },
             SCREEN_TIME_PICKUP_COUNT to { it.record.pickupCount },
+            PostgresColumnDefinition(ScreenTimeUsageCaptures.CAPTURE_SEQUENCE_GENERATION_COLUMN, PostgresDatatype.UUID) to
+                { it.record.captureSequenceGeneration },
+            PostgresColumnDefinition(ScreenTimeUsageCaptures.CAPTURE_SEQUENCE_COLUMN, PostgresDatatype.BIGINT) to
+                { it.record.captureSequence },
         )
 
         // uploaded_at is the SQL receipt instant.
         private val INSERT_SQL = """
             INSERT INTO ${IOS_SCREEN_TIME_USAGE.name} (${BINDINGS.joinToString(", ") { it.first.name }}, ${UPLOADED_AT.name})
             VALUES (${BINDINGS.joinToString(", ") { "?" }}, now())
-            ON CONFLICT ON CONSTRAINT ${ScreenTimeUsageCaptures.CAPTURE_KEY_CONSTRAINT} DO NOTHING
+            ON CONFLICT DO NOTHING
         """.trimIndent()
     }
 
@@ -82,19 +84,21 @@ public class ScreenTimeUsageUploadService(private val storageResolver: StorageRe
      */
     public fun upload(studyId: UUID, participantId: String, randomDeviceId: UUID, envelope: ScreenTimeUsageEnvelope): Int {
         requireUploadBatchSize(envelope.records.size)
-        envelope.records.forEach { record ->
-            record.requireLabelsMatchRowKind()
-            record.requireKnownTimezone()
+        envelope.records.forEach {
+            it.requireLabelsMatchRowKind()
+            it.requireValidCaptureSequence()
         }
         ParticipantPurgeCutoff.withPermittedBatch(
             storageResolver.getPlatformStorage(), studyId, participantId, envelope.records,
             { ScreenTimeUsageCaptures.captureTime(it.capturedAt, it.observationEnd) },
         ) { connection, retained ->
-            val captures = retained.map { it.capturedInOwnZone() }
+            val knownDays = retained.mapNotNullTo(mutableSetOf()) { record ->
+                record.knownZone()?.let { record.capturedAt.atZoneSameInstant(it).toLocalDate() }
+            }
             insert(connection, retained.map { Row(studyId, participantId, randomDeviceId, it) })
             if (retained.isNotEmpty()) {
                 ParticipantStatsMapstore(storageResolver.getPlatformStorage())
-                    .recordIosUploadUsing(connection, studyId, participantId, captures)
+                    .recordIosUploadUsing(connection, studyId, participantId, retained.map { it.capturedAt }, knownDays)
             }
         }
         ChronicleMetrics.uploadTotal.labels("ios_screen_time").inc()
@@ -112,6 +116,4 @@ public class ScreenTimeUsageUploadService(private val storageResolver: StorageRe
         }
     }
 
-    private fun ScreenTimeUsageRecord.capturedInOwnZone(): ZonedDateTime =
-        capturedAt.atZoneSameInstant(ZoneId.of(timezoneIdentifier))
 }

@@ -1,14 +1,17 @@
 package com.openlattice.chronicle.services.upload
 
 import com.fasterxml.jackson.annotation.JsonIgnore
+import com.fasterxml.jackson.annotation.JsonInclude
 import jakarta.validation.Valid
 import jakarta.validation.constraints.AssertTrue
 import jakarta.validation.constraints.Min
 import jakarta.validation.constraints.NotBlank
 import jakarta.validation.constraints.NotNull
 import jakarta.validation.constraints.Size
+import java.time.DateTimeException
 import java.time.OffsetDateTime
 import java.time.ZoneId
+import java.time.zone.ZoneRulesException
 import java.util.UUID
 
 // Wire contract of POST v4 .../ios/screen-time (chronicle.yaml ScreenTimeUsageEnvelope). The iOS app's
@@ -42,7 +45,11 @@ public data class ScreenTimeUsageEnvelope(
     @field:Valid
     @field:Size(max = 10_000, message = "Screen Time upload exceeds maximum record count")
     val records: List<ScreenTimeUsageRecord>,
-)
+) {
+    public companion object {
+        public const val CAPTURE_SEQUENCE_HEADER: String = "X-Chronicle-Screen-Time-Capture-Sequence"
+    }
+}
 
 public data class ScreenTimeUsageRecord(
     @field:NotNull(message = "Record ID is required")
@@ -84,11 +91,21 @@ public data class ScreenTimeUsageRecord(
 
     @field:Min(value = 0, message = "Pickup count cannot be negative")
     val pickupCount: Int? = null,
+
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val captureSequenceGeneration: UUID? = null,
+
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val captureSequence: Long? = null,
 ) {
     @get:JsonIgnore
     @get:AssertTrue(message = "Observation end must be after observation start")
     val isObservationRangeValid: Boolean
         get() = observationEnd.isAfter(observationStart)
+
+    internal fun requireValidCaptureSequence(): Unit = requireUploadRow(
+        if (captureSequenceGeneration == null) captureSequence == null else (captureSequence ?: 0) > 0,
+    ) { "Screen Time record $id must send a positive capture sequence and its generation together" }
 
     /** Refuses the row unless its labels are those of its [rowKind]: an app names no domain, a domain names no app. */
     internal fun requireLabelsMatchRowKind(): Unit = requireUploadRow(
@@ -100,8 +117,12 @@ public data class ScreenTimeUsageRecord(
         },
     ) { "Screen Time record $id has labels that contradict its row kind $rowKind" }
 
-    /** Refuses the row unless this server knows its zone id, which places the capture on the participant's day. */
-    internal fun requireKnownTimezone(): Unit = requireUploadRow(
-        runCatching { ZoneId.of(timezoneIdentifier) }.isSuccess,
-    ) { "Screen Time record $id has a time zone this server does not know" }
+    /** Keep newer region identifiers even when the installed tzdb cannot resolve a local date for them. */
+    internal fun knownZone(): ZoneId? = try {
+        ZoneId.of(timezoneIdentifier)
+    } catch (_: ZoneRulesException) {
+        null
+    } catch (_: DateTimeException) {
+        throw UploadRowRejectedException("Screen Time record $id has a malformed time zone")
+    }
 }

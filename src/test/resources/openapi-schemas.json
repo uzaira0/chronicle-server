@@ -3360,7 +3360,7 @@
     "ScreenTimeUsageRecord": {
       "type": "object",
       "additionalProperties": false,
-      "description": "One DeviceActivity App & Web Usage total of one app or web domain over one observation window. An `application` record names the app (`appName` or `bundleIdentifier`) and no `webDomain`; a `webDomain` record has a non-null `webDomain` (including an empty string supplied by Apple) and neither app label. Category labels are independent of row kind. The server refuses any other record as a row defect.",
+      "description": "One DeviceActivity App & Web Usage total of one app or web domain over one observation window. An `application` record names the app (`appName` or `bundleIdentifier`) and no `webDomain`; a `webDomain` record has a non-null `webDomain` (including an empty string supplied by Apple) and neither app label. Category labels are independent of row kind. The server refuses any other record as a row defect. Send both capture sequence fields together only when the enrolled server advertises support in the X-Chronicle-Screen-Time-Capture-Sequence header on the v4 device status response.",
       "required": [
         "id",
         "rowKind",
@@ -3370,10 +3370,35 @@
         "timezoneIdentifier",
         "durationSeconds"
       ],
+      "not": {
+        "oneOf": [
+          {
+            "required": [
+              "captureSequenceGeneration"
+            ]
+          },
+          {
+            "required": [
+              "captureSequence"
+            ]
+          }
+        ]
+      },
       "properties": {
         "id": {
           "type": "string",
           "format": "uuid"
+        },
+        "captureSequenceGeneration": {
+          "type": "string",
+          "format": "uuid",
+          "description": "Identifies the durable capture counter. Generate a new UUID if the counter is reset."
+        },
+        "captureSequence": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 1,
+          "description": "Increases for each capture in the same generation. Reuse the sequence on retries."
         },
         "rowKind": {
           "type": "string",
@@ -6602,6 +6627,17 @@
           },
           "200": {
             "description": "OK",
+            "headers": {
+              "X-Chronicle-Screen-Time-Capture-Sequence": {
+                "description": "Present for an active bound device when the server supports Screen Time capture sequences.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "1"
+                  ]
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
