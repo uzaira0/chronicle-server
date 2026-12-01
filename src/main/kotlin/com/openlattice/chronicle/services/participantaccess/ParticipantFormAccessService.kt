@@ -463,10 +463,10 @@ public class ParticipantFormAccessService(
         }
     }
 
-    public fun recoverSession(rawSessionToken: String): ParticipantFormSessionResponse? {
-        val scope = resolveSession(rawSessionToken, null, requireCsrf = false) ?: return null
+    public fun recoverSession(rawSessionToken: String, tabCsrfToken: String? = null): ParticipantFormSessionResponse? {
+        val scope = resolveSession(rawSessionToken, tabCsrfToken, requireCsrf = tabCsrfToken != null) ?: return null
         return ParticipantFormSessionResponse(
-            csrfToken = ParticipantSessionSecrets.csrfToken(rawSessionToken),
+            csrfToken = tabCsrfToken ?: ParticipantSessionSecrets.csrfToken(rawSessionToken),
             studyId = scope.studyId,
             participantId = scope.participantId,
             formKind = scope.formKind,

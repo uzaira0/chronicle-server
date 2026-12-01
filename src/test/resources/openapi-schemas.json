@@ -4745,6 +4745,23 @@
           "format": "date",
           "nullable": true
         },
+        "studyToday": {
+          "type": "string",
+          "format": "date",
+          "nullable": true,
+          "description": "Current calendar date in the study time zone."
+        },
+        "studyTimeZone": {
+          "type": "string",
+          "nullable": true,
+          "description": "IANA time zone configured for the study, or null when the study has no configured zone."
+        },
+        "serverTime": {
+          "type": "string",
+          "format": "date-time",
+          "nullable": true,
+          "description": "Server instant used to compute studyToday."
+        },
         "expiresAt": {
           "type": "string",
           "format": "date-time"
@@ -11795,6 +11812,16 @@
         ],
         "summary": "Recover the participant form session from its cookie",
         "operationId": "recoverParticipantFormSession",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-Chronicle-Form-CSRF",
+            "description": "When supplied, recover only the form session matched by this token and the session cookie.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "406": {
             "$ref": "#/components/responses/NotAcceptable"

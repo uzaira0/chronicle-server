@@ -28,6 +28,7 @@ import com.openlattice.chronicle.services.studies.StudyManager
 import com.openlattice.chronicle.study.StudyParticipantPolicy
 import com.openlattice.chronicle.study.StudySetting
 import com.openlattice.chronicle.study.StudySettingType
+import com.openlattice.chronicle.study.StudySettings
 import com.openlattice.chronicle.util.LogSanitizer
 import com.openlattice.chronicle.util.validateParticipantId
 import jakarta.servlet.http.HttpServletResponse
@@ -41,11 +42,13 @@ import org.springframework.web.bind.annotation.CookieValue
 import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.PostMapping
 import org.springframework.web.bind.annotation.RequestBody
+import org.springframework.web.bind.annotation.RequestHeader
 import org.springframework.web.bind.annotation.ResponseStatus
 import org.springframework.web.bind.annotation.RestController
 import org.springframework.web.server.ResponseStatusException
 import java.time.Duration
 import java.time.OffsetDateTime
+import java.time.ZoneOffset
 import java.util.UUID
 
 @RestController
@@ -196,11 +199,12 @@ public open class ParticipantFormAccessController(
     public fun recoverSession(
         @CookieValue(name = ParticipantFormAccessFilter.SESSION_COOKIE, required = false) token: String?,
         response: HttpServletResponse,
+        @RequestHeader(name = ParticipantFormAccessFilter.CSRF_HEADER, required = false) tabCsrfToken: String? = null,
     ): ParticipantFormSessionResponse {
         response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store")
-        val context = token?.let(participantFormAccessService::recoverSession)
+        val context = token?.let { participantFormAccessService.recoverSession(it, tabCsrfToken) }
             ?: throw ResponseStatusException(HttpStatus.UNAUTHORIZED)
-        return withPolicyLinks(context)
+        return withStudyContext(context)
     }
 
     @RateLimit(type = RateLimitType.WRITE)
@@ -236,25 +240,34 @@ public open class ParticipantFormAccessController(
             success(true)
             additionalData(mapOf("formKind" to exchanged.response.formKind.name))
         }
-        return withPolicyLinks(exchanged.response)
+        return withStudyContext(exchanged.response)
     }
 
-    private fun withPolicyLinks(context: ParticipantFormSessionResponse): ParticipantFormSessionResponse {
+    private fun withStudyContext(context: ParticipantFormSessionResponse): ParticipantFormSessionResponse {
         val settings = try {
             studyManager.getStudySettings(context.studyId)
         } catch (_: NoSuchElementException) {
             emptyMap()
         }
-        return context.withPolicyLinks(settings)
+        return context.withStudyContext(settings)
     }
 }
 
-/** Copies the study's participant-policy links onto a form session, so every form can link them. */
-internal fun ParticipantFormSessionResponse.withPolicyLinks(
+/** Context shared by new and resumed participant forms. */
+internal fun ParticipantFormSessionResponse.withStudyContext(
     settings: Map<StudySettingType, StudySetting>,
+    now: OffsetDateTime = OffsetDateTime.now(ZoneOffset.UTC),
 ): ParticipantFormSessionResponse {
-    val policy = settings[StudySettingType.ParticipantPolicy] as? StudyParticipantPolicy ?: return this
-    return copy(privacyPolicyUrl = policy.privacyPolicyUrl, withdrawalUrl = policy.withdrawalUrl)
+    val policy = settings[StudySettingType.ParticipantPolicy] as? StudyParticipantPolicy
+    val zone = StudySettings(settings).configuredTimeZone()
+    return copy(
+        // Without a study zone the form uses the participant's own day (upstream); never a UTC day.
+        studyToday = zone?.let { now.atZoneSameInstant(it).toLocalDate() },
+        serverTime = now,
+        studyTimeZone = zone?.id,
+        privacyPolicyUrl = policy?.privacyPolicyUrl,
+        withdrawalUrl = policy?.withdrawalUrl,
+    )
 }
 
 private data class FormCodeIssuer(val type: ParticipantAccessCodeIssuerType, val id: String)

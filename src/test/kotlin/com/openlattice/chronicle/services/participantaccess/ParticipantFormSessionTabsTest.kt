@@ -11,9 +11,11 @@ import com.hazelcast.core.HazelcastInstance
 import com.openlattice.chronicle.ids.HazelcastIdGenerationService
 import com.openlattice.chronicle.authorization.AuthorizationManager
 import com.openlattice.chronicle.services.enrollment.EnrollmentService
+import com.openlattice.chronicle.services.studies.StudyManager
 import com.openlattice.chronicle.services.studies.StudyService
 import com.openlattice.chronicle.mapstores.stats.HazelcastParticipantStatsCache
 import com.openlattice.chronicle.services.timeusediary.TimeUseDiaryService
+import com.openlattice.chronicle.controllers.ParticipantFormAccessController
 import com.openlattice.chronicle.controllers.TimeUseDiaryController
 import org.springframework.security.core.context.SecurityContextHolder
 import org.springframework.mock.web.MockHttpServletRequest
@@ -222,6 +224,29 @@ class ParticipantFormSessionTabsTest {
     }
 
     @Test
+    fun sessionRecoveryUsesTheQuestionnaireTabsOwnCredential() {
+        val studyId = UUID.randomUUID()
+        val participantId = "reload-tabs"
+        participant(studyId, participantId)
+        val first = open(studyId, participantId, UUID.randomUUID())
+        val second = open(studyId, participantId, UUID.randomUUID())
+        val studies = mock<StudyManager>()
+        whenever(studies.getStudySettings(studyId)).thenReturn(emptyMap())
+        val controller = ParticipantFormAccessController(service, mock(), studies, mock(), mock(), mock(), mock(), mock())
+        val response = MockHttpServletResponse()
+
+        val recovered = controller.recoverSession(second.rawSessionToken, response, first.response.csrfToken)
+
+        assertEquals(first.response.resourceId, recovered.resourceId)
+        assertEquals(first.response.csrfToken, recovered.csrfToken)
+        assertEquals(first.response.expiresAt.toInstant(), recovered.expiresAt.toInstant())
+        assertNotNull(recovered.serverTime)
+        assertEquals("no-store", response.getHeader("Cache-Control"))
+        assertEquals(second.response.resourceId, controller.recoverSession(second.rawSessionToken, response).resourceId)
+        assertNotNull(service.resolveSession(second.rawSessionToken, recovered.csrfToken, true))
+    }
+
+    @Test
     fun recurringQuestionnaireKeepsOneReceiptPerAuthorizedDate() {
         val studyId = UUID.randomUUID()
         val participantId = "recurring-questionnaire"
@@ -245,6 +270,11 @@ class ParticipantFormSessionTabsTest {
             }
             assertTrue(replay.replayed)
             assertEquals(first.value, replay.value)
+            assertThrows(ParticipantSubmissionConflictException::class.java) {
+                receipts.executeWithSubmissionId(occurrence, mapOf("answer" to "changed")) {
+                    error("Different answers for the same day must not overwrite")
+                }
+            }
         }
         assertEquals(dates.size, writes)
     }

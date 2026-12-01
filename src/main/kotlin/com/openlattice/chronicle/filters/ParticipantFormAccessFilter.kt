@@ -60,15 +60,16 @@ public class ParticipantFormAccessFilter(
 
         /**
          * Checks a session read-only on a form route or GET recovery, using this filter's cookie and CSRF rules.
-         * Recovery ignores the per-tab header, matching the service's cookie-only recovery. Resource authorization
-         * remains with the form filter; this pre-authentication check must not extend the session's idle clock.
+         * Recovery checks the tab credential when supplied, matching the controller. Resource authorization
+         * remains with the form filter and this check does not extend the session's idle clock.
          */
         public fun hasAdmittedSession(request: HttpServletRequest, service: ParticipantFormAccessService): Boolean {
             val rawSession = sessionCookie(request) ?: return false
             val recovery = request.method == HttpMethod.GET.name() &&
                 request.parsedPath()?.matchingSegments() in SESSION_RECOVERY_ROUTES
             if (!recovery && !gates(request)) return false
-            return service.isAdmittedSession(rawSession, if (recovery) null else request.getHeader(CSRF_HEADER), requiresCsrf(request))
+            val csrfToken = request.getHeader(CSRF_HEADER)
+            return service.isAdmittedSession(rawSession, csrfToken, requiresCsrf(request) || (recovery && csrfToken != null))
         }
 
         private val SESSION_RECOVERY_ROUTES = listOf(SESSION_RECOVERY_PATH, SESSION_RECOVERY_PATH.removePrefix("/chronicle"))
