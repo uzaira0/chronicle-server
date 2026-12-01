@@ -30,6 +30,9 @@ import com.openlattice.chronicle.storage.StorageResolver
 import com.openlattice.chronicle.timeusediary.TimeUseDiaryColumnTitles
 import com.openlattice.chronicle.timeusediary.TimeUseDiaryDownloadDataType
 import com.openlattice.chronicle.timeusediary.TimeUseDiaryQuestionCodes
+import com.openlattice.chronicle.study.StudySettings
+import com.openlattice.chronicle.study.StudySettingType
+import com.openlattice.chronicle.timeusediary.TimeUseDiarySettings
 import com.openlattice.chronicle.timeusediary.TimeUseDiaryResponse
 import com.openlattice.chronicle.timeusediary.TimeUseDiarySummarizedEntity
 import com.openlattice.chronicle.util.LogSanitizer
@@ -41,19 +44,23 @@ import java.sql.SQLException
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.OffsetDateTime
+import java.time.ZoneId
 import java.time.ZoneOffset
+import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import java.util.*
 
-/**
- * The day a diary describes: the participant's own `activityDate` answer, falling back to the
- * server's submission day for a client that does not send one.
- */
-internal fun tudDiaryDay(responses: List<TimeUseDiaryResponse>, submissionDate: OffsetDateTime): LocalDate =
-    responses.firstOrNull { it.code == TimeUseDiaryQuestionCodes.ACTIVITY_DATE }?.response?.singleOrNull()
-        ?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
-        ?: submissionDate.toLocalDate()
+/** Prefer the participant's diary day, then the earliest recorded activity, then the study-local submission day. */
+internal fun tudDiaryDay(
+    responses: List<TimeUseDiaryResponse>,
+    submissionDate: OffsetDateTime,
+    fallbackZone: () -> ZoneId = { submissionDate.offset },
+): LocalDate = responses.firstOrNull { it.code == TimeUseDiaryQuestionCodes.ACTIVITY_DATE }?.response?.singleOrNull()
+    ?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+    ?: responses.asSequence().filter { it.code == TimeUseDiaryQuestionCodes.PRIMARY_ACTIVITY }
+        .mapNotNull { it.startDateTime }.minByOrNull { it.toInstant() }?.toLocalDate()
+    ?: submissionDate.atZoneSameInstant(fallbackZone()).toLocalDate()
 
 /** Resolve each instant using the study calendar's DST rules. */
 internal fun tudSubmissionDay(submittedAt: OffsetDateTime, timeZone: java.time.ZoneId): LocalDate =
@@ -71,6 +78,11 @@ public open class TimeUseDiaryService(
     internal companion object {
         private val logger = LoggerFactory.getLogger(TimeUseDiaryService::class.java)
         private val mapper = ObjectMappers.getJsonMapper()
+        private val timeAnswers = setOf(
+            TimeUseDiaryQuestionCodes.DAY_START_TIME, TimeUseDiaryQuestionCodes.DAY_END_TIME,
+            TimeUseDiaryQuestionCodes.BED_TIME_BEFORE_ACTIVITY_DAY, TimeUseDiaryQuestionCodes.WAKE_UP_TIME_AFTER_ACTIVITY_DAY,
+            TimeUseDiaryQuestionCodes.TODAY_WAKEUP_TIME,
+        )
         private val formatter = DateTimeFormatter.ofPattern("HH:mm") //24-hour format
     }
 
@@ -92,7 +104,17 @@ public open class TimeUseDiaryService(
             responses,
             submissionDate
         )
-        updateParticipantStats(studyId, participantId, submissionDate, tudDiaryDay(responses, submissionDate))
+        val diaryDay = tudDiaryDay(responses, submissionDate) {
+            // Legacy forms with no dated activity need the study calendar. Reuse the form writer's transaction.
+            connection.prepareStatement("SELECT settings FROM studies WHERE study_id = ?").use { statement ->
+                statement.setObject(1, studyId)
+                statement.executeQuery().use { rows ->
+                    check(rows.next())
+                    mapper.readValue<StudySettings>(rows.getString(1)).timeZone()
+                }
+            }
+        }
+        updateParticipantStats(studyId, participantId, submissionDate, diaryDay)
         logger.info(
             "submitted time use diary responses studyId={} participant={}",
             studyId,
@@ -221,6 +243,10 @@ public open class TimeUseDiaryService(
         }
         try {
             val hds = storageResolver.getPlatformReadStorage(PostgresFlavor.VANILLA)
+            val studyZone by lazy {
+                (studyService.getStudySettings(studyId)[StudySettingType.TimeUseDiary] as? TimeUseDiarySettings)
+                    ?.timeZone?.let(ZoneId::of)
+            }
             val postgresIterable = BasePostgresIterable(
                 StreamingReadTransaction(
                     hds,
@@ -230,7 +256,7 @@ public open class TimeUseDiaryService(
                 ) { ps -> bindSubmissionWindow(ps, studyId, startDate, endDate, participantIds) }) { rs ->
                 when (downloadType) {
                     TimeUseDiaryDownloadDataType.DayTime -> getDayTimeDataColumnMapping(rs)
-                    TimeUseDiaryDownloadDataType.NightTime -> getNightTimeDataColumnMapping(rs)
+                    TimeUseDiaryDownloadDataType.NightTime -> getNightTimeDataColumnMapping(rs, studyZone)
                 }
             }
             return TimeUseDiaryPostgresDownloadWrapper(postgresIterable).withColumnAdvice(downloadType.downloadColumnTitles.toList())
@@ -311,12 +337,13 @@ public open class TimeUseDiaryService(
         val defaultColumnMapping = getDefaultColumnMapping(rs)
 
         val timeUseDiaryResponses: List<TimeUseDiaryResponse> = mapper.readValue(rs.getString(SUBMISSION.name))
-        val responsesByStartDateTime = timeUseDiaryResponses
+        // A diary-level answer can carry an instant to disambiguate the repeated hour.
+        val (diaryAnswers, activityAnswers) = timeUseDiaryResponses.partition { it.code in timeAnswers || it.startDateTime == null }
+        val responsesByStartDateTime = activityAnswers
             .mapNotNull { response -> response.startDateTime?.let { it to response } }
             .groupBy({ it.first }, { it.second })
             .toSortedMap()
-        val responsesWithoutStartDateTime =
-            timeUseDiaryResponses.filter { it.startDateTime == null }.associateBy { it.code }
+        val responsesWithoutStartDateTime = diaryAnswers.associateBy { it.code }
 
         var counter = 0
         responsesByStartDateTime.forEach { (startDateTime, responses) ->
@@ -356,31 +383,23 @@ public open class TimeUseDiaryService(
         return result
     }
 
-    private fun safeReadActivityDate( responsesByCode : Map<String, TimeUseDiaryResponse>) : LocalDate {
-        val maybeActivityDateStr = responsesByCode[TimeUseDiaryQuestionCodes.ACTIVITY_DATE]?.response?.first()
-        return if (maybeActivityDateStr == null) {
-            responsesByCode.values.first().startDateTime?.toLocalDate() ?: LocalDate.MIN.plusDays(2)
-        } else {
-            LocalDate.parse(maybeActivityDateStr)
-        }
-    }
-
     // reason: TUD night-time mapping combines legacy and current answers with
     // interdependent time arithmetic; restructuring risks altering exported data
     @Suppress("LongMethod", "CyclomaticComplexMethod")
-    private fun getNightTimeDataColumnMapping(rs: ResultSet): List<Map<String, Any>> {
+    private fun getNightTimeDataColumnMapping(rs: ResultSet, studyZone: ZoneId?): List<Map<String, Any>> {
         val defaultColumnMapping = getDefaultColumnMapping(rs)
 
         val responses: List<TimeUseDiaryResponse> = mapper.readValue(rs.getString(SUBMISSION.name))
         val responsesByCode = responses.associateBy { it.code }
 
-        // Only local times and their differences are exported, so a diary without a timed primary
-        // activity is read in UTC instead of failing the download.
-        val zoneIdOfPrimaryActivity =
-            responsesByCode[TimeUseDiaryQuestionCodes.PRIMARY_ACTIVITY]?.startDateTime?.toZonedDateTime()?.zone
-                ?: ZoneOffset.UTC
+        // The phone stores an offset for its primary activity, and just HH:mm for sleep.
+        // Use the study's zone rules when consistent with that observation; preserve a traveler's own offset.
+        val primary = responsesByCode[TimeUseDiaryQuestionCodes.PRIMARY_ACTIVITY]?.startDateTime
+        val diaryZone = studyZone?.takeIf { primary == null || it.rules.getOffset(primary.toInstant()) == primary.offset }
+            ?: primary?.offset ?: ZoneOffset.UTC
 
-        val activityDate = safeReadActivityDate(responsesByCode)
+        val submission = rs.getObject(SUBMISSION_DATE.name, OffsetDateTime::class.java)
+        val activityDate = tudDiaryDay(responses, submission) { diaryZone }
 
         val activityDayStartTime =
             responsesByCode.getValue(TimeUseDiaryQuestionCodes.DAY_START_TIME).response.first() //HH:MM format
@@ -403,33 +422,24 @@ public open class TimeUseDiaryService(
             "Either bed time before activity day or wake up time after activity day must be provided, but not both"
         }
 
-        //Get the actual date times, by parsing out the times at the current date.
-        val activityDayStartDateTime = LocalTime
-            .parse(activityDayStartTime)
-            .atDate(activityDate)
-            .atZone(zoneIdOfPrimaryActivity)
-        val activityDayEndDateTime = LocalTime
-            .parse(activityDayEndTime)
-            .atDate(activityDate)
-            .atZone(zoneIdOfPrimaryActivity)
-
-        val bedTimeBeforeActivityDayDateTime = if (bedTimeBeforeActivityDay != null) {
-            LocalTime.parse(bedTimeBeforeActivityDay)
-                .atDate(activityDate.minusDays(1))
-                .atZone(zoneIdOfPrimaryActivity)
-        } else null
-        val wakeUpTimeAfterActivityDayDateTime = if (wakeUpTimeAfterActivityDay != null) {
-            LocalTime.parse(wakeUpTimeAfterActivityDay)
-                .atDate(activityDate.plusDays(1))
-                .atZone(zoneIdOfPrimaryActivity)
-        } else null
-
-        // Legacy wake-up answers describe the morning following the diary day.
-        val todayWakeUpDateTime = if (todayWakeUpTime != null) {
-            LocalTime
-                .parse(todayWakeUpTime).atDate(activityDate.plusDays(1))
-                .atZone(zoneIdOfPrimaryActivity)
-        } else null
+        // New clients persist the selected occurrence of a repeated wall time. Older answers carry only HH:mm.
+        fun answerTime(day: LocalDate, rawTime: String, explicit: OffsetDateTime?): ZonedDateTime {
+            val local = day.atTime(LocalTime.parse(rawTime))
+            return explicit?.takeIf { it.toLocalDateTime() == local }?.toZonedDateTime() ?: local.atZone(diaryZone)
+        }
+        val activityDayStartDateTime = answerTime(activityDate, activityDayStartTime,
+            responsesByCode[TimeUseDiaryQuestionCodes.DAY_START_TIME]?.startDateTime)
+        val activityDayEndDateTime = answerTime(activityDate, activityDayEndTime,
+            responsesByCode[TimeUseDiaryQuestionCodes.DAY_END_TIME]?.endDateTime)
+        val bedTimeBeforeActivityDayDateTime = bedTimeBeforeActivityDay?.let {
+            answerTime(activityDate.minusDays(1), it, responsesByCode[TimeUseDiaryQuestionCodes.BED_TIME_BEFORE_ACTIVITY_DAY]?.startDateTime)
+        }
+        val wakeUpTimeAfterActivityDayDateTime = wakeUpTimeAfterActivityDay?.let {
+            answerTime(activityDate.plusDays(1), it, responsesByCode[TimeUseDiaryQuestionCodes.WAKE_UP_TIME_AFTER_ACTIVITY_DAY]?.startDateTime)
+        }
+        val todayWakeUpDateTime = todayWakeUpTime?.let {
+            answerTime(activityDate.plusDays(1), it, responsesByCode[TimeUseDiaryQuestionCodes.TODAY_WAKEUP_TIME]?.startDateTime)
+        }
 
         val sleepHoursMapping = if (todayWakeUpDateTime != null) {
             mapOf(
