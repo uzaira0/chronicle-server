@@ -1,6 +1,7 @@
 package com.openlattice.chronicle.controllers
 
 import com.geekbeast.mappers.mappers.ObjectMappers
+import com.openlattice.chronicle.generated.ParticipantProcessingContracts
 import com.openlattice.chronicle.services.participantaccess.ParticipantSubmissionConflictException
 import com.openlattice.chronicle.services.surveys.AppUsageDayConflictException
 import com.openlattice.chronicle.survey.AppUsageDayConflict
@@ -24,8 +25,13 @@ class SurveySubmissionConflictHttpTest : ChronicleServerExceptionHandlerTestSupp
 
     private val mvc = MockMvcBuilders.standaloneSetup(Throwing()).setControllerAdvice(handler).build()
 
-    @Test fun receiptConflictIsAConflict() {
-        assertEquals(409, mvc.perform(post("/receipt")).andReturn().response.status)
+    @Test fun receiptConflictIsAConflictThePageCanName() {
+        val response = mvc.perform(post("/receipt")).andReturn().response
+        assertEquals(409, response.status)
+        assertEquals(
+            ParticipantProcessingContracts.PARTICIPANT_SUBMISSION_CONFLICT_CODE,
+            ObjectMappers.getJsonMapper().readTree(response.contentAsString).path("code").asText(),
+        )
     }
 
     @Test fun dayConflictCarriesItsReason() {

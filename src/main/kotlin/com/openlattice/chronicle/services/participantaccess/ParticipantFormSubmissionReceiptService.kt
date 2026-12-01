@@ -3,6 +3,7 @@ package com.openlattice.chronicle.services.participantaccess
 import com.openlattice.chronicle.storage.withTransaction
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.openlattice.chronicle.exceptions.CollectionUnavailableException
+import com.openlattice.chronicle.generated.ParticipantProcessingContracts
 import com.openlattice.chronicle.observability.ChronicleMetrics
 import com.openlattice.chronicle.participantaccess.ParticipantFormKind
 import com.openlattice.chronicle.storage.StorageResolver
@@ -16,7 +17,9 @@ import java.sql.Connection
 import java.util.UUID
 
 /** A submission that differs from the committed one under the same receipt: a 409 the page explains, never a retry. */
-public class ParticipantSubmissionConflictException(message: String) : ResponseStatusException(HttpStatus.CONFLICT, message)
+public class ParticipantSubmissionConflictException(message: String) : ResponseStatusException(HttpStatus.CONFLICT, message) {
+    public val code: String = ParticipantProcessingContracts.PARTICIPANT_SUBMISSION_CONFLICT_CODE
+}
 
 public data class IdempotentSubmissionResult<T>(
     val value: T,

@@ -78,6 +78,7 @@ import org.springframework.web.server.ResponseStatusException
 import com.openlattice.chronicle.services.surveys.AppUsageDayConflictException
 import com.openlattice.chronicle.services.enrollment.EnrollmentAttemptEndedException
 import com.openlattice.chronicle.services.enrollment.ParticipantAlreadyRegisteredException
+import com.openlattice.chronicle.services.participantaccess.ParticipantSubmissionConflictException
 import com.openlattice.chronicle.storage.ParticipantProcessingBlockedException
 import com.openlattice.chronicle.generated.ParticipantProcessingContracts
 import org.springframework.web.servlet.NoHandlerFoundException
@@ -338,7 +339,8 @@ public open class ChronicleServerExceptionHandler @Inject constructor(
             code = (e as? ParticipantProcessingBlockedException)?.let { ParticipantProcessingContracts.PARTICIPANT_PROCESSING_BLOCKED_CODE }
                 ?: (e as? AppUsageDayConflictException)?.conflict?.name
                 ?: (e as? EnrollmentAttemptEndedException)?.code
-                ?: (e as? ParticipantAlreadyRegisteredException)?.code,
+                ?: (e as? ParticipantAlreadyRegisteredException)?.code
+                ?: (e as? ParticipantSubmissionConflictException)?.code,
         ))
     }
 
