@@ -2490,6 +2490,7 @@ public open class StudyController @Inject constructor(
                 participantIds,
                 startDateTime,
                 endDateTime,
+                StudySettings(studyService.getStudySettings(studyId)).timeZone(),
             )
         }
     }

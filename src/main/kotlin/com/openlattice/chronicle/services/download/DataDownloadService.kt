@@ -109,10 +109,13 @@ public open class DataDownloadService(
          */
         internal fun firstSurveyDayFrom(instant: OffsetDateTime, zone: ZoneId): LocalDate? = when (instant) {
             OffsetDateTime.MIN, OffsetDateTime.MAX -> null // open bound
-            else -> instant.atZoneSameInstant(zone).toLocalDate().let { day ->
+            else -> dayStartingAtOrAfter(instant, zone)
+        }
+
+        private fun dayStartingAtOrAfter(instant: OffsetDateTime, zone: ZoneId): LocalDate =
+            instant.atZoneSameInstant(zone).toLocalDate().let { day ->
                 if (day.atStartOfDay(zone).toInstant() < instant.toInstant()) day.plusDays(1) else day
             }
-        }
 
         private val ANDROID_SENSOR_DATA_COLS = ANDROID_SENSOR_DATA.columns.map { it.name }
         private val ANDROID_SENSOR_DATA_COLS_STR = ANDROID_SENSOR_DATA_COLS.joinToString(",")
@@ -179,10 +182,8 @@ public open class DataDownloadService(
         )
         
 
-        internal fun diagnosticsExclusiveEndDay(endDateTime: OffsetDateTime): java.time.LocalDate =
-            endDateTime.toLocalDate().let { day ->
-                if (endDateTime.toLocalTime() == java.time.LocalTime.MIDNIGHT) day else day.plusDays(1)
-            }
+        internal fun diagnosticsExclusiveEndDay(endDateTime: OffsetDateTime, studyZone: ZoneId = endDateTime.offset): LocalDate =
+            dayStartingAtOrAfter(endDateTime, studyZone)
 
         internal fun retainedDiagnosticsSql(
             filterParticipants: Boolean,
@@ -438,25 +439,25 @@ public open class DataDownloadService(
         return PostgresDownloadWrapper(iterable).withColumnAdvice(definition.table.columns.map { it.name })
     }
 
-    private fun retainedDataSupplier(
+    private fun diagnosticDataSupplier(
         studyId: UUID,
         participantIds: Set<String>,
         startDateTime: OffsetDateTime,
         endDateTime: OffsetDateTime,
-        sql: (Boolean, Boolean, Boolean) -> String,
+        studyZone: ZoneId,
     ): StreamingReadTransaction {
         val filterStart = startDateTime != OffsetDateTime.MIN
         val filterEnd = endDateTime != OffsetDateTime.MAX
         return StreamingReadTransaction(
             storageResolver.getPlatformReadStorage(),
-            sql(participantIds.isNotEmpty(), filterStart, filterEnd),
+            retainedDiagnosticsSql(participantIds.isNotEmpty(), filterStart, filterEnd),
             FETCH_SIZE,
             studyScope = storageResolver.studyReadScope(studyId),
         ) { statement ->
             var index = bindDownloadScope(statement, studyId, participantIds)
-            // Diagnostics are kept per day: the range binds as whole days.
-            if (filterStart) statement.setObject(++index, startDateTime.toLocalDate())
-            if (filterEnd) statement.setObject(++index, diagnosticsExclusiveEndDay(endDateTime))
+            // Diagnostics are kept per day: the range binds as whole days in the study zone.
+            if (filterStart) statement.setObject(++index, startDateTime.atZoneSameInstant(studyZone).toLocalDate())
+            if (filterEnd) statement.setObject(++index, diagnosticsExclusiveEndDay(endDateTime, studyZone))
         }
     }
 
@@ -465,9 +466,18 @@ public open class DataDownloadService(
         participantIds: Set<String>,
         startDateTime: OffsetDateTime,
         endDateTime: OffsetDateTime,
+    ): Iterable<Map<String, Any>> =
+        getParticipantsUploadDiagnosticsData(studyId, participantIds, startDateTime, endDateTime, endDateTime.offset)
+
+    public fun getParticipantsUploadDiagnosticsData(
+        studyId: UUID,
+        participantIds: Set<String>,
+        startDateTime: OffsetDateTime,
+        endDateTime: OffsetDateTime,
+        studyZone: ZoneId,
     ): Iterable<Map<String, Any>> {
         val iterable = BasePostgresIterable<Map<String, Any>>(
-            retainedDataSupplier(studyId, participantIds, startDateTime, endDateTime, ::retainedDiagnosticsSql),
+            diagnosticDataSupplier(studyId, participantIds, startDateTime, endDateTime, studyZone),
         ) { resultSet ->
             val httpStatus = resultSet.getInt("http_status").let { if (resultSet.wasNull()) "" else it }
             mapOf(

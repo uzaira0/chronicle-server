@@ -132,6 +132,33 @@ class ExplicitErasureTest : ServerSweepTestFixture() {
         assertTrue(pending.requestedAt.isAfter(before))
     }
 
+    @Test fun adjacentDiagnosticExportsSplitAtTheFirstValidTimeAfterSkippedMidnight() = withErasure { _, study, participant ->
+        val zone = java.time.ZoneId.of("America/Santiago")
+        val day = java.time.LocalDate.parse("2027-09-05")
+        val midnight = day.atStartOfDay(zone).toOffsetDateTime()
+        val prior = day.minusDays(1).atStartOfDay(zone).toOffsetDateTime()
+        val following = day.plusDays(1).atStartOfDay(zone).toOffsetDateTime()
+        val diagnostics = UploadDiagnosticsUploadService(storage)
+        val device = UUID.randomUUID()
+        for (start in listOf(prior, midnight)) {
+            val occurred = start.plusHours(2)
+            val event = AndroidUploadDiagnosticEvent(UUID.randomUUID().toString(), start.toLocalDate(), "BATTERY", "TIMEOUT",
+                1, occurred, occurred)
+            diagnostics.upload(study, participant, device, listOf(event))
+        }
+        fun rows(start: OffsetDateTime, end: OffsetDateTime) = DataDownloadService(storage)
+            .getParticipantsUploadDiagnosticsData(study, setOf(participant), start, end, zone)
+            .map { it["diagnostic_day"].toString() to it["event_id"].toString() }
+        fun days(start: OffsetDateTime, end: OffsetDateTime) = rows(start, end).map { it.first }
+        assertEquals(listOf(day.minusDays(1).toString()), days(prior, midnight))
+        assertEquals(listOf(day.toString()), days(midnight, following))
+        assertEquals(listOf(day.minusDays(1).toString(), day.toString()), days(prior, midnight.plusMinutes(1)))
+        val utc = java.time.ZoneOffset.UTC
+        assertEquals(rows(prior, midnight), rows(prior.withOffsetSameInstant(utc), midnight.withOffsetSameInstant(utc)))
+        assertEquals(rows(midnight, following), rows(midnight.withOffsetSameInstant(java.time.ZoneOffset.ofHours(-10)),
+            following.withOffsetSameInstant(utc)))
+    }
+
     /**
      * Nothing is deleted automatically: diagnostics, webhook deliveries (study events and their payloads) and
      * finished jobs survive every scheduled pass however old they are, and old diagnostics still export.
