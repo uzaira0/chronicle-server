@@ -1,6 +1,11 @@
 package com.openlattice.chronicle.storage.tasks
 
 import com.openlattice.chronicle.contract.seedCandidate
+import com.fasterxml.jackson.databind.JsonMappingException
+import com.openlattice.chronicle.android.ChronicleData
+import com.openlattice.chronicle.configuration.JacksonSecurityConfig
+import com.openlattice.chronicle.services.download.DataDownloadService
+import java.time.LocalDate
 import java.time.LocalDateTime
 import java.sql.PreparedStatement
 import java.time.ZoneId
@@ -339,6 +344,64 @@ class AndroidUploadRetryTest {
         restarted.drainEventStorage()
         assertEquals(events.associate { it.clientEventId.toString() to received.toInstant() }, storedReceipts())
         assertEquals(0, bufferedRows())
+    }
+
+    private fun historicalUsageJson(at: String, id: UUID, zoneMember: String) = """[{
+        "@class":"com.openlattice.chronicle.android.ChronicleUsageEvent",
+        "studyId":"$study","participantId":"$participant","appPackageName":"com.example.travel",
+        "interactionType":"Move to Foreground","eventType":1,"timestamp":"$at",$zoneMember
+        "user":"","applicationLabel":"Travel","clientEventId":"$id"
+    }]"""
+
+    @Test fun usageWireDistinguishesUndisclosedZoneFromAnInvalidEnvelope() {
+        val mapper = JacksonSecurityConfig().secureObjectMapper()
+        val event = UUID.randomUUID()
+        fun read(zone: String) = mapper.readValue(historicalUsageJson("2026-11-29T14:18:40.335Z", event, zone),
+            ChronicleData::class.java)
+        for (zone in listOf("", """"timezone":null,""")) {
+            assertThrows(JsonMappingException::class.java) { read(zone) }
+        }
+        assertEquals("", (read(""""timezone":"",""").single() as ChronicleUsageEvent).timezone)
+    }
+
+    private fun wireUsageEvent(at: String, zone: String) = JacksonSecurityConfig().secureObjectMapper()
+        .readValue(historicalUsageJson(at, UUID.randomUUID(), """"timezone":"$zone","""), ChronicleData::class.java)
+        .single() as ChronicleUsageEvent
+
+    /** As before blank zones existed, an event without a recorded zone counts its own offset day toward days with data. */
+    @Test fun blankZoneEventsCountTheirOwnOffsetDay() {
+        val studies = Mockito.mock(StudyManager::class.java)
+        val stats = mutableListOf<ParticipantStats>()
+        Mockito.doAnswer { stats.add(it.getArgument(0)); null }.`when`(studies)
+            .insertOrUpdateParticipantStats(org.mockito.kotlin.any())
+        val service = AppDataUploadService(storage, studies)
+        val blank = wireUsageEvent("2026-11-30T01:30:00.123456Z", "")
+        val measured = wireUsageEvent("2026-11-30T01:30:00.123456Z", "America/Santiago")
+        service.uploadAndroidUsageEvents(study, participant, device, listOf(blank), OffsetDateTime.parse("2026-11-30T02:00Z"))
+        service.uploadAndroidUsageEvents(study, participant, device, listOf(measured), OffsetDateTime.parse("2026-11-30T02:00Z"))
+        assertEquals(listOf(setOf(LocalDate.parse("2026-11-30")), setOf(LocalDate.parse("2026-11-29"))),
+            stats.map { it.androidUniqueDates })
+    }
+
+    @Test fun factoryDateCaptureRetainsTheRawTimeAndItsFirstReceiptInTheExport() {
+        val captured = OffsetDateTime.parse("1970-01-02T11:00:00.684Z")
+        val received = OffsetDateTime.parse("2026-11-29T14:25:04.131Z")
+        val event = usageEvent("org.example.clock").copy(timestamp = captured, timezone = "")
+        val service = AppDataUploadService(storage, Mockito.mock(StudyManager::class.java))
+        for (arrival in listOf(received, received.plusDays(1))) {
+            assertEquals(setOf(event.clientEventId), service.uploadAndroidUsageEvents(study, participant, device, listOf(event), arrival))
+            service.drainEventStorage()
+        }
+
+        val exports = DataDownloadService(storage)
+        fun near(at: OffsetDateTime) = exports.getParticipantsUsageEventsData(study, setOf(participant),
+            at.minusSeconds(1), at.plusSeconds(1)).toList()
+        val row = near(captured).single()
+        assertEquals(event.clientEventId.toString(), row["client_event_id"])
+        assertEquals(captured.toInstant(), (row["event_timestamp"] as OffsetDateTime).toInstant())
+        assertEquals(received.toInstant(), (row["uploaded_at"] as OffsetDateTime).toInstant())
+        assertEquals("", row["timezone"])
+        assertTrue(near(received).isEmpty())
     }
 
     private fun usageEvent(packageName: String) = ChronicleUsageEvent(studyId = study, participantId = participant,

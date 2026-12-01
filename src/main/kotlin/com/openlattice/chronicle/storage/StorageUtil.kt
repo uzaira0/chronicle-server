@@ -20,15 +20,8 @@ public fun odtFromUsageEventColumn(value: Any?): OffsetDateTime? {
     }
 }
 
-public fun zdtFromAndroidColumns(value: Any?, timezone: String): ZonedDateTime? {
-    if (value == null) return null
-    val time = when (value) {
-        is String -> OffsetDateTime.parse(value)
-        is OffsetDateTime -> value
-        else -> throw UnsupportedOperationException("${value.javaClass.canonicalName} is not a supported date time class.")
-    }
-    return time.atZoneSameInstant(zoneOrOffset(timezone, time))
-}
+public fun zdtFromAndroidColumns(value: Any?, timezone: String): ZonedDateTime? =
+    odtFromUsageEventColumn(value)?.let { it.atZoneSameInstant(zoneOrOffset(timezone, it)) }
 
 /** A stored zone id as a zone, or [at]'s own offset when this server's zone data does not know the id. */
 public fun zoneOrOffset(timezone: String?, at: OffsetDateTime): ZoneId =
