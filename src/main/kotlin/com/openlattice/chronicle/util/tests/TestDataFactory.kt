@@ -40,6 +40,7 @@ import org.apache.commons.lang3.RandomStringUtils
 import org.apache.commons.lang3.RandomUtils
 import org.apache.commons.text.CharacterPredicates
 import org.apache.commons.text.RandomStringGenerator
+import java.security.SecureRandom
 import java.time.LocalDate
 import java.time.OffsetDateTime
 import java.util.*
@@ -54,7 +55,7 @@ public class TestDataFactory private constructor() {
     @Suppress("TooManyFunctions")
     internal companion object {
         private val actions = Action.values()
-        private val r = Random()
+        private val r = SecureRandom()
         private val permissions = Permission.values()
         private val securableObjectTypes = SecurableObjectType.values()
         private val studyFeatures = StudyFeature.values()
