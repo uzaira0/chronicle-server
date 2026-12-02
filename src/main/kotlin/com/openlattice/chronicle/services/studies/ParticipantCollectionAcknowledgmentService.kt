@@ -15,9 +15,10 @@ import com.openlattice.chronicle.collection.CollectionAcknowledgmentEntry
 import com.openlattice.chronicle.collection.CollectionModuleId
 import com.openlattice.chronicle.collection.HealthConnectRecordType
 import com.openlattice.chronicle.collection.ConsentTrigger
-import com.openlattice.chronicle.collection.SensorCollectionModules
+import com.openlattice.chronicle.collection.DeviceCollectionCapability
 import com.openlattice.chronicle.services.enrollment.loadLockedStudy
 import com.openlattice.chronicle.services.participantaccess.lockDeviceEvidence
+import com.openlattice.chronicle.sources.SourceDeviceType
 import com.openlattice.chronicle.storage.ChroniclePostgresTables.Companion.PARTICIPANT_COLLECTION_ACKNOWLEDGMENT
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.ACKNOWLEDGED_AT
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.ACKNOWLEDGED_MODULES
@@ -67,6 +68,8 @@ public data class CollectionAcknowledgmentAuthority(
     val decisionSettingsVersion: Int,
     val decisionEnabledModules: Set<CollectionModuleId>,
     val decisionRequiredModules: Set<CollectionModuleId>,
+    /** The enrolled device's platform; it decides which modules the device may report unavailable. */
+    val deviceType: SourceDeviceType,
 )
 
 /** Raised when the atomic recheck finds collection halted after the cheap upload gate passed. */
@@ -522,9 +525,12 @@ private fun validateAcknowledgment(
     requireAcceptable(secureAsciiEquals(manifestDigest, authority.enrollmentManifestDigest)) {
         "manifestDigest does not match the enrollment receipt"
     }
-    // Both paths: Jackson can write a repeated key past the model's init, so the stored decision is checked here.
-    requireAcceptable(acknowledgment.unavailableModules.all(SensorCollectionModules::isSensorModule)) {
-        "Only per-sensor modules may be unavailable"
+    // An iPhone cannot collect a study's Android-only modules and an Android phone can lack only hardware sensors.
+    val notCollectable = acknowledgment.unavailableModules.filterNot {
+        DeviceCollectionCapability.mayBeUnavailable(authority.deviceType, it)
+    }
+    requireAcceptable(notCollectable.isEmpty()) {
+        "A module may be unavailable only when this device cannot collect it: ${notCollectable.map { it.id }.sorted()}"
     }
     if (acknowledgment.trigger == ConsentTrigger.ENROLLMENT) {
         validateEnrollmentAcknowledgment(acknowledgment, authority, settingsVersion, disclosureVersion)
@@ -626,7 +632,25 @@ private fun loadCollectionAcknowledgmentAuthority(
         decisionSettingsVersion = decisionSettings.settingsVersion,
         decisionEnabledModules = decisionSettings.effectiveEnabledModuleIds(),
         decisionRequiredModules = decisionSettings.effectiveRequiredModuleIds(),
+        deviceType = loadEnrolledDeviceType(connection, studyId, participantId, randomDeviceId),
     )
+}
+
+/** The platform enrollment recorded for this device; a device without a row may report nothing unavailable. */
+private fun loadEnrolledDeviceType(
+    connection: Connection,
+    studyId: UUID,
+    participantId: String,
+    randomDeviceId: UUID,
+): SourceDeviceType = connection.prepareStatement(
+    "SELECT device_type FROM devices WHERE study_id = ? AND random_device_id = ? AND participant_id = ?",
+).use { statement ->
+    statement.setObject(1, studyId)
+    statement.setObject(2, randomDeviceId)
+    statement.setString(3, participantId)
+    statement.executeQuery().use { rows ->
+        if (rows.next()) SourceDeviceType.valueOf(rows.getString("device_type")) else SourceDeviceType.None
+    }
 }
 
 private data class EnrollmentEvidenceReceipt(

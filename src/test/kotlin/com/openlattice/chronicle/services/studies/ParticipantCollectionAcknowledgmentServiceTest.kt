@@ -5,6 +5,7 @@ import com.openlattice.chronicle.collection.CollectionAcknowledgment
 import com.openlattice.chronicle.collection.CollectionAcknowledgmentEntry
 import com.openlattice.chronicle.collection.CollectionModuleId
 import com.openlattice.chronicle.collection.ConsentTrigger
+import com.openlattice.chronicle.sources.SourceDeviceType
 import com.openlattice.chronicle.storage.StorageResolver
 import com.zaxxer.hikari.HikariDataSource
 import org.junit.Assert.assertEquals
@@ -386,34 +387,32 @@ class ParticipantCollectionAcknowledgmentServiceTest {
         )
         val fixture = fixture(requiredAuthority)
 
-        // The shared model refuses it while decoding: on the wire a body-parse 400 the phone keeps (contract drift).
-        assertThrows(IllegalArgumentException::class.java) {
-            val bypass = enrollmentAcknowledgment().copy(
-                acknowledgedModules = emptySet(),
-                declinedModules = setOf(CollectionModuleId.USAGE_EVENTS),
-                unavailableModules = setOf(
-                    CollectionModuleId.BATTERY_TELEMETRY,
-                    CollectionModuleId.SENSOR_ACCELEROMETER,
-                ),
-                trigger = ConsentTrigger.SETTINGS_CHANGE,
-                settingsVersion = 9,
-            )
-            fixture.service.recordAcknowledgment(
-                studyId,
-                participantId,
-                sourceRandomDeviceId,
-                apiKeyId,
-                bypass,
-            )
+        val bypass = enrollmentAcknowledgment().copy(
+            acknowledgedModules = emptySet(),
+            declinedModules = setOf(CollectionModuleId.USAGE_EVENTS),
+            unavailableModules = setOf(
+                CollectionModuleId.BATTERY_TELEMETRY,
+                CollectionModuleId.SENSOR_ACCELEROMETER,
+            ),
+            trigger = ConsentTrigger.SETTINGS_CHANGE,
+            settingsVersion = 9,
+        )
+        // An Android phone collects battery telemetry, so it cannot call that module unavailable.
+        val refused = assertThrows(CollectionAcknowledgmentRejectedException::class.java) {
+            fixture.service.recordAcknowledgment(studyId, participantId, sourceRandomDeviceId, apiKeyId, bypass)
         }
+        assertEquals(
+            "A module may be unavailable only when this device cannot collect it: [battery_telemetry]",
+            refused.message,
+        )
         verify(fixture.statement, never()).executeUpdate()
     }
 
-    // The model's init is not the service's check: Jackson writes a repeated JSON key into the field after the
-    // constructor ran, so a decoded acknowledgment can carry a non-sensor "unavailable" module. The service must
-    // refuse it as a rejected acknowledgment (COLLECTION_ACK_REJECTED) before any write, on both paths.
+    // The payload carries no platform, so the service checks unavailable modules against the enrolled device's type
+    // and refuses a contradiction as a rejected acknowledgment (COLLECTION_ACK_REJECTED) before any write, on both
+    // paths, including a body whose repeated JSON key rewrote the field after decoding.
     @Test
-    fun `a non sensor module smuggled into unavailable is a rejected acknowledgment on both paths`() {
+    fun `an android device reporting a non sensor module unavailable is a rejected acknowledgment on both paths`() {
         val postEnrollmentAuthority = authority().copy(
             latestSettingsVersion = 9,
             decisionSettingsVersion = 9,
@@ -438,9 +437,65 @@ class ParticipantCollectionAcknowledgmentServiceTest {
                 fixture.service.recordAcknowledgment(studyId, participantId, sourceRandomDeviceId, apiKeyId, smuggled)
             }
 
-            assertEquals("Only per-sensor modules may be unavailable", refused.message)
+            assertEquals(
+                "A module may be unavailable only when this device cannot collect it: [battery_telemetry]",
+                refused.message,
+            )
             verify(fixture.statement, never()).executeUpdate()
         }
+    }
+
+    // The user's test study requires Android-only modules (device lifecycle, battery telemetry); an iPhone collects
+    // only usage events and reports the rest unavailable, and that enrollment must be accepted.
+    @Test
+    fun `an iphone enrolls in a study whose required modules it cannot collect`() {
+        val androidRequired = setOf(CollectionModuleId.DEVICE_LIFECYCLE, CollectionModuleId.BATTERY_TELEMETRY)
+        val enabled = androidRequired + CollectionModuleId.USAGE_EVENTS + CollectionModuleId.SENSOR_ACCELEROMETER
+        val iphone = authority().copy(
+            enrollmentEnabledModules = enabled,
+            enrollmentRequiredModules = androidRequired + CollectionModuleId.USAGE_EVENTS,
+            decisionEnabledModules = enabled,
+            decisionRequiredModules = androidRequired + CollectionModuleId.USAGE_EVENTS,
+            deviceType = SourceDeviceType.Ios,
+        )
+        val acknowledgment = enrollmentAcknowledgment().copy(
+            acknowledgedModules = setOf(CollectionModuleId.USAGE_EVENTS),
+            declinedModules = emptySet(),
+            unavailableModules = enabled - CollectionModuleId.USAGE_EVENTS,
+        )
+
+        val entry = fixture(iphone).service.recordAcknowledgment(
+            studyId,
+            participantId,
+            sourceRandomDeviceId,
+            apiKeyId,
+            acknowledgment,
+        )
+
+        assertEquals(setOf(CollectionModuleId.USAGE_EVENTS), entry.acknowledgedModules)
+        assertEquals(enabled - CollectionModuleId.USAGE_EVENTS, entry.unavailableModules)
+
+        // The iPhone collects usage events, so a required usage-events module still has to be accepted.
+        val withheld = acknowledgment.copy(
+            acknowledgedModules = emptySet(),
+            declinedModules = setOf(CollectionModuleId.USAGE_EVENTS),
+        )
+        val refused = assertThrows(CollectionAcknowledgmentRejectedException::class.java) {
+            fixture(iphone).service.recordAcknowledgment(studyId, participantId, sourceRandomDeviceId, apiKeyId, withheld)
+        }
+        assertEquals("Every available required module must be accepted at enrollment", refused.message)
+
+        val hidden = acknowledgment.copy(
+            acknowledgedModules = emptySet(),
+            unavailableModules = enabled,
+        )
+        val refusedHidden = assertThrows(CollectionAcknowledgmentRejectedException::class.java) {
+            fixture(iphone).service.recordAcknowledgment(studyId, participantId, sourceRandomDeviceId, apiKeyId, hidden)
+        }
+        assertEquals(
+            "A module may be unavailable only when this device cannot collect it: [usage_events]",
+            refusedHidden.message,
+        )
     }
 
     private fun decodeWithRepeatedUnavailableKey(acknowledgment: CollectionAcknowledgment): CollectionAcknowledgment {
@@ -485,6 +540,7 @@ class ParticipantCollectionAcknowledgmentServiceTest {
             CollectionModuleId.SENSOR_ACCELEROMETER,
         ),
         decisionRequiredModules = setOf(CollectionModuleId.BATTERY_TELEMETRY),
+        deviceType = SourceDeviceType.Android,
     )
 
     private fun fixture(

@@ -5,7 +5,6 @@ import com.geekbeast.mappers.mappers.ObjectMappers
 import com.openlattice.chronicle.collection.CollectionModuleId
 import com.openlattice.chronicle.collection.IssuedCollectionDecision
 import com.openlattice.chronicle.collection.IssuedCollectionDecisionState
-import com.openlattice.chronicle.collection.SensorCollectionModules
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.SETTINGS_VERSION
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.ACKNOWLEDGED_MODULES
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.DECLINED_MODULES
@@ -61,9 +60,6 @@ internal class CollectionDecisionRepository(private val connection: Connection) 
                     val unavailable = decodeCollectionModules(rows.getString(UNAVAILABLE_MODULES.name))
                     require((accepted + declined + unavailable).size == accepted.size + declined.size + unavailable.size) {
                         "Collection acknowledgment contains contradictory module decisions"
-                    }
-                    require(unavailable.all(SensorCollectionModules::isSensorModule)) {
-                        "Collection acknowledgment marks a non-sensor module unavailable"
                     }
                     val seq = rows.getLong(DECISION_SEQ.name)
                     val decisions = accepted.associateWith { IssuedCollectionDecisionState.ACCEPTED } +
