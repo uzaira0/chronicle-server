@@ -10,6 +10,8 @@
   "screenHeightPixels": 2340,
   "screenDensityDpi": 440,
   "displayRotation": 0,
+  "screenXdpi": 403.411,
+  "screenYdpi": 403.041,
   "interactionPointerCaptureCapability": "REQUIRES_INPUT_INTERCEPTION",
   "reportedAt": "2024-06-15T14:30:00Z"
 }

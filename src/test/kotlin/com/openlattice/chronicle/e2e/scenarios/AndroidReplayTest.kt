@@ -253,7 +253,7 @@ class AndroidReplayTest : ChronicleServerTests() {
         val sensors = export(studyId, ParticipantDataType.SensorAvailability, participantId, from, to).single()
         assertEquals(PILOT_SENSORS, sensors.getValue("available_sensors").removeSurrounding("{", "}").split(',').toSet())
         val display = mapOf("screen_width_pixels" to "", "screen_height_pixels" to "", "screen_density_dpi" to "",
-            "display_rotation" to "", "interaction_pointer_capture_capability" to "")
+            "screen_xdpi" to "", "screen_ydpi" to "", "display_rotation" to "", "interaction_pointer_capture_capability" to "")
         assertEquals(display, sensors.filterKeys { it in display })
     }
 

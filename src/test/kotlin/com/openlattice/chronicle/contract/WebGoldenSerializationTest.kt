@@ -56,7 +56,7 @@ class WebGoldenSerializationTest {
             "study-duration" to StudyDuration(years = 1, months = 6),
             "android-sensor-availability" to AndroidDeviceSensorAvailability(participantId, "device-abc-123",
                 linkedSetOf(AndroidSensorType.accelerometer, AndroidSensorType.gyroscope),
-                1080, 2340, 440, 0, InteractionPointerCaptureCapability.REQUIRES_INPUT_INTERCEPTION, reported),
+                1080, 2340, 440, 0, 403.411f, 403.041f, InteractionPointerCaptureCapability.REQUIRES_INPUT_INTERCEPTION, reported),
             "study" to Study(studyId = studyId, title = "Sleep Study 2024", description = "A longitudinal study on sleep patterns",
                 createdAt = created, updatedAt = OffsetDateTime.parse("2024-06-01T12:00:00Z"),
                 startedAt = OffsetDateTime.parse("2024-02-01T00:00:00Z"), endedAt = OffsetDateTime.parse("2025-02-01T00:00:00Z"),

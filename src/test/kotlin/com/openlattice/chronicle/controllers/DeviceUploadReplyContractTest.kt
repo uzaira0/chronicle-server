@@ -449,11 +449,12 @@ class DeviceUploadWriteFailureContractTest : ChronicleServerTests() {
             return stored() to before.toInstant()..databaseNow().toInstant()
         }
         val full = AndroidDeviceSensorAvailability(availableSensors = AndroidSensorType.entries.toSet(), screenWidthPixels = 1080,
-            screenHeightPixels = 2400, screenDensityDpi = 420, displayRotation = 1,
+            screenHeightPixels = 2400, screenDensityDpi = 420, displayRotation = 1, screenXdpi = 409.432f, screenYdpi = 411.891f,
             interactionPointerCaptureCapability = InteractionPointerCaptureCapability.PLATFORM_API_UNAVAILABLE,
             reportedAt = OffsetDateTime.parse("2001-01-01T00:00:00Z"))
         val replacement = AndroidDeviceSensorAvailability(availableSensors = setOf(AndroidSensorType.accelerometer),
             screenWidthPixels = 720, screenHeightPixels = 1600, screenDensityDpi = 320, displayRotation = 0,
+            screenXdpi = 268.941f, screenYdpi = 267.5f,
             interactionPointerCaptureCapability = InteractionPointerCaptureCapability.REQUIRES_INPUT_INTERCEPTION,
             reportedAt = OffsetDateTime.parse("2099-01-01T00:00:00Z"))
         val deviceId = com.openlattice.chronicle.UsageEnrollmentFixtures.enrolledDeviceId(device.enrollment)

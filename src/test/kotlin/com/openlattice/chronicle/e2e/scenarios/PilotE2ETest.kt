@@ -274,7 +274,8 @@ class PilotE2ETest : ChronicleServerTests() {
         mobilePost(enrolled, StudyApi.UPLOAD_DIAGNOSTICS_PATH, listOf(diagnostic))
         val availability = AndroidDeviceSensorAvailability(availableSensors = setOf(
             com.openlattice.chronicle.android.AndroidSensorType.light, com.openlattice.chronicle.android.AndroidSensorType.accelerometer),
-            screenWidthPixels = 1000 + level, screenHeightPixels = 2000 + level, screenDensityDpi = 400, displayRotation = 1)
+            screenWidthPixels = 1000 + level, screenHeightPixels = 2000 + level, screenDensityDpi = 400, displayRotation = 1,
+            screenXdpi = 400.5f + level, screenYdpi = 401.25f + level)
         mobilePost(enrolled, StudyApi.SENSORS_PATH + StudyApi.AVAILABILITY_PATH, availability)
         return Seeded(participantId, usage, lifecycle, battery, diagnostic, availability,
             UsageEnrollmentFixtures.enrolledDeviceId(enrolled), UsageEnrollmentFixtures.storedReceiptTimes(studyId, participantId))
@@ -421,6 +422,9 @@ class PilotE2ETest : ChronicleServerTests() {
             assertEquals(label, listOf(sent.screenWidthPixels, sent.screenHeightPixels, sent.screenDensityDpi, sent.displayRotation)
                 .map { it.toString() }, listOf("screen_width_pixels", "screen_height_pixels", "screen_density_dpi", "display_rotation")
                 .map { row[it] })
+            // The exact pixels per inch export as numbers, so width / xdpi and height / ydpi give the size in inches.
+            assertEquals(label, listOf(sent.screenXdpi, sent.screenYdpi).map { it!!.toDouble() },
+                listOf("screen_xdpi", "screen_ydpi").map { row.getValue(it).toDouble() })
             assertEquals(label, "", row["interaction_pointer_capture_capability"])
             assertEquals(label, seeded.deviceId, row["random_device_id"])
             assertInstant("$label reported_at", seeded.receipts.getValue(seeded.deviceId), row["reported_at"])

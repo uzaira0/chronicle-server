@@ -266,6 +266,8 @@ import com.openlattice.chronicle.storage.PostgresColumns.Companion.SCREEN_WIDTH_
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.SCREEN_HEIGHT_PIXELS
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.DISPLAY_SCREEN_DENSITY_DPI
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.DISPLAY_ROTATION
+import com.openlattice.chronicle.storage.PostgresColumns.Companion.SCREEN_XDPI
+import com.openlattice.chronicle.storage.PostgresColumns.Companion.SCREEN_YDPI
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.INTERACTION_POINTER_CAPTURE_CAPABILITY
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.REPORTED_AT
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.SENSOR_ACCURACY
@@ -688,6 +690,8 @@ public class ChroniclePostgresTables private constructor() {
                 SCREEN_HEIGHT_PIXELS,
                 DISPLAY_SCREEN_DENSITY_DPI,
                 DISPLAY_ROTATION,
+                SCREEN_XDPI,
+                SCREEN_YDPI,
                 INTERACTION_POINTER_CAPTURE_CAPABILITY,
                 REPORTED_AT
             )

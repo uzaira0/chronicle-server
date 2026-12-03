@@ -3306,6 +3306,18 @@
           "nullable": true,
           "description": "Display rotation as a Surface.ROTATION_* ordinal (0..3); null if unavailable."
         },
+        "screenXdpi": {
+          "type": "number",
+          "format": "float",
+          "nullable": true,
+          "description": "Exact physical pixels per inch along the screen's X axis (DisplayMetrics.xdpi), unlike the screenDensityDpi bucket; screenWidthPixels / screenXdpi is the physical width in inches. Null if unavailable or sent by an app that predates it."
+        },
+        "screenYdpi": {
+          "type": "number",
+          "format": "float",
+          "nullable": true,
+          "description": "Exact physical pixels per inch along the screen's Y axis (DisplayMetrics.ydpi); screenHeightPixels / screenYdpi is the physical height in inches. Null if unavailable."
+        },
         "interactionPointerCaptureCapability": {
           "type": "string",
           "enum": [

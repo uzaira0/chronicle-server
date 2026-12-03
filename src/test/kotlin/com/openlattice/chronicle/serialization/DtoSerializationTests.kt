@@ -690,11 +690,13 @@ class DtoSerializationTests {
             randomDeviceId = "device-123",
             availableSensors = setOf(AndroidSensorType.accelerometer, AndroidSensorType.gyroscope),
             reportedAt = OffsetDateTime.now(ZoneOffset.UTC),
-            // Populated static display context — round-trips the four capture-once fields.
+            // Populated static display context — round-trips the six capture-once fields.
             screenWidthPixels = 1080,
             screenHeightPixels = 2340,
             screenDensityDpi = 440,
-            displayRotation = 1
+            displayRotation = 1,
+            screenXdpi = 409.432f,
+            screenYdpi = 411.891f,
         )
         assertRoundTrip(availability, "AndroidDeviceSensorAvailability")
     }

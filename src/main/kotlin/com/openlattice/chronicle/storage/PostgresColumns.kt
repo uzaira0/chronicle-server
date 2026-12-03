@@ -329,6 +329,9 @@ public class PostgresColumns private constructor() {
         @JvmField val SCREEN_HEIGHT_PIXELS = PostgresColumnDefinition("screen_height_pixels", PostgresDatatype.INTEGER)
         @JvmField val DISPLAY_SCREEN_DENSITY_DPI = PostgresColumnDefinition("screen_density_dpi", PostgresDatatype.INTEGER)
         @JvmField val DISPLAY_ROTATION = PostgresColumnDefinition("display_rotation", PostgresDatatype.INTEGER)
+        // Exact physical pixels per inch (DisplayMetrics.xdpi/ydpi); V10 adds them to an upgraded install.
+        @JvmField val SCREEN_XDPI = PostgresColumnDefinition("screen_xdpi", PostgresDatatype.REAL)
+        @JvmField val SCREEN_YDPI = PostgresColumnDefinition("screen_ydpi", PostgresDatatype.REAL)
         @JvmField val INTERACTION_POINTER_CAPTURE_CAPABILITY =
             PostgresColumnDefinition("interaction_pointer_capture_capability", PostgresDatatype.TEXT)
         @JvmField val REPORTED_AT = PostgresColumnDefinition("reported_at", PostgresDatatype.TIMESTAMPTZ).notNull().withDefault("now()")
