@@ -1752,6 +1752,66 @@
         }
       }
     },
+    "AndroidQuarantinedRows": {
+      "type": "object",
+      "description": "The rows one device set aside for one reason, summed over the study's retained upload diagnostics.",
+      "required": [
+        "participantId",
+        "randomDeviceId",
+        "issueCode",
+        "occurrenceCount",
+        "lastOccurredAt"
+      ],
+      "properties": {
+        "participantId": {
+          "type": "string"
+        },
+        "randomDeviceId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "issueCode": {
+          "type": "string"
+        },
+        "captureHoldReason": {
+          "allOf": [
+            {
+              "$ref": "#/components/schemas/AndroidCaptureHoldReason"
+            }
+          ],
+          "nullable": true
+        },
+        "occurrenceCount": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "lastOccurredAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "AndroidQuarantineSummary": {
+      "type": "object",
+      "required": [
+        "entries",
+        "deviceCount"
+      ],
+      "properties": {
+        "entries": {
+          "type": "array",
+          "maxItems": 100,
+          "description": "One entry per device and reason, the most recently reported first.",
+          "items": {
+            "$ref": "#/components/schemas/AndroidQuarantinedRows"
+          }
+        },
+        "deviceCount": {
+          "type": "integer",
+          "description": "Devices with set-aside rows, counting those past the listed entries."
+        }
+      }
+    },
     "AndroidDiagnosticsHistoryRow": {
       "type": "object",
       "required": [
@@ -8966,6 +9026,48 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AndroidDiagnosticsPage"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/chronicle/v3/study/{studyId}/participants/android/diagnostics/quarantined": {
+      "get": {
+        "tags": [
+          "Study"
+        ],
+        "summary": "Get the study's Android devices that set rows aside",
+        "description": "Sums the retained upload diagnostics of the quarantined issue-code category (for example SAMPLE_QUARANTINED, reported for a sample the server refused as UPLOAD_ROW_REJECTED) per device and reason, the most recent first.",
+        "operationId": "getAndroidQuarantinedRows",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/studyId"
+          }
+        ],
+        "responses": {
+          "406": {
+            "$ref": "#/components/responses/NotAcceptable"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "200": {
+            "description": "Devices with set-aside rows; at most 100 entries, with the total number of devices.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AndroidQuarantineSummary"
                 }
               }
             }

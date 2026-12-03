@@ -504,6 +504,12 @@
   "auth" : "AUTHENTICATED"
 }, {
   "method" : "GET",
+  "path" : "/chronicle/v3/study/{studyId}/participants/android/diagnostics/quarantined",
+  "operation" : "StudyController.getAndroidQuarantinedRows",
+  "studyPermission" : null,
+  "auth" : "AUTHENTICATED"
+}, {
+  "method" : "GET",
   "path" : "/chronicle/v3/study/{studyId}/participants/data",
   "operation" : "StudyController.getParticipantsData",
   "studyPermission" : null,
@@ -1442,6 +1448,12 @@
   "method" : "GET",
   "path" : "/v3/study/{studyId}/participants/android/diagnostics",
   "operation" : "StudyController.getAndroidDiagnostics",
+  "studyPermission" : null,
+  "auth" : "DENY"
+}, {
+  "method" : "GET",
+  "path" : "/v3/study/{studyId}/participants/android/diagnostics/quarantined",
+  "operation" : "StudyController.getAndroidQuarantinedRows",
   "studyPermission" : null,
   "auth" : "DENY"
 }, {

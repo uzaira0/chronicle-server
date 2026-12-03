@@ -112,6 +112,7 @@ import com.openlattice.chronicle.mapstores.stats.ParticipantStatsMapstore
 import com.openlattice.chronicle.storage.ParticipantPurgeCutoff
 import com.openlattice.chronicle.storage.StorageResolver
 import com.openlattice.chronicle.study.AndroidDiagnosticsPage
+import com.openlattice.chronicle.study.AndroidQuarantineSummary
 import com.openlattice.chronicle.study.EnrollmentPreviewResponse
 import com.openlattice.chronicle.study.EnrollmentResponse
 import com.openlattice.chronicle.study.IosUploadStatus
@@ -125,6 +126,7 @@ import com.openlattice.chronicle.study.StudyApi.Companion.CONTROLLER
 import com.openlattice.chronicle.study.StudyApi.Companion.DATA_PATH
 import com.openlattice.chronicle.study.StudyApi.Companion.DEVICES_PATH
 import com.openlattice.chronicle.study.StudyApi.Companion.DIAGNOSTICS_PATH
+import com.openlattice.chronicle.study.StudyApi.Companion.QUARANTINED_PATH
 import com.openlattice.chronicle.study.StudyApi.Companion.IOS_PATH
 import com.openlattice.chronicle.study.StudyApi.Companion.ORGANIZATION_ID
 import com.openlattice.chronicle.study.StudyApi.Companion.ORGANIZATION_ID_PATH
@@ -2404,6 +2406,26 @@ public open class StudyController @Inject constructor(
             additionalData(mapOf("rowCount" to page.items.size))
         }
         return page
+    }
+
+    @Timed
+    @GetMapping(
+        path = [STUDY_ID_PATH + PARTICIPANTS_PATH + ANDROID_PATH + DIAGNOSTICS_PATH + QUARANTINED_PATH],
+        produces = [MediaType.APPLICATION_JSON_VALUE],
+    )
+    override fun getAndroidQuarantinedRows(@PathVariable(STUDY_ID) studyId: UUID): AndroidQuarantineSummary {
+        ensureReadAccess(AclKey(studyId))
+        val summary = uploadDiagnosticsQueryService.quarantinedRows(studyId)
+        auditService.logWithContext {
+            action(AuditEventType.PARTICIPANT_DATA_ACCESS)
+            resourceType("UploadDiagnostics")
+            studyId(studyId)
+            success(true)
+            accessedPHI(true)
+            phiFields(listOf("participantId", "randomDeviceId", "uploadDiagnostics"))
+            additionalData(mapOf("rowCount" to summary.entries.size))
+        }
+        return summary
     }
 
     private fun readIosUploadStatusRows(

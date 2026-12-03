@@ -3,10 +3,13 @@ package com.openlattice.chronicle.services.upload
 import com.fasterxml.jackson.databind.JsonNode
 import com.geekbeast.mappers.mappers.ObjectMappers
 import com.openlattice.chronicle.collection.AndroidCaptureHoldReason
+import com.openlattice.chronicle.collection.AndroidUploadIssueCode
 import com.openlattice.chronicle.storage.StorageResolver
 import com.openlattice.chronicle.study.AndroidDiagnosticCodeSummary
 import com.openlattice.chronicle.study.AndroidDiagnosticsHistoryRow
 import com.openlattice.chronicle.study.AndroidDiagnosticsPage
+import com.openlattice.chronicle.study.AndroidQuarantineSummary
+import com.openlattice.chronicle.study.AndroidQuarantinedRows
 import java.nio.charset.StandardCharsets
 import java.time.LocalDate
 import java.time.OffsetDateTime
@@ -29,6 +32,53 @@ public class UploadDiagnosticsQueryService(
     private companion object {
         private const val MAX_LIMIT = 200
         private val mapper = ObjectMappers.newJsonMapper()
+
+        /** The ontology's `quarantined` category: rows the phone set aside instead of uploading. */
+        private val QUARANTINED_CODES = AndroidUploadIssueCode.entries.filter { it.category == "quarantined" }.map { it.name }
+
+        private val QUARANTINED_ROWS_SQL = """
+            WITH set_aside AS (
+                SELECT participant_id, random_device_id, issue_code, capture_hold_reason,
+                       sum(occurrence_count) AS occurrence_count, max(last_occurred_at) AS last_occurred_at
+                FROM upload_diagnostics
+                WHERE study_id = ? AND issue_code = ANY(?)
+                GROUP BY participant_id, random_device_id, issue_code, capture_hold_reason
+            )
+            SELECT participant_id, random_device_id, issue_code, capture_hold_reason, occurrence_count, last_occurred_at,
+                   (SELECT count(DISTINCT (participant_id, random_device_id)) FROM set_aside) AS device_count
+            FROM set_aside
+            ORDER BY last_occurred_at DESC, participant_id, random_device_id, issue_code, capture_hold_reason NULLS FIRST
+            LIMIT ?
+        """.trimIndent()
+    }
+
+    /** Each device and reason with set-aside rows, summed over every retained diagnostic day of the study. */
+    public fun quarantinedRows(studyId: UUID): AndroidQuarantineSummary {
+        var deviceCount = 0
+        val entries = storageResolver.getPlatformReadStorage().connection.use { connection ->
+            connection.prepareStatement(QUARANTINED_ROWS_SQL).use { statement ->
+                statement.queryTimeout = 30
+                statement.setObject(1, studyId)
+                statement.setArray(2, connection.createArrayOf("text", QUARANTINED_CODES.toTypedArray()))
+                statement.setInt(3, AndroidQuarantineSummary.MAX_ENTRIES)
+                statement.executeQuery().use { rows ->
+                    buildList {
+                        while (rows.next()) {
+                            deviceCount = rows.getInt("device_count")
+                            add(AndroidQuarantinedRows(
+                                participantId = rows.getString("participant_id"),
+                                randomDeviceId = rows.getObject("random_device_id", UUID::class.java),
+                                issueCode = rows.getString("issue_code"),
+                                captureHoldReason = rows.getString("capture_hold_reason")?.let(AndroidCaptureHoldReason::valueOf),
+                                occurrenceCount = rows.getLong("occurrence_count"),
+                                lastOccurredAt = rows.getObject("last_occurred_at", OffsetDateTime::class.java),
+                            ))
+                        }
+                    }
+                }
+            }
+        }
+        return AndroidQuarantineSummary(entries, deviceCount)
     }
 
     public fun getPage(

@@ -35,6 +35,8 @@ import com.openlattice.chronicle.organizations.Organization
 import com.openlattice.chronicle.services.delete.DataDeletionOperation
 import com.openlattice.chronicle.services.download.StudyExportAvailability
 import com.openlattice.chronicle.services.enrollment.ReviewerEnrollmentBootstrapResponse
+import com.openlattice.chronicle.study.AndroidQuarantineSummary
+import com.openlattice.chronicle.study.AndroidQuarantinedRows
 import com.openlattice.chronicle.study.ComplianceViolation
 import com.openlattice.chronicle.study.EnrollmentManifest
 import com.openlattice.chronicle.study.Study
@@ -93,7 +95,7 @@ class OpenApiModelContractTest {
         MobileReminderForm::class, StudyCloneRequest::class, ParticipantPurgeRequest::class, ParticipantDataPurgeSummary::class,
         ComplianceViolation::class, StudyExportAvailability::class, ReviewerEnrollmentBootstrapResponse::class,
         WebhookCreateRequest::class, WebhookDeliveryInfo::class, WebhookRegistration::class, Question::class,
-        TimeUseDiaryResponse::class)
+        TimeUseDiaryResponse::class, AndroidQuarantinedRows::class, AndroidQuarantineSummary::class)
     private val studySettingVariants = StudySetting::class.java.getAnnotation(JsonSubTypes::class.java).value.toList()
 
     @Test fun documentedPropertiesMatchTheProductionJacksonContract() {
