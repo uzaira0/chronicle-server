@@ -76,6 +76,7 @@ import org.springframework.web.method.annotation.HandlerMethodValidationExceptio
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException
 import org.springframework.web.server.ResponseStatusException
 import com.openlattice.chronicle.services.surveys.AppUsageDayConflictException
+import com.openlattice.chronicle.services.upload.UploadRowRejectedException
 import com.openlattice.chronicle.services.enrollment.EnrollmentAttemptEndedException
 import com.openlattice.chronicle.services.enrollment.ParticipantAlreadyRegisteredException
 import com.openlattice.chronicle.services.participantaccess.ParticipantSubmissionConflictException
@@ -168,7 +169,8 @@ public open class ChronicleServerExceptionHandler @Inject constructor(
         val message = requestErrors.invalidArgumentMessage(e)
         if (e is HttpMessageNotReadableException) logging.logUnreadableBody(errorId, e)
         logging.logExceptionWithId(errorId, req, e, logMessage = e !is HttpMessageNotReadableException, clientError = true)
-        return errors.badRequest(req, errorId, message, code = requestErrors.bodyErrorCode(e))
+        return errors.badRequest(req, errorId, message, code = requestErrors.bodyErrorCode(e),
+            rejectedRows = (e as? UploadRowRejectedException)?.rejectedRows?.takeIf { it.isNotEmpty() })
     }
 
     /**

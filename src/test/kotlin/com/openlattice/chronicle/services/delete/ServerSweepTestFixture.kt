@@ -99,6 +99,18 @@ abstract class ServerSweepTestFixture {
         }
     }
 
+    /** A study with the enrolled participant [name], and platform storage on a pool of its own named [name]. */
+    protected fun withPlatformStorage(name: String, test: (UUID, String, StorageResolver, HikariDataSource) -> Unit) {
+        val study = UUID.randomUUID()
+        seed(study, name)
+        pool(name).use { pool ->
+            val storage = mock<StorageResolver>()
+            Mockito.`when`(storage.getPlatformStorage()).thenReturn(pool)
+            Mockito.`when`(storage.getPlatformReadStorage()).thenReturn(pool)
+            test(study, name, storage, pool)
+        }
+    }
+
     protected fun studyService(storage: StorageResolver, audit: AuditingManager = Mockito.mock(AuditingManager::class.java)): StudyService {
         val hazelcast = Mockito.mock(HazelcastInstance::class.java)
         val studies = mock<IMap<UUID, Study>>()

@@ -1,10 +1,17 @@
 package com.openlattice.chronicle.services.upload
 
+import com.openlattice.chronicle.android.RejectedUploadRow
+
 /**
  * An upload refused for a row's own content. Its 400 carries the row-level code, the only refusal the phone answers by
- * splitting the batch and quarantining the single row; every other 400 keeps the rows queued.
+ * setting rows aside; every other 400 keeps the rows queued. When the server knows which rows, [rejectedRows] names
+ * them (`ApiError.rejectedRows`) and the phone sets aside only those; otherwise it splits the batch to find them.
  */
-public class UploadRowRejectedException(message: String, cause: Throwable? = null) : IllegalArgumentException(message, cause)
+public class UploadRowRejectedException(
+    message: String,
+    cause: Throwable? = null,
+    public val rejectedRows: List<RejectedUploadRow> = emptyList(),
+) : IllegalArgumentException(message, cause)
 
 /** [require] for a rule of one uploaded row (or of the rows' count, which splitting also resolves). */
 public inline fun requireUploadRow(value: Boolean, lazyMessage: () -> String) {

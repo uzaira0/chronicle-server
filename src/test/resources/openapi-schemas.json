@@ -41,6 +41,13 @@
           "type": "string",
           "description": "Machine-readable refusal the client acts on, for example UPLOAD_ROW_REJECTED (a 400 caused by a row's own content), ENROLLMENT_CANCELLED or ENROLLMENT_STUDY_CHANGED."
         },
+        "rejectedRows": {
+          "type": "array",
+          "description": "Only on an UPLOAD_ROW_REJECTED 400 of an exact-receipt upload whose stored rows did not confirm some rows. Names each such row once; the batch was rolled back because of them, so the client sets them aside and resends the others. The erasure-cutoff check runs before the insert, so a batch with BEFORE_ERASURE_CUTOFF rows lists only those. Absent on every other error, including UPLOAD_ROW_REJECTED refusals that name no single row.",
+          "items": {
+            "$ref": "#/components/schemas/RejectedUploadRow"
+          }
+        },
         "blockingParticipantIds": {
           "type": "array",
           "items": {
@@ -124,6 +131,33 @@
           "type": "integer",
           "minimum": 0,
           "description": "Settings revision the rows were judged at; 0 from an endpoint that does not judge by revision."
+        }
+      }
+    },
+    "RejectedUploadRow": {
+      "type": "object",
+      "required": [
+        "id",
+        "reason"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The row's ID exactly as the client sent it (a sensor sample UUID, a battery sample ID)."
+        },
+        "reason": {
+          "type": "string",
+          "enum": [
+            "ID_STORED_ELSEWHERE",
+            "MISSING_AFTER_INSERT",
+            "CONTENT_DIFFERS",
+            "BEFORE_ERASURE_CUTOFF"
+          ],
+          "description": "ID_STORED_ELSEWHERE - a row with this ID exists for another study, participant or device, or where this device cannot read it, and this upload did not write it; a resend can never succeed. MISSING_AFTER_INSERT - the insert reported the row written but reading it back found nothing (a server fault). CONTENT_DIFFERS - the ID is stored for this study, participant and device with other content. BEFORE_ERASURE_CUTOFF - the row's capture time is missing or before the participant's data-erasure cutoff, so the server will not store it; keep the local original, but a resend never succeeds."
+        },
+        "field": {
+          "type": "string",
+          "description": "For CONTENT_DIFFERS, the first differing field by its upload JSON name. Sensor samples are compared in the order sensor, timestamp, timezone, x, y, z, w, accuracy, values; battery samples in the order timestamp, timezone, levelPercent, chargingState, plugType, health, temperatureDeciC, voltageMillivolts, producerVersion. Floats compare numerically (-0.0 equals 0.0)."
         }
       }
     },
@@ -6970,7 +7004,7 @@
             "$ref": "#/components/responses/Unauthorized"
           },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "$ref": "#/components/responses/ExactReceiptBadRequest"
           },
           "200": {
             "description": "Accepted and deliberately discarded sample IDs",
@@ -7046,7 +7080,7 @@
             "$ref": "#/components/responses/Unauthorized"
           },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "$ref": "#/components/responses/ExactReceiptBadRequest"
           },
           "200": {
             "description": "Accepted and deliberately discarded sample IDs",

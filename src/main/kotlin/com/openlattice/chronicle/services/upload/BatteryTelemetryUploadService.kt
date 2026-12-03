@@ -1,6 +1,8 @@
 package com.openlattice.chronicle.services.upload
 
 import com.geekbeast.util.StopWatch
+import com.openlattice.chronicle.android.RejectedUploadRow
+import com.openlattice.chronicle.android.UploadRowRejectionReason
 import com.openlattice.chronicle.collection.BatterySample
 import com.openlattice.chronicle.collection.IosBatterySample
 import com.openlattice.chronicle.mapstores.stats.ParticipantStatsMapstore
@@ -45,12 +47,12 @@ public open class BatteryTelemetryUploadService(
             ON CONFLICT (study_id, participant_id, sample_id) DO NOTHING
         """.trimIndent()
 
-        private val COMMITTED_ANDROID_SAMPLES_SQL = """
-            SELECT sample_id, sample_timestamp, timezone, level_percent, charging_state, plug_type,
-                   health, temperature_deci_c, voltage_millivolts, producer_version
+        /** The participant's stored rows with the sample IDs, from any device: the insert conflicts on these three. */
+        private val STORED_ANDROID_SAMPLES_SQL = """
+            SELECT sample_id, random_device_id, device_type, sample_timestamp, timezone, level_percent, charging_state,
+                   plug_type, health, temperature_deci_c, voltage_millivolts, producer_version
             FROM ${ChroniclePostgresTables.BATTERY_TELEMETRY.name}
-            WHERE study_id = ? AND participant_id = ? AND random_device_id = ? AND device_type = ?
-              AND sample_id = ANY(?)
+            WHERE study_id = ? AND participant_id = ? AND sample_id = ANY(?)
         """.trimIndent()
 
         // iOS samples carry no plug type, health, temperature, or voltage (stored as
@@ -84,9 +86,10 @@ public open class BatteryTelemetryUploadService(
     internal fun uploadWithExactReceipt(studyId: UUID, participantId: String, randomDeviceId: UUID, data: List<BatterySample>): Int {
         if (data.isEmpty()) return 0
         requireUploadBatchSize(data.size)
-        return ParticipantPurgeCutoff.withFullyPermittedBatch(
-            storageResolver.getPlatformStorage(), studyId, participantId, data, BatterySample::timestamp, "android_battery",
+        return ParticipantPurgeCutoff.withPermittedBatch(
+            storageResolver.getPlatformStorage(), studyId, participantId, data, BatterySample::timestamp,
         ) { connection, retained ->
+            ParticipantPurgeCutoff.requireResolvedCutoff(data, retained, "android_battery", BatterySample::id)
             persistAndroidBatch(connection, studyId, participantId, randomDeviceId, retained, requireExactReceipt = true)
         }
     }
@@ -116,55 +119,82 @@ public open class BatteryTelemetryUploadService(
             }
             ps.executeBatch()
         }
-        val committedCount = countCommittedSamples(connection, studyId, participantId, deviceId, admitted)
-        requireUploadRow(!requireExactReceipt || committedCount == admitted.size) { "A battery sample conflicts with an existing sample ID" }
+        val unconfirmed = unconfirmedSamples(connection, studyId, participantId, deviceId, admitted)
+        if (requireExactReceipt && unconfirmed.isNotEmpty()) {
+            throw UploadRowRejectedException(
+                "${unconfirmed.size} of ${admitted.size} battery samples do not match the stored rows", rejectedRows = unconfirmed,
+            )
+        }
+        val committedCount = admitted.size - unconfirmed.size
         if (committedCount > 0) ParticipantStatsMapstore(storageResolver.getPlatformStorage())
             .recordAndroidUploadUsing(connection, studyId, participantId)
         return committedCount
     }
 
-    private fun countCommittedSamples(
+    /**
+     * The [admitted] samples the stored rows do not confirm: held by another device of the participant, not read back,
+     * or stored with different content.
+     */
+    private fun unconfirmedSamples(
         connection: Connection,
         studyId: UUID,
         participantId: String,
         deviceId: UUID,
         admitted: List<BatterySample>,
-    ): Int {
-        val byId = admitted.associateBy(BatterySample::id)
-        val ids = connection.createArrayOf("text", byId.keys.toTypedArray())
-        try {
-            return connection.prepareStatement(COMMITTED_ANDROID_SAMPLES_SQL).use { statement ->
+    ): List<RejectedUploadRow> {
+        val ids = connection.createArrayOf("text", admitted.map(BatterySample::id).toTypedArray())
+        val stored = try {
+            connection.prepareStatement(STORED_ANDROID_SAMPLES_SQL).use { statement ->
                 statement.setObject(1, studyId)
                 statement.setString(2, participantId)
-                statement.setObject(3, deviceId)
-                statement.setString(4, SourceDeviceType.Android.name)
-                statement.setArray(5, ids)
-                statement.executeQuery().use { rows -> countMatchingSamples(rows, byId) }
+                statement.setArray(3, ids)
+                statement.executeQuery().use { rows ->
+                    buildMap { while (rows.next()) put(rows.getString("sample_id"), StoredBatterySample.read(rows)) }
+                }
             }
         } finally {
             ids.free()
         }
-    }
-
-    private fun countMatchingSamples(rows: ResultSet, admitted: Map<String, BatterySample>): Int {
-        var matches = 0
-        while (rows.next()) {
-            if (sameAndroidSample(admitted.getValue(rows.getString("sample_id")), rows)) matches++
+        return admitted.mapNotNull { sample ->
+            val row = stored[sample.id]
+            when {
+                row == null -> RejectedUploadRow(sample.id, UploadRowRejectionReason.MISSING_AFTER_INSERT)
+                row.deviceId != deviceId || row.deviceType != SourceDeviceType.Android.name ->
+                    RejectedUploadRow(sample.id, UploadRowRejectionReason.ID_STORED_ELSEWHERE)
+                else -> row.firstDifference(sample)?.let { RejectedUploadRow(sample.id, UploadRowRejectionReason.CONTENT_DIFFERS, it) }
+            }
         }
-        return matches
     }
 
-    private fun sameAndroidSample(sample: BatterySample, row: ResultSet): Boolean {
-        // PostgreSQL JDBC rounds bound timestamps to the persisted microsecond precision.
-        val instant = sample.timestamp.toInstant().plusNanos(500).truncatedTo(ChronoUnit.MICROS)
-        val captureMatches = row.getObject("sample_timestamp", OffsetDateTime::class.java).toInstant() == instant &&
-            row.getString("timezone") == sample.timezone
-        val chargeMatches = row.getInt("level_percent") == sample.levelPercent &&
-            row.getString("charging_state") == sample.chargingState.name && row.getString("plug_type") == sample.plugType.name
-        val readingsMatch = row.getString("health") == sample.health.name &&
-            row.getObject("temperature_deci_c", Int::class.javaObjectType) == sample.temperatureDeciC &&
-            row.getObject("voltage_millivolts", Int::class.javaObjectType) == sample.voltageMillivolts
-        return captureMatches && chargeMatches && readingsMatch && row.getString("producer_version") == sample.producerVersion
+    /** One stored Android battery row, its compared values in the order of [FIELDS]. */
+    private class StoredBatterySample(val deviceId: UUID?, val deviceType: String?, private val values: List<Any?>) {
+        /** The first field, by its JSON name in the upload, whose stored value is not the sent one; null when none. */
+        fun firstDifference(sample: BatterySample): String? {
+            val sent = listOf(
+                // PostgreSQL JDBC rounds bound timestamps to the persisted microsecond precision.
+                sample.timestamp.toInstant().plusNanos(500).truncatedTo(ChronoUnit.MICROS), sample.timezone,
+                sample.levelPercent, sample.chargingState.name, sample.plugType.name, sample.health.name,
+                sample.temperatureDeciC, sample.voltageMillivolts, sample.producerVersion,
+            )
+            return FIELDS.indices.firstOrNull { values[it] != sent[it] }?.let(FIELDS::get)
+        }
+
+        companion object {
+            private val FIELDS = listOf("timestamp", "timezone", "levelPercent", "chargingState", "plugType", "health",
+                "temperatureDeciC", "voltageMillivolts", "producerVersion")
+
+            fun read(row: ResultSet) = StoredBatterySample(
+                row.getObject("random_device_id", UUID::class.java),
+                row.getString("device_type"),
+                listOf(
+                    row.getObject("sample_timestamp", OffsetDateTime::class.java)?.toInstant(), row.getString("timezone"),
+                    row.getObject("level_percent", Int::class.javaObjectType), row.getString("charging_state"),
+                    row.getString("plug_type"), row.getString("health"),
+                    row.getObject("temperature_deci_c", Int::class.javaObjectType),
+                    row.getObject("voltage_millivolts", Int::class.javaObjectType), row.getString("producer_version"),
+                ),
+            )
+        }
     }
 
     /**

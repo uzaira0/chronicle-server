@@ -2,6 +2,8 @@ package com.openlattice.chronicle.storage
 
 import com.geekbeast.mappers.mappers.ObjectMappers
 import com.fasterxml.jackson.databind.JsonNode
+import com.openlattice.chronicle.android.RejectedUploadRow
+import com.openlattice.chronicle.android.UploadRowRejectionReason
 import com.openlattice.chronicle.observability.ChronicleMetrics
 import com.openlattice.chronicle.services.upload.UploadRowRejectedException
 import com.openlattice.chronicle.services.upload.UploadType
@@ -105,7 +107,22 @@ internal object ParticipantPurgeCutoff {
     fun requireResolvedCutoff(unconfirmedRows: Int, dataType: String) {
         if (unconfirmedRows > 0) {
             ChronicleMetrics.uploadErrors.labels(dataType, "purge_cutoff_unconfirmed").inc(unconfirmedRows.toDouble())
-            throw UploadRowRejectedException("An observation could not be shown to start at or after the participant erasure cutoff")
+            throw UploadRowRejectedException(CUTOFF_UNCONFIRMED)
         }
     }
+
+    /**
+     * [requireResolvedCutoff] for an exact-receipt upload: the refusal lists every row of [data] that [retained] left
+     * out as [UploadRowRejectionReason.BEFORE_ERASURE_CUTOFF], by [rowId], so the phone sets aside only those rows.
+     */
+    fun <T> requireResolvedCutoff(data: List<T>, retained: List<T>, dataType: String, rowId: (T) -> String) {
+        if (retained.size == data.size) return
+        val kept = retained.mapTo(HashSet(), rowId)
+        val refused = data.map(rowId).filter { it !in kept }.distinct()
+            .map { RejectedUploadRow(it, UploadRowRejectionReason.BEFORE_ERASURE_CUTOFF) }
+        ChronicleMetrics.uploadErrors.labels(dataType, "purge_cutoff_unconfirmed").inc((data.size - retained.size).toDouble())
+        throw UploadRowRejectedException(CUTOFF_UNCONFIRMED, rejectedRows = refused)
+    }
+
+    private const val CUTOFF_UNCONFIRMED = "An observation could not be shown to start at or after the participant erasure cutoff"
 }

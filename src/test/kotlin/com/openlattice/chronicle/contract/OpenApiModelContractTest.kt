@@ -5,6 +5,7 @@ import com.fasterxml.jackson.annotation.JsonSubTypes
 import com.fasterxml.jackson.databind.JsonNode
 import com.geekbeast.mappers.mappers.ObjectMappers
 import com.openlattice.chronicle.android.AndroidDeviceSensorAvailability
+import com.openlattice.chronicle.android.RejectedUploadRow
 import com.openlattice.chronicle.apikey.ApiKeyCreateRequest
 import com.openlattice.chronicle.apikey.ApiKeyCreateResponse
 import com.openlattice.chronicle.apikey.ApiKeyInfo
@@ -17,6 +18,7 @@ import com.openlattice.chronicle.authorization.Authorization
 import com.openlattice.chronicle.authorization.AuthorizedObjectsSearchResult
 import com.openlattice.chronicle.authorization.Principal
 import com.openlattice.chronicle.collection.CollectionAcknowledgmentEntry
+import com.openlattice.chronicle.controllers.ApiError
 import com.openlattice.chronicle.collection.IosBatterySample
 import com.openlattice.chronicle.data.CaptureWindow
 import com.openlattice.chronicle.data.HardStop
@@ -103,7 +105,8 @@ class OpenApiModelContractTest {
             DirectedAclKeys::class.java, Organization::class.java, DeviceUsage::class.java, StudySettingsAuditEntry::class.java,
             CollectionAcknowledgmentEntry::class.java, AndroidDeviceSensorAvailability::class.java, StudyLimits::class.java,
             DataDeletionOperation::class.java, Study::class.java, MobileParticipationStatus::class.java,
-            CaptureWindow::class.java, HardStop::class.java, EnrollmentResponse::class.java) + typedModelContracts.map { it.java } +
+            CaptureWindow::class.java, HardStop::class.java, EnrollmentResponse::class.java, ApiError::class.java,
+            RejectedUploadRow::class.java) + typedModelContracts.map { it.java } +
             studySettingVariants.map { it.value.java }) {
             val serialized = mapper.serializationConfig.introspect(mapper.constructType(model)).findProperties()
                 .filter { it.couldSerialize() }.map { it.name }.toSet()

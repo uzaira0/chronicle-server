@@ -65,16 +65,17 @@ public open class AndroidSensorDataUploadService(
                     connection.withTransaction {
                         DeletionStudyFence.shared(connection, studyId)
                         ParticipantCollectionGate(connection).requireCollectionAvailable(studyId, participantId)
-                        val inserted = AndroidSensorDataWriter.write(
-                            connection,
-                            studyId,
-                            participantId,
-                            randomDeviceId,
-                            data,
-                        )
+                        val written = AndroidSensorDataWriter.insertEach(connection, studyId, participantId, randomDeviceId, data)
+                        val inserted = written.values.count { it != false }
                         if (requireExactReceipt) {
-                            requireUploadRow(AndroidSensorDataWriter.matchesStoredSamples(connection, studyId, participantId, randomDeviceId, data)) {
-                                "A sensor sample conflicts with an existing sample ID"
+                            val unconfirmed = AndroidSensorDataWriter.unconfirmedSamples(
+                                connection, studyId, participantId, randomDeviceId, data, written,
+                            )
+                            if (unconfirmed.isNotEmpty()) {
+                                throw UploadRowRejectedException(
+                                    "${unconfirmed.size} of ${data.size} sensor samples do not match the stored rows",
+                                    rejectedRows = unconfirmed,
+                                )
                             }
                         }
                         // The v4 receipt acknowledges exact stored samples and idempotent retries.

@@ -18,6 +18,7 @@ package com.openlattice.chronicle.controllers
 
 import com.fasterxml.jackson.annotation.JsonInclude
 import com.fasterxml.jackson.annotation.JsonProperty
+import com.openlattice.chronicle.android.RejectedUploadRow
 import com.openlattice.chronicle.i18n.Messages
 import java.time.OffsetDateTime
 import java.util.UUID
@@ -42,6 +43,8 @@ import java.util.UUID
  * @property timestamp When the error occurred
  * @property path Route-shaped request path that caused the error
  * @property details Additional details (e.g., field validation errors)
+ * @property rejectedRows For a 400 `UPLOAD_ROW_REJECTED` of an exact-receipt upload, the rows the server could not
+ * confirm, each with its reason; absent when the refusal names no single row
  * @property trace Stack trace (only included in development mode)
  *
  * @author uzaira0
@@ -80,6 +83,9 @@ public data class ApiError(
 
     @param:JsonProperty("retryAfter")
     val retryAfterSeconds: Long? = null,
+
+    @param:JsonProperty("rejectedRows")
+    val rejectedRows: List<RejectedUploadRow>? = null,
 ) {
     internal companion object {
         /**

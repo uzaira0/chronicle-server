@@ -2059,7 +2059,7 @@ public open class StudyController @Inject constructor(
                     val retained = ParticipantPurgeCutoff.retainPermitted(
                         connection, studyId, participantId, accepted, AndroidSensorSample::timestamp,
                     )
-                    ParticipantPurgeCutoff.requireResolvedCutoff(accepted.size - retained.size, "android_sensor")
+                    ParticipantPurgeCutoff.requireResolvedCutoff(accepted, retained, "android_sensor") { it.id.toString() }
                 }
                 webhookService.withDataSubmission(studyId, participantId, ParticipantDataType.AndroidSensor) {
                     androidSensorDataUploadService.uploadWithExactReceipt(studyId, participantId, randomDeviceId, accepted)
