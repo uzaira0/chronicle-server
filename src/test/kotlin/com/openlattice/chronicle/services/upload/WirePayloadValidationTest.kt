@@ -15,7 +15,10 @@ class WirePayloadValidationTest {
 
     @Test
     fun `canonical wire enums retain their exact OpenAPI values`() {
-        assertEquals(listOf("application", "webDomain"), ScreenTimeUsageRowKind.entries.map { it.name })
+        assertEquals(
+            listOf("application", "webDomain", "deviceHour", "categoryHour"),
+            ScreenTimeUsageRowKind.entries.map { it.wire },
+        )
     }
 
     @Test

@@ -388,6 +388,8 @@ public open class StudyV4Controller @Inject constructor() {
     ): Int {
         val admitted = studyController.uploadScreenTimeData(studyId, participantId, sourceRandomDeviceId, envelope)
         response.setHeader("X-Chronicle-Screen-Time-Receipt", "atomic-count-v1")
+        // The body stays the bare count every app version reads; the schema rides a header an older app ignores.
+        response.setHeader(ScreenTimeUsageEnvelope.SCHEMA_HEADER, ScreenTimeUsageEnvelope.MAX_SCHEMA_VERSION.toString())
         return admitted
     }
 

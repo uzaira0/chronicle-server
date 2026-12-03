@@ -36,6 +36,63 @@ class ScreenTimeUsageUploadServiceTest : ServerSweepTestFixture() {
         records = records.toList(),
     )
 
+    private fun envelopeV2(study: UUID, vararg records: ScreenTimeUsageRecord) =
+        envelope(study, *records).copy(schemaVersion = ScreenTimeUsageEnvelope.MAX_SCHEMA_VERSION)
+
+    /** The whole phone's hour (ActivitySegment totals), as record schema 2 sends it. */
+    private fun deviceHour() = ScreenTimeUsageRecord(
+        id = UUID.randomUUID(),
+        rowKind = ScreenTimeUsageRowKind.DEVICE_HOUR,
+        capturedAt = end.plusMinutes(5),
+        observationStart = start,
+        observationEnd = end,
+        timezoneIdentifier = "America/Santiago",
+        durationSeconds = 1_800,
+        firstPickupAt = start.plusMinutes(3),
+        longestActivityStart = start.plusMinutes(10),
+        longestActivityEnd = start.plusMinutes(25),
+        pickupsWithoutAppCount = 2,
+        screenTimeUpdatedAt = end.plusMinutes(4),
+        deviceModel = "iPhone",
+    )
+
+    /** One category's hour (CategoryActivity.totalActivityDuration). */
+    private fun categoryHour(name: String? = "Social") = ScreenTimeUsageRecord(
+        id = UUID.randomUUID(),
+        rowKind = ScreenTimeUsageRowKind.CATEGORY_HOUR,
+        capturedAt = end.plusMinutes(5),
+        observationStart = start,
+        observationEnd = end,
+        timezoneIdentifier = "America/Santiago",
+        categoryName = name,
+        durationSeconds = 900,
+        screenTimeUpdatedAt = end.plusMinutes(4),
+        deviceModel = "iPad",
+    )
+
+    private fun storedCount(study: UUID): Int = postgres.createConnection("").use { connection ->
+        connection.prepareStatement("SELECT count(*) FROM ios_screen_time_usage WHERE study_id = ?").use {
+            it.setObject(1, study)
+            it.executeQuery().use { rows -> rows.next(); rows.getInt(1) }
+        }
+    }
+
+    /** Every stored row of [study] by row kind, as column name to value. */
+    private fun storedRows(study: UUID): Map<String, Map<String, Any?>> = postgres.createConnection("").use { connection ->
+        connection.prepareStatement("SELECT * FROM ios_screen_time_usage WHERE study_id = ?").use {
+            it.setObject(1, study)
+            it.executeQuery().use { rows ->
+                generateSequence {
+                    if (!rows.next()) return@generateSequence null
+                    val columns = (1..rows.metaData.columnCount).associate { index ->
+                        rows.metaData.getColumnName(index) to rows.getObject(index)
+                    }
+                    rows.getString("row_kind") to columns
+                }.toMap()
+            }
+        }
+    }
+
     private fun withStudy(test: (UUID, ScreenTimeUsageUploadService) -> Unit) {
         val study = UUID.randomUUID()
         seed(study, PARTICIPANT)
@@ -100,6 +157,102 @@ class ScreenTimeUsageUploadServiceTest : ServerSweepTestFixture() {
             envelope(study, app("Instagram"), app(null, "com.burbn.instagram"), web)))
     }
 
+    @Test fun deviceAndCategoryHoursStoreEverySchemaTwoColumn() = withStudy { study, service ->
+        val device = deviceHour()
+        val category = categoryHour()
+        val app = app("Maps", "com.apple.Maps").copy(screenTimeUpdatedAt = end.plusMinutes(4), deviceModel = "iPhone")
+        assertEquals(3, service.upload(study, PARTICIPANT, this.device, envelopeV2(study, device, category, app)))
+        val stored = storedRows(study)
+        fun instant(row: String, column: String) = (stored.getValue(row)[column] as? java.sql.Timestamp)?.toInstant()
+
+        val deviceRow = stored.getValue("deviceHour")
+        assertEquals(1_800, deviceRow["duration_seconds"])
+        listOf("app_name", "bundle_identifier", "web_domain", "category_name").forEach {
+            assertEquals("a device hour names nothing: $it", null, deviceRow[it])
+        }
+        assertEquals(device.firstPickupAt!!.toInstant(), instant("deviceHour", "first_pickup_at"))
+        assertEquals(device.longestActivityStart!!.toInstant(), instant("deviceHour", "longest_activity_start"))
+        assertEquals(device.longestActivityEnd!!.toInstant(), instant("deviceHour", "longest_activity_end"))
+        assertEquals(2, deviceRow["pickups_without_app_count"])
+        assertEquals(device.screenTimeUpdatedAt!!.toInstant(), instant("deviceHour", "screen_time_updated_at"))
+        assertEquals("iPhone", deviceRow["device_model"])
+
+        val categoryRow = stored.getValue("categoryHour")
+        assertEquals("Social", categoryRow["category_name"])
+        assertEquals(900, categoryRow["duration_seconds"])
+        assertEquals("iPad", categoryRow["device_model"])
+        listOf("first_pickup_at", "longest_activity_start", "longest_activity_end", "pickups_without_app_count").forEach {
+            assertEquals("only a device hour carries $it", null, categoryRow[it])
+        }
+        assertEquals("iPhone", stored.getValue("application")["device_model"])
+        assertEquals(app.screenTimeUpdatedAt!!.toInstant(), instant("application", "screen_time_updated_at"))
+
+        // A retried capture of the hour totals conflicts on the capture key and writes nothing.
+        assertEquals(3, service.upload(study, PARTICIPANT, this.device,
+            envelopeV2(study, device.copy(id = UUID.randomUUID()), category.copy(id = UUID.randomUUID()), app)))
+        assertEquals(3, storedCount(study))
+    }
+
+    /** A device hour names nothing; a category hour names only its category; device-only values stay on device hours. */
+    @Test fun hourTotalsFollowTheirLabelAndColumnRules() = withStudy { study, service ->
+        val valid = app("Instagram", "com.burbn.instagram")
+        val device = deviceHour()
+        listOf(
+            device.copy(appName = "Maps"),
+            device.copy(bundleIdentifier = "com.apple.Maps"),
+            device.copy(webDomain = "example.com"),
+            device.copy(categoryName = "Social"),
+            categoryHour(null),
+            categoryHour(" "),
+            categoryHour().copy(appName = "Maps"),
+            categoryHour().copy(bundleIdentifier = "com.apple.Maps"),
+            categoryHour().copy(webDomain = "example.com"),
+            categoryHour().copy(firstPickupAt = start),
+            categoryHour().copy(pickupsWithoutAppCount = 1),
+            valid.copy(longestActivityStart = start, longestActivityEnd = end),
+            valid.copy(firstPickupAt = start),
+            device.copy(longestActivityEnd = device.longestActivityStart),
+            device.copy(longestActivityEnd = device.longestActivityStart!!.minusMinutes(1)),
+            device.copy(longestActivityEnd = null),
+            device.copy(longestActivityStart = null),
+        ).forEach { invalid ->
+            assertThrows(invalid.toString(), UploadRowRejectedException::class.java) {
+                service.upload(study, PARTICIPANT, this.device, envelopeV2(study, valid, invalid))
+            }
+        }
+        assertEquals("a refused batch stores none of its rows", emptyList<String>(), storedApps(study))
+        assertEquals(2, service.upload(study, PARTICIPANT, this.device,
+            envelopeV2(study, device.copy(longestActivityStart = null, longestActivityEnd = null, firstPickupAt = null), valid)))
+    }
+
+    /** Record schema 2 shapes need an envelope that declares schema 2; a schema-1 envelope keeps today's shape. */
+    @Test fun schemaTwoRecordsNeedASchemaTwoEnvelope() = withStudy { study, service ->
+        listOf(
+            deviceHour(),
+            categoryHour(),
+            app("Maps").copy(deviceModel = "iPhone"),
+            app("Maps").copy(screenTimeUpdatedAt = end),
+        ).forEach { record ->
+            assertThrows(record.toString(), UploadRowRejectedException::class.java) {
+                service.upload(study, PARTICIPANT, device, envelope(study, record))
+            }
+        }
+        assertEquals(emptyList<String>(), storedApps(study))
+    }
+
+    /** A schema-1 envelope from an app that predates the hour totals is stored exactly as before. */
+    @Test fun aSchemaOneEnvelopeIsStoredUnchanged() = withStudy { study, service ->
+        val record = app("Maps", "com.apple.Maps").copy(notificationCount = 1, pickupCount = 0, durationSeconds = 0)
+        assertEquals(1, service.upload(study, PARTICIPANT, device, envelope(study, record)))
+        val row = storedRows(study).getValue("application")
+        assertEquals(0, row["duration_seconds"])
+        assertEquals(1, row["notification_count"])
+        listOf(
+            "first_pickup_at", "longest_activity_start", "longest_activity_end", "pickups_without_app_count",
+            "screen_time_updated_at", "device_model",
+        ).forEach { assertEquals("a schema-1 row leaves $it empty", null, row[it]) }
+    }
+
     @Test fun appleLabelsWithMissingBundleIdsAndEmptyDomainsAreStored() = withStudy { study, service ->
         val application = app("Application")
         val web = app(null).copy(rowKind = ScreenTimeUsageRowKind.webDomain, webDomain = "")
@@ -126,6 +279,8 @@ class ScreenTimeUsageUploadServiceTest : ServerSweepTestFixture() {
                 "observation_start", "observation_end", "timezone", "app_name", "bundle_identifier", "web_domain",
                 "category_name", "duration_seconds", "notification_count", "pickup_count", "uploaded_at",
                 "capture_labels_hash", "capture_order", "capture_sequence_generation", "capture_sequence",
+                "first_pickup_at", "longest_activity_start", "longest_activity_end",
+                "pickups_without_app_count", "screen_time_updated_at", "device_model",
             ),
             columns,
         )

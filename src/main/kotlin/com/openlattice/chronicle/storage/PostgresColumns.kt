@@ -401,7 +401,7 @@ public class PostgresColumns private constructor() {
                 .notNull().withDefault("'ENROLLMENT'")
 
 
-        public val columnTypes : Map<String, PostgresDatatype> = postgresColumns().associate { it.name to it.datatype }
+        public val columnTypes : Map<String, PostgresDatatype> by lazy { postgresColumns().associate { it.name to it.datatype } }
 
         // reason: function name mirrors the reflected class on purpose; renaming would obscure that it enumerates this class's columns
         @Suppress("MemberNameEqualsClassName")
@@ -409,5 +409,17 @@ public class PostgresColumns private constructor() {
             reflectedPostgresColumns(PostgresColumns::class.java) { field, error ->
                 logger.debug("Skipping inaccessible PostgresColumns field {}: {}", field.name, error.message)
             }
+
+        // Record schema 2 (V9__screen_time_hour_totals.sql): device-hour values, then the capture's Screen Time update
+        // instant and device model on every schema-2 row. [columnTypes] is lazy, so it also sees columns declared here.
+        @JvmField val SCREEN_TIME_FIRST_PICKUP_AT = PostgresColumnDefinition("first_pickup_at", PostgresDatatype.TIMESTAMPTZ)
+        @JvmField val SCREEN_TIME_LONGEST_ACTIVITY_START =
+            PostgresColumnDefinition("longest_activity_start", PostgresDatatype.TIMESTAMPTZ)
+        @JvmField val SCREEN_TIME_LONGEST_ACTIVITY_END =
+            PostgresColumnDefinition("longest_activity_end", PostgresDatatype.TIMESTAMPTZ)
+        @JvmField val SCREEN_TIME_PICKUPS_WITHOUT_APP_COUNT =
+            PostgresColumnDefinition("pickups_without_app_count", PostgresDatatype.INTEGER)
+        @JvmField val SCREEN_TIME_UPDATED_AT = PostgresColumnDefinition("screen_time_updated_at", PostgresDatatype.TIMESTAMPTZ)
+        @JvmField val SCREEN_TIME_DEVICE_MODEL = PostgresColumnDefinition("device_model", PostgresDatatype.TEXT)
     }
 }

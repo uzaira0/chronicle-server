@@ -929,4 +929,22 @@ class CollectionModuleCoverageMatrixDbTest {
         }
         assertTrue(failures.joinToString("\n"), failures.isEmpty())
     }
+
+    /**
+     * The iOS Screen Time fixture families (record schemas 1 and 2) have no collection module row; they are covered
+     * here by the export lanes that read their backend table, so a new record schema cannot land outside an export.
+     */
+    @Test
+    fun `every Screen Time record schema fixture lands in the iOS Screen Time export lanes`() {
+        val families = com.openlattice.chronicle.fixtures.FixtureRegistry.load(
+            PayloadFixtureIngestionTest.resolveModelsRoot(), CollectionModuleId.entries.map { it.id }.toSet(),
+        ).families.filter { it.backendHandler == "ScreenTimeUsageUploadService" }
+        assertEquals(setOf(1, 2), families.map { it.payloadSchemaVersion }.toSet())
+        val screenTimeLanes = CollectionModuleContractMatrix.exportLaneToTable
+            .filterValues { it == ChroniclePostgresTables.IOS_SCREEN_TIME_USAGE.name }.keys
+        assertEquals(setOf("IOSScreenTime"), screenTimeLanes)
+        families.forEach { family ->
+            assertEquals(family.family, ChroniclePostgresTables.IOS_SCREEN_TIME_USAGE.name, family.backendTable)
+        }
+    }
 }

@@ -132,7 +132,7 @@ class PayloadFixtureIngestionTest {
          * -Dchronicle.models.root (the same property chronicle-models' own build.gradle
          * uses) and falls back to the canonical methodic sibling layout.
          */
-        private fun resolveModelsRoot(): File {
+        internal fun resolveModelsRoot(): File {
             val candidates = listOfNotNull(
                 System.getProperty("chronicle.models.root")?.let(::File),
                 File("../chronicle-models"),
@@ -182,10 +182,10 @@ class PayloadFixtureIngestionTest {
         /**
          * Seeds the prerequisite study + participant rows for every scope the suite
          * ingests into: the shared study with one participant per family, plus the
-         * study/participant the screen-time fixture itself carries.
+         * study/participant each screen-time fixture itself carries (both schemas share the study).
          */
         private fun seedStudiesAndParticipants() {
-            val iosEnvelopes = listOf(mapper.readTree(validFixture("screen-time-usage")))
+            val iosEnvelopes = listOf("screen-time-usage", "screen-time-usage-v2").map { mapper.readTree(validFixture(it)) }
 
             storageResolver.getBootstrapStorage().connection.use { conn ->
                 conn.prepareStatement(
@@ -829,6 +829,50 @@ class PayloadFixtureIngestionTest {
         assertDirectRowDelta(studyId, participantId, directRecord)
     }
 
+    /**
+     * Record schema 2: the device hour, a category hour, an app that only sent notifications (0 seconds) and the
+     * schema-1 kinds all ingest with their new columns, a retry stores nothing, and each invalid fixture is refused
+     * with nothing persisted.
+     */
+    @Test
+    fun `screen-time-usage-v2 fixtures ingest through ScreenTimeUsageUploadService`() {
+        val registryEntry = family("screen-time-usage-v2")
+        val service = ScreenTimeUsageUploadService(storageResolver)
+        assertEquals(service::class.java.simpleName, registryEntry.backendHandler)
+        assertEquals(family("screen-time-usage").backendTable, registryEntry.backendTable)
+        assertEquals(ScreenTimeUsageEnvelope.MAX_SCHEMA_VERSION, registryEntry.payloadSchemaVersion)
+        val table = registryEntry.backendTable
+
+        val envelope = mapper.readValue(validFixture("screen-time-usage-v2"), ScreenTimeUsageEnvelope::class.java)
+        assertEquals(registryEntry.payloadSchemaVersion, envelope.schemaVersion)
+        val studyId = UUID.fromString(envelope.studyId)
+        val participantId = envelope.participantId
+        val randomDeviceId = RandomDeviceIdUtils.deriveRandomDeviceId(studyId, participantId, envelope.randomDeviceId)
+        fun ingest(file: File): Int = service.upload(
+            studyId, participantId, randomDeviceId, mapper.readValue(file, ScreenTimeUsageEnvelope::class.java),
+        )
+
+        for (invalid in invalidFixtures("screen-time-usage-v2")) {
+            assertIngestionRejects("screen-time-usage-v2", invalid, ::ingest)
+            assertEquals("${invalid.name} must persist nothing", 0, scopedCount(table, studyId, participantId))
+        }
+
+        assertEquals(envelope.records.size, ingest(validFixture("screen-time-usage-v2")))
+        assertEquals(envelope.records.associate { it.id to it.capturedAt.toInstant() }, storedCaptures(table, studyId, participantId))
+        assertEquals(
+            setOf(
+                ScreenTimeUsageRowKind.DEVICE_HOUR, ScreenTimeUsageRowKind.CATEGORY_HOUR,
+                ScreenTimeUsageRowKind.application, ScreenTimeUsageRowKind.webDomain,
+            ),
+            envelope.records.map { it.rowKind }.toSet(),
+        )
+        assertEquals(envelope.records.size, ingest(validFixture("screen-time-usage-v2")))
+        assertEquals("a retried schema-2 envelope stores nothing new", envelope.records.size, scopedCount(table, studyId, participantId))
+
+        val device = envelope.records.single { it.rowKind == ScreenTimeUsageRowKind.DEVICE_HOUR }
+        hds().connection.use { assertStoredDeviceHour(it, table, studyId, participantId, device) }
+    }
+
     /** The delta view keeps the newest of the app window's two captures; the web-domain row has its own delta. */
     private fun assertDirectRowDelta(studyId: UUID, participantId: String, directRecord: ScreenTimeUsageRecord) {
         hds().connection.use { connection ->
@@ -888,4 +932,31 @@ private class FixtureDrivenAndroidSensorMover(
     private val deps: MoveToEventStorageTaskDependencies,
 ) : MoveAndroidSensorDataToStorageTask() {
     override fun getDependency(): MoveToEventStorageTaskDependencies = deps
+}
+
+/** The record schema 2 columns of the participant's one stored device hour equal those of [device]. */
+private fun assertStoredDeviceHour(
+    connection: java.sql.Connection,
+    table: String,
+    studyId: UUID,
+    participantId: String,
+    device: ScreenTimeUsageRecord,
+) = connection.prepareStatement(
+    """
+    SELECT first_pickup_at, longest_activity_start, longest_activity_end, pickups_without_app_count,
+           screen_time_updated_at, device_model
+    FROM $table WHERE study_id = ? AND participant_id = ? AND row_kind = 'deviceHour'
+    """.trimIndent(),
+).use { statement ->
+    statement.setObject(1, studyId)
+    statement.setString(2, participantId)
+    statement.executeQuery().use { rows ->
+        assertTrue(rows.next())
+        assertEquals(device.firstPickupAt!!.toInstant(), rows.getObject(1, OffsetDateTime::class.java).toInstant())
+        assertEquals(device.longestActivityStart!!.toInstant(), rows.getObject(2, OffsetDateTime::class.java).toInstant())
+        assertEquals(device.longestActivityEnd!!.toInstant(), rows.getObject(3, OffsetDateTime::class.java).toInstant())
+        assertEquals(device.pickupsWithoutAppCount, rows.getInt(4))
+        assertEquals(device.screenTimeUpdatedAt!!.toInstant(), rows.getObject(5, OffsetDateTime::class.java).toInstant())
+        assertEquals(device.deviceModel, rows.getString(6))
+    }
 }

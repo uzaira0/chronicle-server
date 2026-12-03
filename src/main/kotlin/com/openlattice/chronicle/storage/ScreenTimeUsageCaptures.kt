@@ -19,17 +19,34 @@ import com.openlattice.chronicle.storage.PostgresColumns.Companion.STUDY_ID
 import java.time.OffsetDateTime
 
 /**
- * The capture rules of [IOS_SCREEN_TIME_USAGE]. Apple reports a cumulative total for each app or web
- * domain per observation window (an hour), and the phone re-reads the last day on every run, so one
- * window arrives once per capture with a growing total.
+ * The capture rules of [IOS_SCREEN_TIME_USAGE]. Apple reports a cumulative total for each app, web
+ * domain, category and the whole phone per observation window (an hour), and the phone re-reads the last
+ * day on every run, so one window arrives once per capture with a growing total.
  */
 internal object ScreenTimeUsageCaptures {
-    /** One app/domain row of one observation window on one device; every capture of that window shares it. */
+    /**
+     * One app/domain/category/device row of one observation window on one device; every capture of that window
+     * shares it. A device hour has no labels, so its row kind alone identifies it.
+     */
     val WINDOW_ENTRY = listOf(
         STUDY_ID, PARTICIPANT_ID, RANDOM_DEVICE_ID, SCREEN_TIME_ROW_KIND,
         SCREEN_TIME_APP_NAME, SCREEN_TIME_BUNDLE_IDENTIFIER, SCREEN_TIME_WEB_DOMAIN, SCREEN_TIME_CATEGORY_NAME,
         SCREEN_TIME_OBSERVATION_START, SCREEN_TIME_OBSERVATION_END,
     )
+
+    /**
+     * [WINDOW_ENTRY] as SQL, with an app name equal to the bundle id read as no app name: app versions before record
+     * schema 2 sent the bundle id as the name when Apple gave none, later versions send none, and the phone re-reads
+     * the last day on every run, so after an update one app hour arrives under both labels. The deltas view
+     * (V9__screen_time_hour_totals.sql) keys its series the same way.
+     */
+    val WINDOW_ENTRY_SQL: String = WINDOW_ENTRY.joinToString(", ") { column ->
+        if (column == SCREEN_TIME_APP_NAME) {
+            "NULLIF(${SCREEN_TIME_APP_NAME.name}, ${SCREEN_TIME_BUNDLE_IDENTIFIER.name})"
+        } else {
+            column.name
+        }
+    }
 
     /** Logical capture identity; V1 hashes its nullable labels to keep the unique btree key small. */
     val CAPTURE_KEY = WINDOW_ENTRY + listOf(SCREEN_TIME_CAPTURED_AT, SCREEN_TIME_TIMEZONE, SCREEN_TIME_DURATION_SECONDS,
@@ -73,7 +90,7 @@ internal object ScreenTimeUsageCaptures {
      */
     fun newestCapturesSql(where: String): String {
         val columns = IOS_SCREEN_TIME_USAGE.columns.joinToString(", ") { it.name }
-        val window = WINDOW_ENTRY.joinToString(", ") { it.name }
+        val window = WINDOW_ENTRY_SQL
         val legacyOrder = "${SCREEN_TIME_CAPTURED_AT.name} DESC, $CAPTURE_ORDER_COLUMN DESC"
         return """
             WITH generation_candidates AS (

@@ -280,6 +280,46 @@ class IosScreenTimeUsageEndToEndTest : ServerSweepTestFixture() {
         assertEquals(mapOf((ScreenTimeUsageRowKind.webDomain to "") to 240.0), route.deltaTotals())
     }
 
+    /**
+     * Every accepted upload names the highest Screen Time record schema this server stores, so an app enrolled
+     * before the hour totals existed learns it on its next upload. A schema-2 upload then stores the hour totals.
+     */
+    @Test fun theUploadReplyAdvertisesTheRecordSchemaThatStoresHourTotals() = withRoute { route ->
+        val window = Window(HOUR, HOUR.plusHours(1))
+        val app = record(window, HOUR.plusMinutes(30), 120, app = "Maps")
+        val v1 = route.send(PARTICIPANT, listOf(app))
+        assertEquals(v1.contentAsString, 200, v1.status)
+        assertEquals("2", v1.getHeader(ScreenTimeUsageEnvelope.SCHEMA_HEADER))
+        assertEquals(2, ScreenTimeUsageEnvelope.MAX_SCHEMA_VERSION)
+
+        val device = record(window, HOUR.plusMinutes(45), 1_800).copy(
+            rowKind = ScreenTimeUsageRowKind.DEVICE_HOUR, appName = null, bundleIdentifier = null, pickupCount = null,
+            firstPickupAt = HOUR.plusMinutes(1), longestActivityStart = HOUR.plusMinutes(5),
+            longestActivityEnd = HOUR.plusMinutes(20), pickupsWithoutAppCount = 1,
+            screenTimeUpdatedAt = HOUR.plusMinutes(44), deviceModel = "iPhone",
+        )
+        val category = device.copy(
+            id = UUID.randomUUID(), rowKind = ScreenTimeUsageRowKind.CATEGORY_HOUR, categoryName = "Navigation",
+            durationSeconds = 600, firstPickupAt = null, longestActivityStart = null, longestActivityEnd = null,
+            pickupsWithoutAppCount = null,
+        )
+        val later = app.copy(id = UUID.randomUUID(), capturedAt = HOUR.plusMinutes(45), durationSeconds = 600,
+            screenTimeUpdatedAt = HOUR.plusMinutes(44), deviceModel = "iPhone")
+        val v2 = route.send(PARTICIPANT, listOf(device, category, later), schemaVersion = 2)
+        assertEquals(v2.contentAsString, 200, v2.status)
+        assertEquals("2", v2.getHeader(ScreenTimeUsageEnvelope.SCHEMA_HEADER))
+        assertEquals(mapOf(
+            (ScreenTimeUsageRowKind.application to "com.example.maps") to 600.0,
+            (ScreenTimeUsageRowKind.DEVICE_HOUR to "(device)") to 1_800.0,
+            (ScreenTimeUsageRowKind.CATEGORY_HOUR to "Navigation") to 600.0,
+        ), route.deltaTotals())
+
+        // The same hour totals in a schema-1 envelope are a row defect: the version names the record shape.
+        val refused = route.send(PARTICIPANT, listOf(device.copy(id = UUID.randomUUID())))
+        assertEquals(400, refused.status)
+        assertEquals(UploadLimits.UPLOAD_ROW_REJECTED_CODE, mapper.readTree(refused.contentAsString).path("code").asText())
+    }
+
     @Test fun screenTimeRequiresEnabledAppUsage() = withRoute { route ->
         route.disableAppUsage()
         val capture = record(Window(HOUR, HOUR.plusHours(1)), HOUR.plusMinutes(30), 120, app = "Maps")
@@ -429,9 +469,9 @@ class IosScreenTimeUsageEndToEndTest : ServerSweepTestFixture() {
             return mapper.readTree(response.contentAsString).path("code").asText()
         }
 
-        private fun send(participant: String, records: List<ScreenTimeUsageRecord>): MockHttpServletResponse {
-            val envelope = ScreenTimeUsageEnvelope(randomDeviceId = sourceDevice, studyId = study.toString(),
-                participantId = participant, generatedAt = OffsetDateTime.now(), records = records, schemaVersion = 1)
+        fun send(participant: String, records: List<ScreenTimeUsageRecord>, schemaVersion: Int = 1): MockHttpServletResponse {
+            val envelope = ScreenTimeUsageEnvelope(schemaVersion = schemaVersion, randomDeviceId = sourceDevice,
+                studyId = study.toString(), participantId = participant, generatedAt = OffsetDateTime.now(), records = records)
             return RLSRequestContext.withContext(participantScope) {
                 mvc.perform(post("/chronicle/v4/study/$study/participant/$participant/ios/screen-time")
                     .contextPath("/chronicle")
@@ -512,8 +552,9 @@ class IosScreenTimeUsageEndToEndTest : ServerSweepTestFixture() {
                 statement.setObject(1, study); statement.setString(2, PARTICIPANT)
                 statement.executeQuery().use { rows ->
                     generateSequence {
-                        if (rows.next()) (ScreenTimeUsageRowKind.valueOf(rows.getString(1)) to rows.getString(2)) to rows.getDouble(3)
-                        else null
+                        if (!rows.next()) return@generateSequence null
+                        val kind = ScreenTimeUsageRowKind.entries.single { it.wire == rows.getString(1) }
+                        (kind to rows.getString(2)) to rows.getDouble(3)
                     }.toMap()
                 }
             }

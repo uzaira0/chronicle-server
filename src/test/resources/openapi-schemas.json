@@ -3333,6 +3333,7 @@
     "ScreenTimeUsageEnvelope": {
       "type": "object",
       "additionalProperties": false,
+      "description": "One upload of DeviceActivity records. `schemaVersion` names the record shape: 1 allows `application` and `webDomain` records without the schema 2 fields; 2 also allows `deviceHour` and `categoryHour` records and the schema 2 fields. A record that needs schema 2 in a schema-1 envelope is a row defect.",
       "required": [
         "randomDeviceId",
         "studyId",
@@ -3377,7 +3378,7 @@
     "ScreenTimeUsageRecord": {
       "type": "object",
       "additionalProperties": false,
-      "description": "One DeviceActivity App & Web Usage total of one app or web domain over one observation window. An `application` record names the app (`appName` or `bundleIdentifier`) and no `webDomain`; a `webDomain` record has a non-null `webDomain` (including an empty string supplied by Apple) and neither app label. Category labels are independent of row kind. The server refuses any other record as a row defect. Send both capture sequence fields together only when the enrolled server advertises support in the X-Chronicle-Screen-Time-Capture-Sequence header on the v4 device status response.",
+      "description": "One DeviceActivity App & Web Usage total over one observation window. An `application` record names the app (`appName` or `bundleIdentifier`) and no `webDomain`; a `webDomain` record has a non-null `webDomain` (including an empty string supplied by Apple) and neither app label; for both, category labels are independent of row kind. Record schema 2 adds a `deviceHour` record (the whole phone's hour: no labels, and the only record that may carry `firstPickupAt`, `longestActivityStart`/`longestActivityEnd` (both or neither, end after start) and `pickupsWithoutAppCount`) and a `categoryHour` record (only `categoryName`, non-blank). `screenTimeUpdatedAt` and `deviceModel` may appear on any schema 2 record. The server refuses any other record as a row defect. Send both capture sequence fields together only when the enrolled server advertises support in the X-Chronicle-Screen-Time-Capture-Sequence header on the v4 device status response.",
       "required": [
         "id",
         "rowKind",
@@ -3421,7 +3422,9 @@
           "type": "string",
           "enum": [
             "application",
-            "webDomain"
+            "webDomain",
+            "deviceHour",
+            "categoryHour"
           ],
           "maxLength": 64
         },
@@ -3469,6 +3472,30 @@
         "pickupCount": {
           "type": "integer",
           "minimum": 0
+        },
+        "firstPickupAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "longestActivityStart": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "longestActivityEnd": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "pickupsWithoutAppCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "screenTimeUpdatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "deviceModel": {
+          "type": "string",
+          "maxLength": 100
         }
       }
     },
@@ -7920,7 +7947,7 @@
             "$ref": "#/components/responses/BadRequest"
           },
           "200": {
-            "description": "Number of records uploaded",
+            "description": "Number of records uploaded. The `X-Chronicle-Screen-Time-Schema` header names the highest record schema this server stores; a reply without it comes from a server that stores record schema 1 only.",
             "headers": {
               "X-Chronicle-Screen-Time-Receipt": {
                 "description": "The count covers every record committed by this batch or accepted as a retry.",
@@ -7929,6 +7956,13 @@
                   "enum": [
                     "atomic-count-v1"
                   ]
+                }
+              },
+              "X-Chronicle-Screen-Time-Schema": {
+                "description": "Highest `ScreenTimeUsageEnvelope.schemaVersion` this server stores. Schema 2 adds `deviceHour` and `categoryHour` records and the `firstPickupAt`, `longestActivityStart`, `longestActivityEnd`, `pickupsWithoutAppCount`, `screenTimeUpdatedAt` and `deviceModel` fields.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
                 }
               }
             },

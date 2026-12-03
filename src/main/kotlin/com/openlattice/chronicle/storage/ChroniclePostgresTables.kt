@@ -729,6 +729,9 @@ public class ChroniclePostgresTables private constructor() {
          * cumulative total per hour, so the phone sends each app/domain hour again on every
          * capture. Flyway makes legacy retries idempotent with [ScreenTimeUsageCaptures.CAPTURE_KEY]
          * and sequenced retries idempotent by enrolled device and record ID.
+         * Record schema 2 adds `deviceHour` and `categoryHour` rows and the six columns after
+         * `pickup_count`; V9 adds them to an upgraded install (IF NOT EXISTS, since this definition
+         * creates them on a fresh install) with their CHECK constraints.
          */
         @JvmField
         public val IOS_SCREEN_TIME_USAGE = PostgresTableDefinition("ios_screen_time_usage")
@@ -749,6 +752,12 @@ public class ChroniclePostgresTables private constructor() {
                 SCREEN_TIME_DURATION_SECONDS,
                 SCREEN_TIME_NOTIFICATION_COUNT,
                 SCREEN_TIME_PICKUP_COUNT,
+                PostgresColumns.SCREEN_TIME_FIRST_PICKUP_AT,
+                PostgresColumns.SCREEN_TIME_LONGEST_ACTIVITY_START,
+                PostgresColumns.SCREEN_TIME_LONGEST_ACTIVITY_END,
+                PostgresColumns.SCREEN_TIME_PICKUPS_WITHOUT_APP_COUNT,
+                PostgresColumns.SCREEN_TIME_UPDATED_AT,
+                PostgresColumns.SCREEN_TIME_DEVICE_MODEL,
                 UPLOADED_AT,
             )
 

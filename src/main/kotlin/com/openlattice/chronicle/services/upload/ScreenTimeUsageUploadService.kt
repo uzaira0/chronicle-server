@@ -16,6 +16,12 @@ import com.openlattice.chronicle.storage.PostgresColumns.Companion.SCREEN_TIME_N
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.SCREEN_TIME_OBSERVATION_END
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.SCREEN_TIME_OBSERVATION_START
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.SCREEN_TIME_PICKUP_COUNT
+import com.openlattice.chronicle.storage.PostgresColumns.Companion.SCREEN_TIME_FIRST_PICKUP_AT
+import com.openlattice.chronicle.storage.PostgresColumns.Companion.SCREEN_TIME_LONGEST_ACTIVITY_START
+import com.openlattice.chronicle.storage.PostgresColumns.Companion.SCREEN_TIME_LONGEST_ACTIVITY_END
+import com.openlattice.chronicle.storage.PostgresColumns.Companion.SCREEN_TIME_PICKUPS_WITHOUT_APP_COUNT
+import com.openlattice.chronicle.storage.PostgresColumns.Companion.SCREEN_TIME_UPDATED_AT
+import com.openlattice.chronicle.storage.PostgresColumns.Companion.SCREEN_TIME_DEVICE_MODEL
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.SCREEN_TIME_RECORD_ID
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.SCREEN_TIME_ROW_KIND
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.SCREEN_TIME_TIMEZONE
@@ -30,8 +36,10 @@ import java.util.UUID
 
 /**
  * Writes iOS Screen Time (DeviceActivity App & Web Usage) uploads to [IOS_SCREEN_TIME_USAGE] in the upload
- * transaction. Legacy captures retry by content. Sequenced captures retry by scoped record ID.
- * Contradictory row labels, malformed zone identifiers and invalid sequence metadata refuse the batch.
+ * transaction. Each app, web-domain, device-hour or category-hour record becomes one row. Legacy captures retry by
+ * content. Sequenced captures retry by scoped record ID. Contradictory row labels, device-hour values on another row
+ * kind, a record schema 2 shape in an earlier envelope, malformed zone identifiers and invalid sequence metadata refuse
+ * the batch.
  */
 public class ScreenTimeUsageUploadService(private val storageResolver: StorageResolver) {
 
@@ -50,7 +58,7 @@ public class ScreenTimeUsageUploadService(private val storageResolver: StorageRe
             PARTICIPANT_ID to { it.participantId },
             RANDOM_DEVICE_ID to { it.randomDeviceId },
             SCREEN_TIME_RECORD_ID to { it.record.id },
-            SCREEN_TIME_ROW_KIND to { it.record.rowKind.name },
+            SCREEN_TIME_ROW_KIND to { it.record.rowKind.wire },
             SCREEN_TIME_CAPTURED_AT to { it.record.capturedAt },
             SCREEN_TIME_OBSERVATION_START to { it.record.observationStart },
             SCREEN_TIME_OBSERVATION_END to { it.record.observationEnd },
@@ -66,6 +74,12 @@ public class ScreenTimeUsageUploadService(private val storageResolver: StorageRe
                 { it.record.captureSequenceGeneration },
             PostgresColumnDefinition(ScreenTimeUsageCaptures.CAPTURE_SEQUENCE_COLUMN, PostgresDatatype.BIGINT) to
                 { it.record.captureSequence },
+            SCREEN_TIME_FIRST_PICKUP_AT to { it.record.firstPickupAt },
+            SCREEN_TIME_LONGEST_ACTIVITY_START to { it.record.longestActivityStart },
+            SCREEN_TIME_LONGEST_ACTIVITY_END to { it.record.longestActivityEnd },
+            SCREEN_TIME_PICKUPS_WITHOUT_APP_COUNT to { it.record.pickupsWithoutAppCount },
+            SCREEN_TIME_UPDATED_AT to { it.record.screenTimeUpdatedAt },
+            SCREEN_TIME_DEVICE_MODEL to { it.record.deviceModel },
         )
 
         // uploaded_at is the SQL receipt instant.
@@ -85,6 +99,8 @@ public class ScreenTimeUsageUploadService(private val storageResolver: StorageRe
         requireUploadBatchSize(envelope.records.size)
         envelope.records.forEach {
             it.requireLabelsMatchRowKind()
+            it.requireDeviceHourValues()
+            it.requireFitsSchema(envelope.schemaVersion)
             it.requireValidCaptureSequence()
         }
         ParticipantPurgeCutoff.withFullyPermittedBatch(
