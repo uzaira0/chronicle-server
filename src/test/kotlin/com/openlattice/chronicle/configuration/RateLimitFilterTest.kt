@@ -16,6 +16,8 @@
  */
 package com.openlattice.chronicle.configuration
 
+import com.openlattice.chronicle.ScopedLogCapture
+import com.openlattice.chronicle.util.ClientIpRecord
 import io.github.bucket4j.TimeMeter
 import jakarta.servlet.http.HttpServlet
 import jakarta.servlet.http.HttpServletRequest
@@ -23,7 +25,9 @@ import jakarta.servlet.http.HttpServletResponse
 import org.junit.Test
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
+import org.apache.logging.log4j.Level
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.springframework.context.annotation.ClassPathScanningCandidateComponentProvider
 import org.springframework.core.type.filter.AnnotationTypeFilter
@@ -99,6 +103,29 @@ class RateLimitFilterTest : RateLimitFixture() {
         val retryAfter = requireNotNull(res.getHeader("Retry-After")) { "Retry-After header should be set" }.toLong()
         assertTrue("Retry-After should be positive", retryAfter > 0)
         assertTrue(res.contentAsString.contains("Rate limit exceeded"))
+    }
+
+    /** The 429 log line names the client by its per-run reference and User-Agent, never by the address. */
+    @Test
+    fun theRateLimitLogLineAttributesTheBurstWithoutTheAddress() {
+        val filter = createFilter(singleRequestConfig("RL_TEST_LOG"))
+        val ip = uniqueIp()
+        val userAgent = "Chronicle/2026.12.02 (Android 15; Pixel 8)\u001B[31m"
+        fun request() = createRequest(remoteAddr = ip).apply { addHeader("User-Agent", userAgent) }
+
+        val lines = ScopedLogCapture(RateLimitFilter::class.java, Level.WARN).use { capture ->
+            filter.doFilter(request(), MockHttpServletResponse(), MockFilterChain())
+            repeat(2) { filter.doFilter(request(), MockHttpServletResponse(), MockFilterChain()) }
+            capture.messages.toList()
+        }
+
+        val reference = ClientIpRecord.rateLimitReference(ip)
+        assertEquals(2, lines.size)
+        lines.forEach { line ->
+            assertTrue(line, line.startsWith("Rate limit exceeded - client: $reference, User-Agent: Chronicle/2026.12.02 (Android 15; Pixel 8)[ESC]"))
+            assertFalse(line, line.contains(ip))
+            assertFalse(line, line.contains("\u001B"))
+        }
     }
 
     /**

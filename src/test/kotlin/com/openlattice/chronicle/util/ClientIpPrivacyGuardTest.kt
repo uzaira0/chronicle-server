@@ -61,6 +61,25 @@ class ClientIpPrivacyGuardTest {
     }
 
     @Test
+    fun `a rate-limit reference is stable within the run and never a persistable or staff reference`() {
+        ClientIpRecord.recordStaffIp = true
+        TestSecurityUtils.setupSecurityContext()
+        val reference = ClientIpRecord.rateLimitReference(ip)
+
+        assertEquals(reference, ClientIpRecord.rateLimitReference(ip))
+        assertNotEquals(reference, ClientIpRecord.rateLimitReference("198.51.100.24"))
+        assertTrue(reference.matches(Regex("^${ClientIpRecord.RUN_REFERENCE_PREFIX}:[0-9a-f]{12}$")))
+        assertFalse(reference.contains(ip))
+        assertFalse(ClientIpRecord.isReference(reference))
+        assertEquals(ClientIpRecord.WITHHELD, com.openlattice.chronicle.auditing.AuditRequest.of(
+            MockHttpServletRequest("GET", "/chronicle/v3/study"), reference,
+        ).clientIpRef)
+        // Keyed by the in-memory run key, not the deployment key: it cannot be matched against a staff reference.
+        val staff = ClientIpRecord.staffReference(request())!!
+        assertNotEquals(staff.substringAfter(':'), reference.substringAfter(':'))
+    }
+
+    @Test
     fun `fingerprints depend on the key`() {
         val deployment = LogSanitizer.fingerprintKey("deployment-secret")
         assertTrue(deployment.contentEquals(LogSanitizer.fingerprintKey("deployment-secret")))

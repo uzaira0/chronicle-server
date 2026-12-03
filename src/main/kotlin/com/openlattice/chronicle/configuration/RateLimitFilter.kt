@@ -32,6 +32,7 @@ import io.github.bucket4j.distributed.proxy.ClientSideConfig
 import io.github.bucket4j.distributed.proxy.ProxyManager
 import io.github.bucket4j.grid.hazelcast.HazelcastProxyManager
 import org.slf4j.LoggerFactory
+import org.springframework.http.HttpHeaders
 import org.springframework.http.HttpStatus
 import org.springframework.security.core.context.SecurityContextHolder
 import org.springframework.security.authentication.AnonymousAuthenticationToken
@@ -104,6 +105,9 @@ public open class RateLimitFilter(
         // Rate limit key prefix
         private const val KEY_PREFIX = "rl:"
 
+        // As AuditRequest's stored User-Agent, shorter: one warn line per refused request.
+        private const val MAX_LOGGED_USER_AGENT_LENGTH = 200
+
     }
 
     // Hazelcast map for storing bucket state
@@ -174,7 +178,7 @@ public open class RateLimitFilter(
             filterWithReservation(bucket, request, response, filterChain)
         } else {
             // Rate limited
-            handleRateLimited(response, probe, requestPath)
+            handleRateLimited(request, response, probe, requestPath, clientIp)
         }
     }
 
@@ -383,18 +387,22 @@ public open class RateLimitFilter(
     }
 
     /**
-     * Handles a rate-limited request.
+     * Handles a rate-limited request. The log line names the client by a reference that is stable for this server run
+     * ([ClientIpRecord.rateLimitReference]; never the address) and by its User-Agent, so a burst can be attributed.
      */
     private fun handleRateLimited(
+        request: HttpServletRequest,
         response: HttpServletResponse,
         probe: ConsumptionProbe,
-        path: String
+        path: String,
+        clientIp: String,
     ) {
         val retryAfterSeconds = (probe.nanosToWaitForRefill / 1_000_000_000) + 1
 
         log.warn(
-            "Rate limit exceeded - IP: {}, Path: {}, Wait: {} seconds",
-            ClientIpRecord.WITHHELD,
+            "Rate limit exceeded - client: {}, User-Agent: {}, Path: {}, Wait: {} seconds",
+            ClientIpRecord.rateLimitReference(clientIp),
+            LogSanitizer.sanitize(request.getHeader(HttpHeaders.USER_AGENT), MAX_LOGGED_USER_AGENT_LENGTH),
             LogSanitizer.sanitizeRequestPath(path),
             retryAfterSeconds
         )

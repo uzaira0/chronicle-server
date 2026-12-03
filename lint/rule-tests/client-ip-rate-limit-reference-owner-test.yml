@@ -1,0 +1,9 @@
+id: client-ip-rate-limit-reference-owner
+valid:
+- 'fun f(r: HttpServletRequest) = ClientIpRecord.staffReference(r)
+
+  '
+invalid:
+- 'fun f(ip: String) = ClientIpRecord.rateLimitReference(ip)
+
+  '

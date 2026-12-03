@@ -51,6 +51,19 @@ rule:
     - pattern: $X.staffSurfaceReference($$$ARGS)
     - pattern: staffSurfaceReference($$$ARGS)
 ---
+id: client-ip-rate-limit-reference-owner
+language: Kotlin
+note: |
+  Blind spots: Only the listed API spellings and configured paths match; type aliases, reflection and calls hidden behind wrappers are not resolved.
+severity: error
+message: The per-run reference names a client only in the rate-limit log line; elsewhere use ClientIpRecord.staffReference.
+files: ["src/main/**"]
+ignores: ["**/ClientIpRecord.kt", "**/RateLimitFilter.kt"]
+rule:
+  any:
+    - pattern: $X.rateLimitReference($$$ARGS)
+    - pattern: rateLimitReference($$$ARGS)
+---
 id: client-ip-raw-field
 language: Kotlin
 note: |
