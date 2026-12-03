@@ -126,6 +126,19 @@ class SpanishMessagesTest {
         assertEquals("Se requiere autenticación", inRequestLanguage("es") { Messages.get("error.unauthorized") })
     }
 
+    /** java.util.Properties keeps the last of two rows with one key, so a second row silently replaces the first. */
+    @Test
+    fun noTableDefinesAKeyTwice() {
+        for (name in listOf("messages.properties", "messages_es.properties")) {
+            val stream = checkNotNull(javaClass.classLoader.getResourceAsStream(name)) { "$name missing" }
+            val keys = InputStreamReader(stream, Charsets.UTF_8).use { reader ->
+                reader.readLines().map(String::trim).filter { it.isNotEmpty() && !it.startsWith("#") && !it.startsWith("!") }
+                    .map { it.split('=', ':', limit = 2).first().trim() }
+            }
+            assertEquals(name, emptyList<String>(), keys.groupingBy { it }.eachCount().filterValues { it > 1 }.keys.sorted())
+        }
+    }
+
     @Test
     fun everySpanishRowMatchesAnEnglishKeyAndItsPlaceholders() {
         val english = table("messages.properties")

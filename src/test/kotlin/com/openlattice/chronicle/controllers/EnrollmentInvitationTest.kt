@@ -12,6 +12,7 @@ import com.openlattice.chronicle.client.RetrofitClientFactory
 import com.openlattice.chronicle.data.ParticipationStatus
 import com.openlattice.chronicle.generated.EnrollmentAttemptContracts
 import com.openlattice.chronicle.i18n.Messages
+import com.openlattice.chronicle.services.apikeys.ApiKeyService
 import com.openlattice.chronicle.study.Study
 import com.openlattice.chronicle.study.StudyApi
 import com.openlattice.chronicle.study.StudyUpdate
@@ -95,5 +96,33 @@ class EnrollmentInvitationTest : ChronicleServerTests() {
         // Opening the same link again shows the edited study and enrolls.
         val reopened = newUsageEnrollment(studyId, participantId, replay.device, accessCode = replay.enrollmentCode).first
         assertEquals(reopened.proposedApiKey, submitUsageEnrollment(reopened).apiKey)
+    }
+
+    /**
+     * An enroll whose invitation another attempt already used gets its own coded 401, not the invalid-credential answer;
+     * neither answer mentions a manifest digest (a changed study is the 409 above).
+     */
+    @Test
+    fun anInvitationAnotherAttemptUsedIsAnsweredAsAlreadyUsed() {
+        val (studyId, participantId) = registeredParticipant("Invitation used by another attempt")
+        val (first, _) = newUsageEnrollment(studyId, participantId, TestDataFactory.androidDevice())
+        assertEquals(first.proposedApiKey, submitUsageEnrollment(first).apiKey)
+
+        val rawKey = UUID.randomUUID().toString().replace("-", "")
+        val second = first.copy(enrollmentAttemptId = UUID.randomUUID().toString(),
+            proposedApiKey = "ck_${rawKey.take(ApiKeyService.PREFIX_LENGTH)}_$rawKey")
+        val used = assertThrows(RhizomeRetrofitCallException::class.java) { submitUsageEnrollment(second) }
+        assertEquals(401, used.code)
+        assertEquals(EnrollmentAttemptContracts.ENROLLMENT_CODE_ALREADY_USED_CODE, mapper.readTree(used.body).path("code").asText())
+        assertEquals(Messages.en("error.enrollment.codeAlreadyUsed"), mapper.readTree(used.body).path("message").asText())
+        // The first attempt's own retry still replays its enrollment.
+        assertEquals(first.proposedApiKey, submitUsageEnrollment(first).apiKey)
+
+        val unknown = assertThrows(RhizomeRetrofitCallException::class.java) {
+            submitUsageEnrollment(second.copy(enrollmentCode = UUID.randomUUID().toString().replace("-", "")))
+        }
+        assertEquals(401, unknown.code)
+        assertEquals(true, mapper.readTree(unknown.body).path("code").isMissingNode)
+        assertEquals(false, unknown.body.contains("manifest digest"))
     }
 }

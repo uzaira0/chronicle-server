@@ -10,6 +10,7 @@ import com.openlattice.chronicle.services.studies.collectionSettingsForFeatures
 import com.openlattice.chronicle.i18n.Messages
 import com.openlattice.chronicle.services.participantaccess.EnrollmentAccessCodeScope
 import com.openlattice.chronicle.services.participantaccess.EnrollmentAttemptBinding
+import com.openlattice.chronicle.services.participantaccess.EnrollmentRefusal
 import com.openlattice.chronicle.services.participantaccess.ParticipantFormAccessService
 import com.openlattice.chronicle.services.apikeys.ApiKeyService
 import com.openlattice.chronicle.services.studies.StudyService
@@ -77,7 +78,7 @@ public open class EnrollmentManifestService(
             enrollmentCode,
             studyId,
             participantId,
-        ) ?: return refusedOrCancelled(parsedAttempt.attemptId)
+        ) ?: return refusal(enrollmentCode, studyId, participantId, parsedAttempt.attemptId)
         val committedBinding = scope.committedBinding
         val acceptedEvidence = if (committedBinding == null) {
             val acceptedPreview = previewFor(scope)
@@ -116,14 +117,20 @@ public open class EnrollmentManifestService(
         return when {
             authorized -> EnrollmentAuthorization.AUTHORIZED
             studyChanged -> EnrollmentAuthorization.STUDY_CHANGED
-            else -> refusedOrCancelled(parsedAttempt.attemptId)
+            else -> refusal(enrollmentCode, studyId, participantId, parsedAttempt.attemptId)
         }
     }
 
-    /** A refusal of an attempt a cancel ended is answered as cancelled, so the phone shows that state. */
-    private fun refusedOrCancelled(attemptId: UUID): EnrollmentAuthorization =
-        if (participantFormAccessService.isCancelledEnrollmentAttempt(attemptId)) EnrollmentAuthorization.CANCELLED
-        else EnrollmentAuthorization.REFUSED
+    /**
+     * Why the invitation does not admit this attempt: a cancel ended it, another attempt already used the code (the
+     * likely cause when a phone retries with a fresh attempt), or the credential is invalid, revoked or expired.
+     */
+    private fun refusal(enrollmentCode: String, studyId: UUID, participantId: String, attemptId: UUID): EnrollmentAuthorization =
+        when (participantFormAccessService.enrollmentRefusal(enrollmentCode, studyId, participantId, attemptId)) {
+            EnrollmentRefusal.CANCELLED -> EnrollmentAuthorization.CANCELLED
+            EnrollmentRefusal.CODE_ALREADY_USED -> EnrollmentAuthorization.CODE_ALREADY_USED
+            null -> EnrollmentAuthorization.REFUSED
+        }
 
     private fun parseEnrollmentAttempt(
         acceptedManifestDigest: String,
@@ -318,7 +325,7 @@ internal object EnrollmentManifestDigest {
  * differs); the invitation stays live, so opening it again shows the current study. CANCELLED: a cancel (dashboard or
  * phone) ended this attempt; the participant stays as they were.
  */
-public enum class EnrollmentAuthorization { AUTHORIZED, REFUSED, STUDY_CHANGED, CANCELLED }
+public enum class EnrollmentAuthorization { AUTHORIZED, REFUSED, CODE_ALREADY_USED, STUDY_CHANGED, CANCELLED }
 
 /** An enroll answered with an `EnrollmentAttemptContracts` code the phone acts on. */
 public class EnrollmentAttemptEndedException(status: HttpStatus, reason: String, public val code: String) :

@@ -31,6 +31,7 @@ import com.openlattice.chronicle.generated.EnrollmentAttemptContracts
 import com.openlattice.chronicle.generated.UploadLimits
 import com.openlattice.chronicle.i18n.Messages
 import com.openlattice.chronicle.services.enrollment.EnrollmentAttemptDigest
+import com.openlattice.chronicle.services.participantaccess.EnrollmentRefusal
 import com.openlattice.chronicle.services.participantaccess.ParticipantFormAccessService
 import com.openlattice.chronicle.study.StudyApi
 import com.openlattice.chronicle.study.StudySettingType
@@ -280,12 +281,14 @@ public open class MobileApiSignatureFilter(
             // A cancel revoked this invitation: the phone's enroll of that attempt is told so, not a bare 401.
             val attemptId = request.getHeader(ChronicleHeaders.ENROLLMENT_ATTEMPT_ID_HEADER)
                 ?.let { EnrollmentAttemptDigest.parseCanonicalUuid(it) }
-            if (isV4EnrollmentPost(request) && attemptId != null &&
-                participantFormAccessService.isCancelledEnrollmentAttempt(attemptId)) {
-                sendError(response, HttpStatus.GONE, Messages.get("error.enrollment.cancelled"),
+            // Only the v4 POST names an attempt; a preview's code counts as used by any earlier attempt.
+            when (participantFormAccessService.enrollmentRefusal(enrollmentCode, enrollmentTarget.studyId,
+                enrollmentTarget.participantId, attemptId.takeIf { isV4EnrollmentPost(request) })) {
+                EnrollmentRefusal.CANCELLED -> sendError(response, HttpStatus.GONE, Messages.get("error.enrollment.cancelled"),
                     EnrollmentAttemptContracts.ENROLLMENT_CANCELLED_CODE)
-            } else {
-                sendError(response, HttpStatus.UNAUTHORIZED, "Invalid enrollment credential")
+                EnrollmentRefusal.CODE_ALREADY_USED -> sendError(response, HttpStatus.UNAUTHORIZED,
+                    Messages.get("error.enrollment.codeAlreadyUsed"), EnrollmentAttemptContracts.ENROLLMENT_CODE_ALREADY_USED_CODE)
+                null -> sendError(response, HttpStatus.UNAUTHORIZED, "Invalid enrollment credential")
             }
             return
         }

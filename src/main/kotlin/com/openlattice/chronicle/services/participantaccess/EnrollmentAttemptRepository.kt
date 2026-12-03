@@ -128,6 +128,29 @@ internal class EnrollmentAttemptRepository(private val connection: Connection) {
             statement.executeQuery().use { rows -> rows.next() && rows.getBoolean(1) }
         }
 
+    /**
+     * Whether an enrollment attempt other than [attemptId] (any attempt, when null) already used this live (unrevoked)
+     * invitation code: it was exchanged, or bound, under another attempt id.
+     */
+    fun isUsedByOtherAttempt(query: EnrollmentAccessCodeQuery, attemptId: UUID?): Boolean = connection.prepareStatement(
+        """
+        SELECT EXISTS (
+            SELECT 1 FROM participant_form_access_codes
+            WHERE token_hash = ? AND study_id = ? AND participant_id = ? AND form_kind = ? AND revoked_at IS NULL
+              AND (exchanged_at IS NOT NULL OR enrollment_attempt_id IS NOT NULL)
+              AND (?::uuid IS NULL OR enrollment_attempt_id IS DISTINCT FROM ?::uuid)
+        )
+        """.trimIndent(),
+    ).use { statement ->
+        statement.setBytes(1, query.tokenHash)
+        statement.setObject(2, query.studyId)
+        statement.setString(3, query.participantId)
+        statement.setString(4, ParticipantFormKind.ENROLLMENT.name)
+        statement.setObject(5, attemptId, java.sql.Types.OTHER)
+        statement.setObject(6, attemptId, java.sql.Types.OTHER)
+        statement.executeQuery().use { rows -> rows.next() && rows.getBoolean(1) }
+    }
+
     /** Whether a cancel recorded this attempt id. Admin context. */
     fun isCancelled(attemptId: UUID): Boolean =
         connection.prepareStatement("SELECT EXISTS (SELECT 1 FROM cancelled_enrollment_attempts WHERE attempt_id = ?)")

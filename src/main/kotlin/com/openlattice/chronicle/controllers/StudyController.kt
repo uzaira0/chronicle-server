@@ -215,7 +215,7 @@ internal fun requireV4EnrollmentCredentials(
 ) {
     if (authentication !is MobileEnrollmentAuthenticationToken ||
         listOf(enrollmentCode, manifestDigest, enrollmentAttemptId, proposedApiKey).any { it.isNullOrBlank() }) {
-        throw ResponseStatusException(HttpStatus.UNAUTHORIZED, Messages.get("error.enrollment.credentialOrDigestInvalid"))
+        throw ResponseStatusException(HttpStatus.UNAUTHORIZED, Messages.get("error.enrollment.credentialInvalid"))
     }
 }
 
@@ -585,9 +585,11 @@ public open class StudyController @Inject constructor(
             EnrollmentAuthorization.STUDY_CHANGED -> throw EnrollmentAttemptEndedException(HttpStatus.CONFLICT,
                 Messages.get("error.enrollment.studyChanged"), EnrollmentAttemptContracts.ENROLLMENT_STUDY_CHANGED_CODE)
             EnrollmentAuthorization.CANCELLED -> throw enrollmentCancelled()
+            EnrollmentAuthorization.CODE_ALREADY_USED -> throw EnrollmentAttemptEndedException(HttpStatus.UNAUTHORIZED,
+                Messages.get("error.enrollment.codeAlreadyUsed"), EnrollmentAttemptContracts.ENROLLMENT_CODE_ALREADY_USED_CODE)
             EnrollmentAuthorization.REFUSED -> throw ResponseStatusException(
                 HttpStatus.UNAUTHORIZED,
-                Messages.get("error.enrollment.credentialOrDigestInvalid"),
+                Messages.get("error.enrollment.credentialInvalid"),
             )
         }
         return try {
@@ -604,7 +606,7 @@ public open class StudyController @Inject constructor(
             if (apiKeyService.isCancelledEnrollmentKey(proposedApiKey)) throw enrollmentCancelled()
             throw ResponseStatusException(
                 HttpStatus.UNAUTHORIZED,
-                Messages.get("error.enrollment.credentialOrDigestInvalid"),
+                Messages.get("error.enrollment.credentialInvalid"),
             )
         }
     }

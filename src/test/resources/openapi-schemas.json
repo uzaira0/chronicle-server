@@ -39,7 +39,7 @@
         },
         "code": {
           "type": "string",
-          "description": "Machine-readable refusal the client acts on, for example UPLOAD_ROW_REJECTED (a 400 caused by a row's own content), ENROLLMENT_CANCELLED or ENROLLMENT_STUDY_CHANGED."
+          "description": "Machine-readable refusal the client acts on, for example UPLOAD_ROW_REJECTED (a 400 caused by a row's own content), ENROLLMENT_CANCELLED, ENROLLMENT_CODE_ALREADY_USED or ENROLLMENT_STUDY_CHANGED."
         },
         "rejectedRows": {
           "type": "array",
@@ -6561,7 +6561,14 @@
             "$ref": "#/components/responses/Forbidden"
           },
           "401": {
-            "$ref": "#/components/responses/Unauthorized"
+            "description": "The invitation does not admit this attempt. With code ENROLLMENT_CODE_ALREADY_USED,\nanother enrollment attempt already used this invitation code: the participant needs a\nnew invitation. Without a code, the invitation credential is missing, invalid, revoked\nor expired.\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           },
           "400": {
             "$ref": "#/components/responses/BadRequest"

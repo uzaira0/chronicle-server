@@ -11,6 +11,7 @@ import com.openlattice.chronicle.services.delete.RestoreContinuityFixture.Compan
 import com.openlattice.chronicle.services.enrollment.EnrollmentAuthorization
 import com.openlattice.chronicle.services.enrollment.EnrollmentManifestService
 import com.openlattice.chronicle.services.enrollment.loadLockedStudy
+import com.openlattice.chronicle.services.participantaccess.EnrollmentRefusal
 import com.openlattice.chronicle.services.participantaccess.ParticipantAccessCodeIssuerType
 import com.openlattice.chronicle.services.studies.StudyService
 import com.openlattice.chronicle.study.StudySettingType
@@ -144,6 +145,64 @@ class CommittedEnrollmentReplayTest {
             assertEquals(EnrollmentAuthorization.REFUSED, authorize(resent, digest(resent)))
             assertEquals("the refused retry must not revoke the first binding",
                 EnrollmentAuthorization.AUTHORIZED, authorize(first, firstDigest))
+        } finally {
+            storageResolver.getPlatformStorage().connection.use { deleteById(it, "study_participants", "study_id", studyId) }
+            studyFixture.deleteStudyRow(studyId)
+        }
+    }
+
+    /**
+     * A second attempt (a reinstall, another phone, a lost attempt id) with an invitation another attempt already used is
+     * answered as already used, during and after the first attempt's replay window; the first attempt still replays,
+     * and an invitation nobody used stays an invalid credential.
+     */
+    @Test
+    fun anInvitationAnotherAttemptUsedIsAnsweredAsAlreadyUsed() = RLSRequestContext.withSystemContext {
+        val studyId = UUID.randomUUID()
+        val participantId = "enrollment-used"
+        val clock = Clock.fixed(Instant.now().truncatedTo(ChronoUnit.MICROS), ZoneOffset.UTC)
+        val accessService = participantFormAccessServiceForTest(storageResolver, clock = clock)
+        val studyService = Mockito.mock(StudyService::class.java)
+        Mockito.`when`(studyService.getStudy(studyId)).thenAnswer {
+            storageResolver.getPlatformStorage().connection.use { loadLockedStudy(it, studyId) }
+        }
+        val origin = "https://research.example.org"
+        val manifestService = EnrollmentManifestService(studyService, accessService, origin)
+        val later = EnrollmentManifestService(studyService,
+            participantFormAccessServiceForTest(storageResolver, clock = Clock.offset(clock, Duration.ofHours(25))), origin)
+        val sourceDevice = TestDataFactory.androidDevice()
+        val proposedKey = "ck_01234567_0123456789ABCDEFGHIJKLMNOPQRSTUV" // gitleaks:allow -- deterministic test credential
+        val firstAttempt = UUID.randomUUID().toString()
+        fun authorize(service: EnrollmentManifestService, code: String, digest: String, attempt: String) =
+            service.authorizeEnrollmentAttempt(studyId, participantId, code, digest, attempt, sourceDevice.randomDeviceId,
+                sourceDevice, proposedKey)
+        studyFixture.insertStudySettings(studyId, "Used invitation", StudySettings(mapOf(
+            StudySettingType.ParticipantPolicy to TestDataFactory.participantPolicy(),
+            StudySettingType.DataCollection to AndroidDataCollectionSetting(settingsVersion = 1),
+        )), collectionEnabled = true)
+        try {
+            insertEnrolledParticipant(studyId, participantId)
+            val code = accessService.createAccessCode(
+                studyId, participantId, ParticipantFormKind.ENROLLMENT, null, null, null,
+                ParticipantAccessCodeIssuerType.RESEARCHER, "enrollment-used-test",
+            ).accessCode
+            val digest = manifestService.getPreview(studyId, participantId, code).manifestDigest
+            assertEquals(EnrollmentAuthorization.AUTHORIZED, authorize(manifestService, code, digest, firstAttempt))
+
+            assertEquals(EnrollmentAuthorization.CODE_ALREADY_USED, authorize(manifestService, code, digest, UUID.randomUUID().toString()))
+            assertEquals("after the replay window too", EnrollmentAuthorization.CODE_ALREADY_USED,
+                authorize(later, code, digest, UUID.randomUUID().toString()))
+            assertEquals(EnrollmentAuthorization.AUTHORIZED, authorize(manifestService, code, digest, firstAttempt))
+            assertEquals("a preview names no attempt: any use counts", EnrollmentRefusal.CODE_ALREADY_USED,
+                accessService.enrollmentRefusal(code, studyId, participantId, null))
+
+            val unused = accessService.createAccessCode(
+                studyId, participantId, ParticipantFormKind.ENROLLMENT, null, null, null,
+                ParticipantAccessCodeIssuerType.RESEARCHER, "enrollment-used-test",
+            ).accessCode
+            assertEquals(null, accessService.enrollmentRefusal(unused, studyId, participantId, null))
+            assertEquals(EnrollmentAuthorization.REFUSED, authorize(manifestService, unused.dropLast(1) +
+                (if (unused.last() == 'A') 'B' else 'A'), digest, UUID.randomUUID().toString()))
         } finally {
             storageResolver.getPlatformStorage().connection.use { deleteById(it, "study_participants", "study_id", studyId) }
             studyFixture.deleteStudyRow(studyId)

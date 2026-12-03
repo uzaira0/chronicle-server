@@ -405,11 +405,27 @@ public class ParticipantFormAccessService(
         return expiresAt
     }
 
-    /** Whether a cancel (dashboard or phone) ended this enrollment attempt; its enroll is answered as cancelled. */
-    public fun isCancelledEnrollmentAttempt(attemptId: UUID): Boolean =
-        storageResolver.getPlatformStorage().connection.use { connection ->
+    /**
+     * Why an enrollment request this invitation code did not admit was refused, so the phone is told which: a cancel
+     * (dashboard or phone) ended [attemptId], or an attempt other than [attemptId] (any attempt, for a preview, which
+     * names none) already used the code. Null: the credential is invalid, revoked or expired.
+     */
+    public fun enrollmentRefusal(rawAccessCode: String, studyId: UUID, participantId: String, attemptId: UUID?): EnrollmentRefusal? {
+        val cancelled = attemptId != null && storageResolver.getPlatformStorage().connection.use { connection ->
             RLSConnectionCustomizer.withAdminContext(connection) { EnrollmentAttemptRepository(connection).isCancelled(attemptId) }
         }
+        val usedByOther = !cancelled && isPlausibleToken(rawAccessCode) && participantId.isNotBlank() &&
+            storageResolver.withParticipantCredentialStorage(studyId = studyId) { connection ->
+                EnrollmentAttemptRepository(connection).isUsedByOtherAttempt(
+                    EnrollmentAccessCodeQuery(sha256(rawAccessCode), studyId, participantId), attemptId,
+                )
+            }
+        return when {
+            cancelled -> EnrollmentRefusal.CANCELLED
+            usedByOther -> EnrollmentRefusal.CODE_ALREADY_USED
+            else -> null
+        }
+    }
 
     /**
      * The researcher's live enrollment invitation for this participant, the link already sent: unexchanged, unrevoked
@@ -749,3 +765,6 @@ internal class PendingEnrollmentService(
         }
 
 }
+
+/** A refusal of an enrollment request the phone is told by name ([ParticipantFormAccessService.enrollmentRefusal]). */
+public enum class EnrollmentRefusal { CANCELLED, CODE_ALREADY_USED }
