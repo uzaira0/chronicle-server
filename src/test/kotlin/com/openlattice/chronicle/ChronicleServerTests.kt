@@ -58,6 +58,9 @@ open class ChronicleServerTests {
     }
 
     companion object {
+        /** The release the test server names in X-Chronicle-Server-Release. */
+        const val TEST_SERVER_RELEASE: String = "2026.12.4-test"
+
         @JvmField
         val testHttpPort: Int = RetrofitClientFactory.testingHttpPort
         /** Asked of the OS, never derived from the HTTP port: a derived port can sit in the ephemeral range under someone else's connection. */
@@ -92,6 +95,8 @@ open class ChronicleServerTests {
                 "chronicle.security.metrics-password",
                 "chronicle-test-metrics-password-never-for-production",
             )
+            // The release a self-host bundle passes the backend as RELEASE_VERSION (docker-compose.yml).
+            System.setProperty("RELEASE_VERSION", TEST_SERVER_RELEASE)
         }
 
         @JvmField

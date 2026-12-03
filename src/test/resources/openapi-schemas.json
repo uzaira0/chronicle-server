@@ -6522,6 +6522,11 @@
             "$ref": "#/components/responses/BadRequest"
           },
           "200": {
+            "headers": {
+              "X-Chronicle-Server-Release": {
+                "$ref": "#/components/headers/ServerRelease"
+              }
+            },
             "description": "The study-controlled disclosure and exact collection revision to review.",
             "content": {
               "application/json": {
@@ -6621,6 +6626,11 @@
             "$ref": "#/components/responses/Forbidden"
           },
           "401": {
+            "headers": {
+              "X-Chronicle-Server-Release": {
+                "$ref": "#/components/headers/ServerRelease"
+              }
+            },
             "description": "The invitation does not admit this attempt. With code ENROLLMENT_CODE_ALREADY_USED,\nanother enrollment attempt already used this invitation code: the participant needs a\nnew invitation. Without a code, the invitation credential is missing, invalid, revoked\nor expired.\n",
             "content": {
               "application/json": {
@@ -6634,6 +6644,11 @@
             "$ref": "#/components/responses/BadRequest"
           },
           "409": {
+            "headers": {
+              "X-Chronicle-Server-Release": {
+                "$ref": "#/components/headers/ServerRelease"
+              }
+            },
             "description": "The study the participant reviewed changed before the attempt bound (code\nENROLLMENT_STUDY_CHANGED). The invitation stays live; opening it again shows the\ncurrent study. Other 409s are a server-side conflict and are retried.\n",
             "content": {
               "application/json": {
@@ -6644,6 +6659,11 @@
             }
           },
           "410": {
+            "headers": {
+              "X-Chronicle-Server-Release": {
+                "$ref": "#/components/headers/ServerRelease"
+              }
+            },
             "description": "A cancel (dashboard or phone) ended this enrollment attempt (code\nENROLLMENT_CANCELLED). The participant is not withdrawn; a new invitation enrolls.\n",
             "content": {
               "application/json": {
@@ -6654,6 +6674,11 @@
             }
           },
           "200": {
+            "headers": {
+              "X-Chronicle-Server-Release": {
+                "$ref": "#/components/headers/ServerRelease"
+              }
+            },
             "description": "Enrollment response for this app-instance enrollment event. On servers\nthat issue per-device API keys (the BCM server) `apiKey` is populated\nand the client uses `X-Api-Key` for uploads; legacy upstream servers\nmay return `apiKey: null`.\n",
             "content": {
               "application/json": {
@@ -6716,6 +6741,11 @@
             "$ref": "#/components/responses/Conflict"
           },
           "410": {
+            "headers": {
+              "X-Chronicle-Server-Release": {
+                "$ref": "#/components/headers/ServerRelease"
+              }
+            },
             "description": "The key is unknown or the attempt was never bound; the refusal is final.",
             "content": {
               "application/json": {
@@ -6726,6 +6756,11 @@
             }
           },
           "202": {
+            "headers": {
+              "X-Chronicle-Server-Release": {
+                "$ref": "#/components/headers/ServerRelease"
+              }
+            },
             "description": "Withdrawal accepted. Participation is marked NOT_ENROLLED and the device\nAPI key is revoked. Data collected before withdrawal stays available by\ndefault. Studies configured for ERASE keep the withdrawn data blocked until a\nstudy owner runs the erasure. For a cancelled enrollment attempt the receipt\nnames the attempt and nothing is withdrawn.\n",
             "content": {
               "application/json": {
@@ -6780,6 +6815,11 @@
             "$ref": "#/components/responses/BadRequest"
           },
           "410": {
+            "headers": {
+              "X-Chronicle-Server-Release": {
+                "$ref": "#/components/headers/ServerRelease"
+              }
+            },
             "description": "The pending enrollment was cancelled; request a new invitation.",
             "content": {
               "application/json": {
@@ -6792,6 +6832,9 @@
           "200": {
             "description": "OK",
             "headers": {
+              "X-Chronicle-Server-Release": {
+                "$ref": "#/components/headers/ServerRelease"
+              },
               "X-Chronicle-Screen-Time-Capture-Sequence": {
                 "description": "Present for an active bound device when the server supports Screen Time capture sequences.",
                 "schema": {
@@ -6868,6 +6911,11 @@
             "$ref": "#/components/responses/BadRequest"
           },
           "200": {
+            "headers": {
+              "X-Chronicle-Server-Release": {
+                "$ref": "#/components/headers/ServerRelease"
+              }
+            },
             "description": "OK"
           }
         }
@@ -6934,6 +6982,11 @@
             "$ref": "#/components/responses/BadRequest"
           },
           "200": {
+            "headers": {
+              "X-Chronicle-Server-Release": {
+                "$ref": "#/components/headers/ServerRelease"
+              }
+            },
             "description": "Accepted and deliberately discarded client event IDs",
             "content": {
               "application/json": {
@@ -7001,6 +7054,11 @@
             "$ref": "#/components/responses/BadRequest"
           },
           "200": {
+            "headers": {
+              "X-Chronicle-Server-Release": {
+                "$ref": "#/components/headers/ServerRelease"
+              }
+            },
             "description": "Number of records uploaded",
             "content": {
               "application/json": {
@@ -7074,6 +7132,11 @@
             "$ref": "#/components/responses/ExactReceiptBadRequest"
           },
           "200": {
+            "headers": {
+              "X-Chronicle-Server-Release": {
+                "$ref": "#/components/headers/ServerRelease"
+              }
+            },
             "description": "Accepted and deliberately discarded sample IDs",
             "content": {
               "application/json": {
@@ -7150,6 +7213,11 @@
             "$ref": "#/components/responses/ExactReceiptBadRequest"
           },
           "200": {
+            "headers": {
+              "X-Chronicle-Server-Release": {
+                "$ref": "#/components/headers/ServerRelease"
+              }
+            },
             "description": "Accepted and deliberately discarded sample IDs",
             "content": {
               "application/json": {
@@ -7226,6 +7294,11 @@
             "$ref": "#/components/responses/BadRequest"
           },
           "200": {
+            "headers": {
+              "X-Chronicle-Server-Release": {
+                "$ref": "#/components/headers/ServerRelease"
+              }
+            },
             "description": "Number of events uploaded",
             "content": {
               "application/json": {
@@ -7302,6 +7375,11 @@
             "$ref": "#/components/responses/BadRequest"
           },
           "200": {
+            "headers": {
+              "X-Chronicle-Server-Release": {
+                "$ref": "#/components/headers/ServerRelease"
+              }
+            },
             "description": "Number of events uploaded",
             "content": {
               "application/json": {
@@ -7378,6 +7456,11 @@
             "$ref": "#/components/responses/BadRequest"
           },
           "200": {
+            "headers": {
+              "X-Chronicle-Server-Release": {
+                "$ref": "#/components/headers/ServerRelease"
+              }
+            },
             "description": "Number of events uploaded",
             "content": {
               "application/json": {
@@ -7454,6 +7537,11 @@
             "$ref": "#/components/responses/BadRequest"
           },
           "200": {
+            "headers": {
+              "X-Chronicle-Server-Release": {
+                "$ref": "#/components/headers/ServerRelease"
+              }
+            },
             "description": "Number of events uploaded",
             "content": {
               "application/json": {
@@ -7530,6 +7618,11 @@
             "$ref": "#/components/responses/BadRequest"
           },
           "200": {
+            "headers": {
+              "X-Chronicle-Server-Release": {
+                "$ref": "#/components/headers/ServerRelease"
+              }
+            },
             "description": "Number of events uploaded",
             "content": {
               "application/json": {
@@ -7606,6 +7699,11 @@
             "$ref": "#/components/responses/BadRequest"
           },
           "200": {
+            "headers": {
+              "X-Chronicle-Server-Release": {
+                "$ref": "#/components/headers/ServerRelease"
+              }
+            },
             "description": "Number of events uploaded",
             "content": {
               "application/json": {
@@ -7682,6 +7780,11 @@
             "$ref": "#/components/responses/BadRequest"
           },
           "200": {
+            "headers": {
+              "X-Chronicle-Server-Release": {
+                "$ref": "#/components/headers/ServerRelease"
+              }
+            },
             "description": "Number of records uploaded",
             "content": {
               "application/json": {
@@ -7758,6 +7861,11 @@
             "$ref": "#/components/responses/BadRequest"
           },
           "200": {
+            "headers": {
+              "X-Chronicle-Server-Release": {
+                "$ref": "#/components/headers/ServerRelease"
+              }
+            },
             "description": "Number of events uploaded",
             "content": {
               "application/json": {
@@ -7834,6 +7942,11 @@
             "$ref": "#/components/responses/BadRequest"
           },
           "200": {
+            "headers": {
+              "X-Chronicle-Server-Release": {
+                "$ref": "#/components/headers/ServerRelease"
+              }
+            },
             "description": "Number of events uploaded",
             "content": {
               "application/json": {
@@ -7910,6 +8023,11 @@
             "$ref": "#/components/responses/BadRequest"
           },
           "200": {
+            "headers": {
+              "X-Chronicle-Server-Release": {
+                "$ref": "#/components/headers/ServerRelease"
+              }
+            },
             "description": "Number of snapshots uploaded",
             "content": {
               "application/json": {
@@ -7997,6 +8115,11 @@
             "$ref": "#/components/responses/BadRequest"
           },
           "200": {
+            "headers": {
+              "X-Chronicle-Server-Release": {
+                "$ref": "#/components/headers/ServerRelease"
+              }
+            },
             "description": "Stored (accepted) and refused (discarded) diagnostic event IDs",
             "content": {
               "application/json": {
@@ -8062,6 +8185,9 @@
           "200": {
             "description": "Number of records uploaded. The `X-Chronicle-Screen-Time-Schema` header names the highest record schema this server stores; a reply without it comes from a server that stores record schema 1 only.",
             "headers": {
+              "X-Chronicle-Server-Release": {
+                "$ref": "#/components/headers/ServerRelease"
+              },
               "X-Chronicle-Screen-Time-Receipt": {
                 "description": "The count covers every record committed by this batch or accepted as a retry.",
                 "schema": {
@@ -8151,6 +8277,11 @@
             "$ref": "#/components/responses/BadRequest"
           },
           "200": {
+            "headers": {
+              "X-Chronicle-Server-Release": {
+                "$ref": "#/components/headers/ServerRelease"
+              }
+            },
             "description": "OK"
           }
         }
@@ -8221,6 +8352,11 @@
             "$ref": "#/components/responses/BadRequest"
           },
           "200": {
+            "headers": {
+              "X-Chronicle-Server-Release": {
+                "$ref": "#/components/headers/ServerRelease"
+              }
+            },
             "description": "Number of samples uploaded",
             "content": {
               "application/json": {
@@ -8298,6 +8434,11 @@
             "$ref": "#/components/responses/BadRequest"
           },
           "200": {
+            "headers": {
+              "X-Chronicle-Server-Release": {
+                "$ref": "#/components/headers/ServerRelease"
+              }
+            },
             "description": "Number of events uploaded",
             "content": {
               "application/json": {
@@ -8375,6 +8516,11 @@
             "$ref": "#/components/responses/BadRequest"
           },
           "200": {
+            "headers": {
+              "X-Chronicle-Server-Release": {
+                "$ref": "#/components/headers/ServerRelease"
+              }
+            },
             "description": "Number of records uploaded",
             "content": {
               "application/json": {
@@ -8479,6 +8625,9 @@
           "200": {
             "description": "The study setting",
             "headers": {
+              "X-Chronicle-Server-Release": {
+                "$ref": "#/components/headers/ServerRelease"
+              },
               "ETag": {
                 "description": "The study's current settings revision, quoted (e.g. `\"7\"`).",
                 "schema": {
@@ -8546,6 +8695,9 @@
           "200": {
             "description": "OK",
             "headers": {
+              "X-Chronicle-Server-Release": {
+                "$ref": "#/components/headers/ServerRelease"
+              },
               "ETag": {
                 "description": "The study's settings revision after this write, quoted (e.g. `\"8\"`).",
                 "schema": {
@@ -8557,6 +8709,9 @@
           "412": {
             "description": "The `If-Match` revision no longer matches; another client changed the study's\nsettings. The body carries the current revision and settings.\n",
             "headers": {
+              "X-Chronicle-Server-Release": {
+                "$ref": "#/components/headers/ServerRelease"
+              },
               "ETag": {
                 "description": "The study's current settings revision, quoted.",
                 "schema": {
@@ -12834,6 +12989,11 @@
             "$ref": "#/components/responses/BadRequest"
           },
           "200": {
+            "headers": {
+              "X-Chronicle-Server-Release": {
+                "$ref": "#/components/headers/ServerRelease"
+              }
+            },
             "description": "OK",
             "content": {
               "application/json": {
@@ -13989,6 +14149,11 @@
             "$ref": "#/components/responses/CollectionClockUnavailable"
           },
           "200": {
+            "headers": {
+              "X-Chronicle-Server-Release": {
+                "$ref": "#/components/headers/ServerRelease"
+              }
+            },
             "description": "OK",
             "content": {
               "application/json": {
@@ -14052,6 +14217,11 @@
             "$ref": "#/components/responses/CollectionClockUnavailable"
           },
           "200": {
+            "headers": {
+              "X-Chronicle-Server-Release": {
+                "$ref": "#/components/headers/ServerRelease"
+              }
+            },
             "description": "OK",
             "content": {
               "application/json": {
@@ -14105,6 +14275,11 @@
             "$ref": "#/components/responses/CollectionClockUnavailable"
           },
           "200": {
+            "headers": {
+              "X-Chronicle-Server-Release": {
+                "$ref": "#/components/headers/ServerRelease"
+              }
+            },
             "description": "OK",
             "content": {
               "application/json": {

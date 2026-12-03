@@ -14,6 +14,7 @@ import com.openlattice.chronicle.filters.CreateReceiptFilter
 import com.openlattice.chronicle.filters.JwtBlocklistFilter
 import com.openlattice.chronicle.filters.ParticipantFormAccessFilter
 import com.openlattice.chronicle.filters.RLSContextFilter
+import com.openlattice.chronicle.filters.ServerReleaseHeaderFilter
 import com.openlattice.chronicle.observability.ApiMetricsFilter
 import com.openlattice.chronicle.security.MetricsAuthenticationFilter
 import com.openlattice.chronicle.services.apikeys.ApiKeyService
@@ -60,7 +61,12 @@ public open class SecurityFilterRegistrationsPod(
         @Qualifier("mobileApiSignatureFilter") mobileApiSignatureFilter: Filter? = null,
         @Qualifier("corsValidationFilter") corsValidationFilter: Filter? = null,
         @Qualifier("rateLimitFilter") rateLimitFilter: Filter? = null,
+        @Value("\${RELEASE_VERSION:}") release: String = "",
     ): SecurityFilterRegistration = SecurityFilterRegistration { http ->
+        // The release the deployment was bundled for, on every response, refusals included: a phone sends the rows a
+        // server refused by name once more for each release it has not seen. Ahead of every filter that can answer.
+        http.addFilterBefore(ServerReleaseHeaderFilter(release), CharacterEncodingFilter::class.java)
+
         // Observability: MDC correlation context (requestId, traceId, studyId, participantId)
         // Runs early so all downstream filters and controllers benefit from MDC fields.
         http.addFilterAfter(ObservabilityFilter(), CharacterEncodingFilter::class.java)
