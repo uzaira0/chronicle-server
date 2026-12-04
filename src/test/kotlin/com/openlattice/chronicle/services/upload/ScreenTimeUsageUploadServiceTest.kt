@@ -260,6 +260,126 @@ class ScreenTimeUsageUploadServiceTest : ServerSweepTestFixture() {
         assertEquals(setOf("Application", ""), storedApps(study).toSet())
     }
 
+    /** An app hour as record schema 2 captures it, under [sequence] of one generation when given. */
+    private fun original(name: String?, sequence: Long? = null) = app(name, "com.apple.Maps").copy(
+        screenTimeUpdatedAt = end.plusMinutes(4), deviceModel = "iPhone",
+        captureSequenceGeneration = sequence?.let { GENERATION }, captureSequence = sequence,
+    )
+
+    /**
+     * The copy the iPhone app sends a server that stores only record schema 1 (chronicle-ios ScreenTimeUsageRecord
+     * `projected(toSchema:)`): the same record ID and capture, no schema 2 values, and the bundle id as the app name
+     * when Apple gave none.
+     */
+    private fun ScreenTimeUsageRecord.reduced() = copy(
+        appName = if (rowKind == ScreenTimeUsageRowKind.application) appName ?: bundleIdentifier else appName,
+        firstPickupAt = null, longestActivityStart = null, longestActivityEnd = null, pickupsWithoutAppCount = null,
+        screenTimeUpdatedAt = null, deviceModel = null,
+    )
+
+    /** Every stored row of [study] in storage order, with its row version (xmin), which changes when the row is rewritten. */
+    private fun storedVersions(study: UUID): List<Map<String, Any?>> = postgres.createConnection("").use { connection ->
+        connection.prepareStatement(
+            "SELECT xmin::text AS row_version, * FROM ios_screen_time_usage WHERE study_id = ? ORDER BY capture_order",
+        ).use {
+            it.setObject(1, study)
+            it.executeQuery().use { rows ->
+                generateSequence {
+                    if (!rows.next()) return@generateSequence null
+                    (1..rows.metaData.columnCount).associate { index ->
+                        rows.metaData.getColumnName(index) to rows.getObject(index).let { value ->
+                            if (value is ByteArray) value.toList() else value
+                        }
+                    }
+                }.toList()
+            }
+        }
+    }
+
+    private fun instant(row: Map<String, Any?>, column: String) = (row[column] as? java.sql.Timestamp)?.toInstant()
+
+    private val schemaTwoColumns = ScreenTimeUsageCaptures.SCHEMA_TWO_VALUES.map { it.name }
+
+    /**
+     * A schema-2 upload of the original of a row a schema-1 server stored in reduced form fills that row's schema 2
+     * values and adds no row, for a legacy and a sequenced capture. Nothing else in the row changes.
+     */
+    @Test fun aSchemaTwoOriginalCompletesItsReducedRowWithoutAddingOne() = listOf(null, 1L).forEach { sequence ->
+        withStudy { study, service ->
+            val original = original("Maps", sequence)
+            assertEquals(1, service.upload(study, PARTICIPANT, device, envelope(study, original.reduced())))
+            val reduced = storedVersions(study).single()
+            schemaTwoColumns.forEach { assertEquals("the reduced row has no $it", null, reduced[it]) }
+
+            assertEquals(1, service.upload(study, PARTICIPANT, device, envelopeV2(study, original)))
+            val completed = storedVersions(study).single()
+            assertEquals("iPhone", completed["device_model"])
+            assertEquals(original.screenTimeUpdatedAt!!.toInstant(), instant(completed, "screen_time_updated_at"))
+            assertEquals("identity, times, zone, counts and uploaded_at stay as stored",
+                reduced - schemaTwoColumns - "row_version", completed - schemaTwoColumns - "row_version")
+
+            assertEquals(1, service.upload(study, PARTICIPANT, device, envelopeV2(study, original)))
+            assertEquals("a repeated original rewrites nothing", listOf(completed), storedVersions(study))
+        }
+    }
+
+    /** A stored value stays when a later copy of the capture carries another; only empty values are filled. */
+    @Test fun aResentOriginalNeverReplacesAStoredValue() = withStudy { study, service ->
+        val original = original("Maps", 1L)
+        assertEquals(1, service.upload(study, PARTICIPANT, device, envelope(study, original.reduced())))
+        assertEquals(1, service.upload(study, PARTICIPANT, device, envelopeV2(study, original.copy(screenTimeUpdatedAt = null))))
+        val partial = storedVersions(study).single()
+        assertEquals("iPhone", partial["device_model"])
+        assertEquals(null, partial["screen_time_updated_at"])
+
+        val differing = original.copy(deviceModel = "iPad", screenTimeUpdatedAt = end.plusMinutes(9))
+        assertEquals(1, service.upload(study, PARTICIPANT, device, envelopeV2(study, differing)))
+        val filled = storedVersions(study).single()
+        assertEquals("the stored device model stays", "iPhone", filled["device_model"])
+        assertEquals("the empty value is filled", differing.screenTimeUpdatedAt!!.toInstant(),
+            instant(filled, "screen_time_updated_at"))
+
+        assertEquals(1, service.upload(study, PARTICIPANT, device, envelopeV2(study, original)))
+        assertEquals("a complete row is not rewritten", listOf(filled), storedVersions(study))
+    }
+
+    /**
+     * When Apple gave no app name, the reduced copy carries the bundle id as the name and the original carries none.
+     * [ScreenTimeUsageCaptures.WINDOW_ENTRY_SQL] reads the two as one label, so the original completes the stored row
+     * instead of adding a second one, and the stored name stays: it is part of the stored identity, every grouped read
+     * already reads it as no name, and rows from app versions before record schema 2 carry the same stand-in.
+     */
+    @Test fun anOriginalWithoutAppNameCompletesTheRowStoredUnderTheBundleId() = listOf(null, 1L).forEach { sequence ->
+        withStudy { study, service ->
+            val original = original(null, sequence)
+            assertEquals("com.apple.Maps", original.reduced().appName)
+            assertEquals(1, service.upload(study, PARTICIPANT, device, envelope(study, original.reduced())))
+            assertEquals(1, service.upload(study, PARTICIPANT, device, envelopeV2(study, original)))
+            val stored = storedVersions(study).single()
+            assertEquals("com.apple.Maps", stored["app_name"])
+            assertEquals("com.apple.Maps", stored["bundle_identifier"])
+            assertEquals("iPhone", stored["device_model"])
+            assertEquals(original.screenTimeUpdatedAt!!.toInstant(), instant(stored, "screen_time_updated_at"))
+        }
+    }
+
+    /**
+     * Completion stays inside one device's captures, and a sequenced capture with another record ID is another capture
+     * even when its values are equal; both are stored as rows of their own and leave the reduced row as it was.
+     */
+    @Test fun onlyTheSameCaptureOfTheSameDeviceCompletesARow() = withStudy { study, service ->
+        val original = original("Maps", 1L)
+        assertEquals(1, service.upload(study, PARTICIPANT, device, envelope(study, original.reduced())))
+        val reduced = storedVersions(study).single()
+        assertEquals(1, service.upload(study, PARTICIPANT, UUID.randomUUID(), envelopeV2(study, original)))
+        assertEquals(1, service.upload(study, PARTICIPANT, device,
+            envelopeV2(study, original.copy(id = UUID.randomUUID(), captureSequence = 2))))
+        val rows = storedVersions(study)
+        assertEquals(3, rows.size)
+        assertEquals(reduced, rows.first())
+        assertEquals(listOf("iPhone", "iPhone"), rows.drop(1).map { it["device_model"] })
+    }
+
     @Test fun everyColumnButTheReceiptInstantIsBoundOnce() {
         val bound = ScreenTimeUsageUploadService.BINDINGS.map { it.first.name }
         assertEquals(bound.distinct(), bound)
@@ -284,6 +404,18 @@ class ScreenTimeUsageUploadServiceTest : ServerSweepTestFixture() {
             ),
             columns,
         )
+    }
+
+    /** [ScreenTimeUsageCaptures.sameCaptureSql] compares the other capture key columns with `=`, which never matches a NULL. */
+    @Test fun theCaptureKeyColumnsComparedWithEqualsAreNotNull() {
+        val nullable = postgres.createConnection("").use { connection ->
+            connection.prepareStatement("""
+                SELECT column_name FROM information_schema.columns
+                WHERE table_name = 'ios_screen_time_usage' AND is_nullable = 'YES'
+            """.trimIndent()).use { it.executeQuery().use { rows -> generateSequence { if (rows.next()) rows.getString(1) else null }.toSet() } }
+        }
+        assertEquals(ScreenTimeUsageCaptures.CAPTURE_KEY.map { it.name }.filter { it in nullable }.toSet(),
+            ScreenTimeUsageCaptures.NULLABLE_CAPTURE_COLUMNS.map { it.name }.toSet())
     }
 
     @Test fun newerPhoneTimezoneDoesNotRefuseItsRecordOrItsNeighbor() = withStudy { study, service ->
@@ -322,5 +454,6 @@ class ScreenTimeUsageUploadServiceTest : ServerSweepTestFixture() {
 
     private companion object {
         const val PARTICIPANT = "screen-time-service"
+        val GENERATION: UUID = UUID.fromString("5f0c1d2e-3a4b-4c5d-8e6f-708192a3b4c5")
     }
 }

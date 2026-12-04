@@ -320,6 +320,33 @@ class IosScreenTimeUsageEndToEndTest : ServerSweepTestFixture() {
         assertEquals(UploadLimits.UPLOAD_ROW_REJECTED_CODE, mapper.readTree(refused.contentAsString).path("code").asText())
     }
 
+    /**
+     * A server that stored only record schema 1 took a reduced copy of each app row (the bundle id as the name when
+     * Apple gave none, no schema 2 values); the iPhone app re-sends the original under the same record ID once the
+     * server stores schema 2. The re-send completes the stored row as the runtime role and gets the reply a new row
+     * gets (HTTP 200, the record count, the atomic-count receipt and the schema), which is what the phone reads to
+     * clear the row (chronicle-ios ApiClient.postScreenTimeData).
+     */
+    @Test fun aResentOriginalCompletesItsReducedRowAndGetsTheReceiptOfANewRow() = withRoute { route ->
+        val window = Window(HOUR, HOUR.plusHours(1))
+        fun original(app: String) = record(window, HOUR.plusMinutes(30), 120, app = app).copy(
+            appName = null, screenTimeUpdatedAt = HOUR.plusMinutes(29), deviceModel = "iPhone",
+            captureSequenceGeneration = UUID.randomUUID(), captureSequence = 1,
+        )
+        val resent = original("Maps")
+        val reduced = resent.copy(appName = resent.bundleIdentifier, screenTimeUpdatedAt = null, deviceModel = null)
+        assertEquals(1, route.upload(PARTICIPANT, reduced))
+
+        val completion = route.send(PARTICIPANT, listOf(resent), schemaVersion = 2)
+        val insert = route.send(PARTICIPANT, listOf(original("Calendar")), schemaVersion = 2)
+        fun reply(response: MockHttpServletResponse) = listOf(response.status, response.contentAsString,
+            response.getHeader("X-Chronicle-Screen-Time-Receipt"), response.getHeader(ScreenTimeUsageEnvelope.SCHEMA_HEADER))
+        assertEquals(listOf(200, "1", "atomic-count-v1", "2"), reply(insert))
+        assertEquals(reply(insert), reply(completion))
+
+        assertEquals(listOf("com.example.maps" to "iPhone", null to "iPhone"), route.appNamesAndDeviceModels(PARTICIPANT))
+    }
+
     @Test fun screenTimeRequiresEnabledAppUsage() = withRoute { route ->
         route.disableAppUsage()
         val capture = record(Window(HOUR, HOUR.plusHours(1)), HOUR.plusMinutes(30), 120, app = "Maps")
@@ -495,6 +522,19 @@ class IosScreenTimeUsageEndToEndTest : ServerSweepTestFixture() {
                             rows.getObject(3, UUID::class.java))
                         rows.getString(1) to rows.getInt(2)
                     }.toList()
+                }
+            }
+        }
+
+        /** Every stored row of [participant] as (app name, device model), in storage order. */
+        fun appNamesAndDeviceModels(participant: String): List<Pair<String?, String?>> = postgres.createConnection("").use { connection ->
+            connection.prepareStatement("""
+                SELECT app_name, device_model FROM ios_screen_time_usage
+                WHERE study_id = ? AND participant_id = ? ORDER BY capture_order
+            """.trimIndent()).use { statement ->
+                statement.setObject(1, study); statement.setString(2, participant)
+                statement.executeQuery().use { rows ->
+                    generateSequence { if (rows.next()) rows.getString(1) to rows.getString(2) else null }.toList()
                 }
             }
         }

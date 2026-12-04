@@ -37,9 +37,10 @@ import java.util.UUID
 /**
  * Writes iOS Screen Time (DeviceActivity App & Web Usage) uploads to [IOS_SCREEN_TIME_USAGE] in the upload
  * transaction. Each app, web-domain, device-hour or category-hour record becomes one row. Legacy captures retry by
- * content. Sequenced captures retry by scoped record ID. Contradictory row labels, device-hour values on another row
- * kind, a record schema 2 shape in an earlier envelope, malformed zone identifiers and invalid sequence metadata refuse
- * the batch.
+ * content. Sequenced captures retry by scoped record ID. A retry adds no row and only fills record schema 2 values the
+ * stored copy lacks, which completes a row a schema-1 server stored in reduced form. Contradictory row labels,
+ * device-hour values on another row kind, a record schema 2 shape in an earlier envelope, malformed zone identifiers
+ * and invalid sequence metadata refuse the batch.
  */
 public class ScreenTimeUsageUploadService(private val storageResolver: StorageResolver) {
 
@@ -82,18 +83,40 @@ public class ScreenTimeUsageUploadService(private val storageResolver: StorageRe
             SCREEN_TIME_DEVICE_MODEL to { it.record.deviceModel },
         )
 
-        // uploaded_at is the SQL receipt instant.
-        private val INSERT_SQL = """
-            INSERT INTO ${IOS_SCREEN_TIME_USAGE.name} (${BINDINGS.joinToString(", ") { it.first.name }}, ${UPLOADED_AT.name})
-            VALUES (${BINDINGS.joinToString(", ") { "?" }}, now())
+        /**
+         * Stores one record. A record that is already stored as the same capture ([ScreenTimeUsageCaptures.sameCaptureSql])
+         * adds no row; its record schema 2 values fill the stored row's empty ones, so an original the iPhone app re-sends
+         * after a schema-1 server took its reduced copy completes that copy. A stored value is never replaced, and an
+         * already complete row is not rewritten. Identity, times, zone and counts stay as first stored. uploaded_at is
+         * the SQL receipt instant of the first copy.
+         */
+        private val STORE_SQL: String = run {
+            val table = IOS_SCREEN_TIME_USAGE.name
+            val columns = BINDINGS.joinToString(", ") { it.first.name }
+            val incoming = BINDINGS.joinToString(", ") { (column, _) -> "?::${column.datatype.sql()} AS ${column.name}" }
+            val sameCapture = ScreenTimeUsageCaptures.sameCaptureSql("stored", "incoming")
+            val values = ScreenTimeUsageCaptures.SCHEMA_TWO_VALUES.map { it.name }
+            """
+            WITH incoming AS (SELECT $incoming),
+            completed AS (
+                UPDATE $table AS stored
+                SET ${values.joinToString(", ") { "$it = COALESCE(stored.$it, incoming.$it)" }}
+                FROM incoming
+                WHERE $sameCapture
+                  AND (${values.joinToString(" OR ") { "(stored.$it IS NULL AND incoming.$it IS NOT NULL)" }})
+            )
+            INSERT INTO $table ($columns, ${UPLOADED_AT.name})
+            SELECT $columns, now() FROM incoming
+            WHERE NOT EXISTS (SELECT 1 FROM $table AS stored WHERE $sameCapture)
             ON CONFLICT DO NOTHING
-        """.trimIndent()
+            """.trimIndent()
+        }
     }
 
     /**
      * Stores the whole [envelope] when the collection gate and erasure cutoff admit each observation.
      *
-     * @return the number of records submitted, whether or not a retry already stored them.
+     * @return the number of records submitted, whether this upload stored them, completed them or found them stored.
      */
     public fun upload(studyId: UUID, participantId: String, randomDeviceId: UUID, envelope: ScreenTimeUsageEnvelope): Int {
         requireUploadBatchSize(envelope.records.size)
@@ -110,7 +133,7 @@ public class ScreenTimeUsageUploadService(private val storageResolver: StorageRe
             val knownDays = retained.mapNotNullTo(mutableSetOf()) { record ->
                 record.knownZone()?.let { record.capturedAt.atZoneSameInstant(it).toLocalDate() }
             }
-            insert(connection, retained.map { Row(studyId, participantId, randomDeviceId, it) })
+            store(connection, retained.map { Row(studyId, participantId, randomDeviceId, it) })
             if (retained.isNotEmpty()) {
                 ParticipantStatsMapstore(storageResolver.getPlatformStorage())
                     .recordIosUploadUsing(connection, studyId, participantId, retained.map { it.capturedAt }, knownDays)
@@ -120,9 +143,9 @@ public class ScreenTimeUsageUploadService(private val storageResolver: StorageRe
         return envelope.records.size
     }
 
-    private fun insert(connection: Connection, rows: List<Row>) {
+    private fun store(connection: Connection, rows: List<Row>) {
         if (rows.isEmpty()) return
-        connection.prepareStatement(INSERT_SQL).use { statement ->
+        connection.prepareStatement(STORE_SQL).use { statement ->
             rows.forEach { row ->
                 BINDINGS.forEachIndexed { index, (_, value) -> statement.setObject(index + 1, value(row)) }
                 statement.addBatch()
