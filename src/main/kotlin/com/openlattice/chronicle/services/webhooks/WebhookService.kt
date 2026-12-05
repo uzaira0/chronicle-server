@@ -90,10 +90,13 @@ public open class WebhookService(
             DELETE FROM webhook_registrations WHERE webhook_id = ? AND study_id = ?
         """
 
+        // created_at is when the row was queued (clock_timestamp), not when its transaction began (now(), which
+        // available_at keeps): the events one transaction queues, such as one per source of an upload, are claimed by
+        // (available_at, created_at) in the order they were queued rather than in an arbitrary order of equal keys.
         private const val ENQUEUE_EVENT_SQL = """
             INSERT INTO webhook_deliveries
-                (delivery_id, webhook_id, event_type, payload, delivery_state, participant_id)
-            SELECT gen_random_uuid(), webhook_id, ?, ?::jsonb, 'PENDING', ?
+                (delivery_id, webhook_id, event_type, payload, delivery_state, participant_id, created_at)
+            SELECT gen_random_uuid(), webhook_id, ?, ?::jsonb, 'PENDING', ?, clock_timestamp()
             FROM webhook_registrations
             WHERE study_id = ?
               AND enabled = true
@@ -102,8 +105,8 @@ public open class WebhookService(
 
         private const val ENQUEUE_TEST_SQL = """
             INSERT INTO webhook_deliveries
-                (delivery_id, webhook_id, event_type, payload, delivery_state)
-            SELECT gen_random_uuid(), webhook_id, ?, ?::jsonb, 'PENDING'
+                (delivery_id, webhook_id, event_type, payload, delivery_state, created_at)
+            SELECT gen_random_uuid(), webhook_id, ?, ?::jsonb, 'PENDING', clock_timestamp()
             FROM webhook_registrations
             WHERE webhook_id = ?
               AND study_id = ?
