@@ -1,5 +1,6 @@
 package com.openlattice.chronicle.controllers
 
+import com.openlattice.chronicle.collection.CollectionPlatform
 import com.geekbeast.mappers.mappers.ObjectMappers
 import com.geekbeast.retrofit.RhizomeRetrofitCallException
 import com.openlattice.chronicle.ChronicleServerTests
@@ -66,14 +67,14 @@ class EnrollmentInvitationTest : ChronicleServerTests() {
             assertEquals(shown.body(), 200, shown.statusCode())
             assertEquals(sent, mapper.readTree(shown.body()).path("accessCode").asText())
         }
-        assertEquals(participantId, publicApi.getEnrollmentPreviewV4(studyId, participantId, sent).manifest.participantId)
+        assertEquals(participantId, publicApi.getEnrollmentPreviewV4(studyId, participantId, sent, CollectionPlatform.android).manifest.participantId)
         assertEquals(403, request("$base/enrollment-code", token = activeFixtureToken(testUser2)).statusCode())
 
         val replacement = issue()
         assertNotEquals(sent, replacement)
         assertEquals(replacement, mapper.readTree(live().body()).path("accessCode").asText())
         val revoked = assertThrows(RhizomeRetrofitCallException::class.java) {
-            publicApi.getEnrollmentPreviewV4(studyId, participantId, sent)
+            publicApi.getEnrollmentPreviewV4(studyId, participantId, sent, CollectionPlatform.android)
         }
         assertEquals(401, revoked.code)
 

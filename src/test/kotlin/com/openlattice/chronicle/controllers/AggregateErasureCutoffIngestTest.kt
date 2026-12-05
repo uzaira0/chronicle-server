@@ -1,5 +1,16 @@
 package com.openlattice.chronicle.controllers
 
+import com.openlattice.chronicle.collection.AndroidSourceSetting
+import com.openlattice.chronicle.collection.AndroidFlavour
+import com.openlattice.chronicle.collection.AndroidCollectionAcknowledgment
+import com.openlattice.chronicle.collection.IosCollectionSection
+import com.openlattice.chronicle.collection.IosBuild
+import com.openlattice.chronicle.collection.IosCollectionAcknowledgment
+import com.openlattice.chronicle.collection.IosCollectionSource
+import com.openlattice.chronicle.collection.IosSourceSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSection
+import com.openlattice.chronicle.collection.CollectionSettings
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.codahale.metrics.MetricRegistry
 import com.codahale.metrics.health.HealthCheckRegistry
 import com.geekbeast.jdbc.DataSourceManager
@@ -12,7 +23,6 @@ import com.openlattice.chronicle.android.UploadReceipt
 import com.openlattice.chronicle.android.fromInteractionType
 import com.openlattice.chronicle.authorization.AuthorizationManager
 import com.openlattice.chronicle.collection.AndroidAppNetworkUsageEvent
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
 import com.openlattice.chronicle.collection.AndroidHealthMetricEvent
 import com.openlattice.chronicle.collection.AndroidSleepEvent
 import com.openlattice.chronicle.collection.AndroidUploadDiagnosticEvent
@@ -20,19 +30,15 @@ import com.openlattice.chronicle.collection.BatteryChargingState
 import com.openlattice.chronicle.collection.BatteryHealth
 import com.openlattice.chronicle.collection.BatteryPlugType
 import com.openlattice.chronicle.collection.BatterySample
-import com.openlattice.chronicle.collection.CollectionAcknowledgment
-import com.openlattice.chronicle.collection.CollectionDefaults
-import com.openlattice.chronicle.collection.CollectionModuleId
 import com.openlattice.chronicle.collection.CollectionUploadEvidence
 import com.openlattice.chronicle.collection.HealthConnectRecordType
 import com.openlattice.chronicle.collection.HealthMetricType
 import com.openlattice.chronicle.collection.NetworkUsageType
-import com.openlattice.chronicle.collection.SensorCollectionModules
 import com.openlattice.chronicle.collection.SleepEventType
 import com.openlattice.chronicle.configuration.ChronicleStorageConfiguration
 import com.openlattice.chronicle.configuration.ErrorSanitizationConfig
 import com.openlattice.chronicle.configuration.JacksonSecurityConfig
-import com.openlattice.chronicle.configuration.MobileApiSignatureFilter.Companion.RANDOM_DEVICE_ID_HEADER
+import com.openlattice.chronicle.configuration.MobileApiRequestFilter.Companion.RANDOM_DEVICE_ID_HEADER
 import com.openlattice.chronicle.contract.ChronicleContractTestSchema
 import com.openlattice.chronicle.data.ParticipationStatus
 import com.openlattice.chronicle.generated.UploadLimits
@@ -58,6 +64,7 @@ import com.openlattice.chronicle.services.upload.NotificationActivityUploadServi
 import com.openlattice.chronicle.services.upload.SleepEventsUploadService
 import com.openlattice.chronicle.services.upload.UploadDiagnosticsUploadService
 import com.openlattice.chronicle.services.webhooks.WebhookService
+import com.openlattice.chronicle.storage.IosSourceTables
 import com.openlattice.chronicle.storage.StorageResolver
 import com.openlattice.chronicle.storage.rls.RLSConnectionContext
 import com.openlattice.chronicle.storage.rls.RLSRequestContext
@@ -151,28 +158,47 @@ class AggregateErasureCutoffIngestTest : ServerSweepTestFixture() {
         }
     }
 
-    @Test fun theExistingIosHealthRouteKeepsItsAdmissionAndCountContract() = withEnrolledDevice { study, storage, upload ->
-        val (_, table, rows) = observations().single { it.first == StudyApi.HEALTH_CONNECT_PATH }
-        eraseCollectedData(study, storage)
-        val response = upload(StudyApi.IOS_PATH + StudyApi.HEALTH_CONNECT_PATH, rows)
-        assertEquals(200, response.status)
-        assertEquals("3", response.contentAsString)
-        assertEquals(setOf("fresh"), eventIds(study, table))
+    /** An iPhone uploads only through its own sources' routes: the Android-shaped iOS routes are gone and store nothing. */
+    @Test fun theRetiredAndroidShapedIosRoutesAreNotServed() = withEnrolledDevice { study, _, upload ->
+        val (_, healthTable, rows) = observations().single { it.first == StudyApi.HEALTH_CONNECT_PATH }
+        val connectivity = pointRoutes().single { it.module == AndroidCollectionSource.CONNECTIVITY }
+        for ((path, table, body) in listOf(
+            Triple(StudyApi.IOS_PATH + StudyApi.HEALTH_CONNECT_PATH, healthTable, rows),
+            Triple(StudyApi.IOS_PATH + connectivity.path, connectivity.table, listOf<Any>(connectivity.payload("fresh", OffsetDateTime.now()))),
+        )) {
+            assertEquals(path, 404, upload(path, body).status)
+            assertEquals(emptySet<String>(), eventIds(study, table))
+        }
     }
 
     @Test fun countOnlyPointRoutesNeverAcknowledgeARowTheCutoffFiltered() = assertCountedPointRoutes(pointRoutes())
 
-    @Test fun countOnlyResearchIosDeviceRoutesRefuseFilteredRowsWithoutClearingTheirQueue() {
-        val connectivity = pointRoutes().single { it.module == CollectionModuleId.CONNECTIVITY_STATE }
-        assertCountedPointRoutes(listOf(
-            connectivity.copy(path = StudyApi.IOS_PATH + connectivity.path),
-            PointRoute(CollectionModuleId.BATTERY_TELEMETRY, StudyApi.IOS_PATH + StudyApi.BATTERY_PATH, "battery_telemetry",
-                mapOf("levelPercent" to 80, "chargingState" to "DISCHARGING"), idColumn = "sample_id"),
-        ))
+    /**
+     * Each iOS source's own route judges its rows by the erasure cutoff: a batch with a row observed before it is refused
+     * recoverably and stores nothing, and a row observed after it is stored once however often it is resent.
+     */
+    @Test fun iosSourceRoutesRefuseRowsBeforeTheErasureCutoffWithoutClearingTheirQueue() {
+        val sources = IosSourceTables.BY_SOURCE.keys
+        withEnrolledDevice(collection = emptySet(), iosCollection = sources) { study, storage, upload ->
+            val now = OffsetDateTime.now()
+            val old = sources.associateWith { IosSourceRecordFixtures.record(it, now.minusHours(1)) }
+            val fresh = sources.associateWith { IosSourceRecordFixtures.record(it, now.plusHours(1)) }
+            fun path(source: IosCollectionSource) = requireNotNull(source.uploadPath).substringAfter("/participant/{participantId}")
+            for (source in sources) assertEquals(source.id, 200, upload(path(source), listOf(old.getValue(source))).status)
+            eraseCollectedData(study, storage)
+            for (source in sources) {
+                val table = IosSourceTables.BY_SOURCE.getValue(source).name
+                assertRecoverableRefusal(upload(path(source), listOf(old.getValue(source), fresh.getValue(source))))
+                assertEquals(source.id, emptySet<String>(), eventIds(study, table, "record_id"))
+                assertRecoverableRefusal(upload(path(source), listOf(old.getValue(source))))
+                repeat(2) { assertReceipt(upload(path(source), listOf(fresh.getValue(source))), fresh.getValue(source).recordId) }
+                assertEquals(source.id, setOf(fresh.getValue(source).recordId.toString()), eventIds(study, table, "record_id"))
+            }
+        }
     }
 
     @Test fun androidBatteryRouteHoldsDisputedRowsAndAcknowledgesOnlyProvenIdentities() =
-        withEnrolledDevice(setOf(CollectionModuleId.BATTERY_TELEMETRY)) { study, storage, upload ->
+        withEnrolledDevice(setOf(AndroidCollectionSource.BATTERY)) { study, storage, upload ->
             val now = OffsetDateTime.now().withNano(999_999_500)
             val freshId = UUID.randomUUID()
             val fresh = BatterySample(freshId.toString(), now.plusHours(1), "UTC", 80, BatteryChargingState.DISCHARGING,
@@ -210,7 +236,7 @@ class AggregateErasureCutoffIngestTest : ServerSweepTestFixture() {
         }
 
     @Test fun androidUsageAndSensorReceiptsHoldClockDisputesButStillDiscardAnUnauthorizedModule() = withEnrolledDevice(
-        setOf(CollectionModuleId.USAGE_EVENTS, SensorCollectionModules.moduleFor(AndroidSensorType.accelerometer)),
+        setOf(AndroidCollectionSource.USAGE_EVENTS, AndroidCollectionSource.forSensor(AndroidSensorType.accelerometer)),
     ) { study, storage, upload ->
         val now = OffsetDateTime.now()
         val usage = ChronicleUsageEvent(study, participant, "example.app", "Move to Foreground", timestamp = now.plusHours(1),
@@ -334,26 +360,26 @@ class AggregateErasureCutoffIngestTest : ServerSweepTestFixture() {
     }
 
     private data class PointRoute(
-        val module: CollectionModuleId, val path: String, val table: String, val fields: Map<String, Any>, val idColumn: String = "event_id",
+        val module: AndroidCollectionSource, val path: String, val table: String, val fields: Map<String, Any>, val idColumn: String = "event_id",
     ) {
         fun payload(id: String, timestamp: OffsetDateTime): Map<String, Any> =
             fields + mapOf("id" to id, "timestamp" to timestamp.toString(), "timezone" to "UTC")
     }
 
     private fun pointRoutes(): List<PointRoute> = listOf(
-        PointRoute(CollectionModuleId.CONNECTIVITY_STATE, StudyApi.CONNECTIVITY_STATE_PATH, "connectivity_state_events",
+        PointRoute(AndroidCollectionSource.CONNECTIVITY, StudyApi.CONNECTIVITY_STATE_PATH, "connectivity_state_events",
             mapOf("eventType" to "SNAPSHOT", "transport" to "WIFI", "connected" to true)),
-        PointRoute(CollectionModuleId.DEVICE_SETTINGS, StudyApi.DEVICE_SETTINGS_PATH, "device_settings", mapOf("darkMode" to true)),
-        PointRoute(CollectionModuleId.INTERACTION_EVENTS, StudyApi.INTERACTION_PATH, "interaction_events",
+        PointRoute(AndroidCollectionSource.DEVICE_SETTINGS, StudyApi.DEVICE_SETTINGS_PATH, "device_settings", mapOf("darkMode" to true)),
+        PointRoute(AndroidCollectionSource.ACCESSIBILITY_INTERACTION, StudyApi.INTERACTION_PATH, "interaction_events",
             mapOf("eventType" to "CLICK", "gridRows" to 4, "gridCols" to 4, "gridRow" to 1, "gridCol" to 1,
                 "elementRole" to "button", "foregroundPackage" to "example.app")),
-        PointRoute(CollectionModuleId.AUDIO_ACTIVITY, StudyApi.AUDIO_ACTIVITY_PATH, "app_audio_activity",
+        PointRoute(AndroidCollectionSource.AUDIO_ACTIVITY, StudyApi.AUDIO_ACTIVITY_PATH, "app_audio_activity",
             mapOf("eventType" to "SNAPSHOT", "audioActive" to true)),
-        PointRoute(CollectionModuleId.AUDIO_CONTENT, StudyApi.AUDIO_CONTENT_PATH, "app_audio_content",
+        PointRoute(AndroidCollectionSource.AUDIO_CONTENT, StudyApi.AUDIO_CONTENT_PATH, "app_audio_content",
             mapOf("audioPackage" to "example.app")),
-        PointRoute(CollectionModuleId.NOTIFICATION_ACTIVITY, StudyApi.NOTIFICATION_ACTIVITY_PATH, "notification_activity",
+        PointRoute(AndroidCollectionSource.NOTIFICATION_ACTIVITY, StudyApi.NOTIFICATION_ACTIVITY_PATH, "notification_activity",
             mapOf("eventType" to "POSTED", "packageName" to "example.app")),
-        PointRoute(CollectionModuleId.ACTIVITY_RECOGNITION, StudyApi.ACTIVITY_RECOGNITION_PATH, "activity_recognition_events",
+        PointRoute(AndroidCollectionSource.ACTIVITY_RECOGNITION, StudyApi.ACTIVITY_RECOGNITION_PATH, "activity_recognition_events",
             mapOf("activityType" to "STILL", "confidence" to 80)),
     )
 
@@ -379,28 +405,38 @@ class AggregateErasureCutoffIngestTest : ServerSweepTestFixture() {
         )
     }
 
+    /** An enrolled device that decided on [collection] (an Android phone) or on [iosCollection] (an iPhone). */
     private fun withEnrolledDevice(
-        collection: Set<CollectionModuleId> = setOf(
-            CollectionModuleId.APP_NETWORK_USAGE, CollectionModuleId.HEALTH_CONNECT, CollectionModuleId.SLEEP,
+        collection: Set<AndroidCollectionSource> = setOf(
+            AndroidCollectionSource.APP_NETWORK_USAGE, AndroidCollectionSource.HEALTH_CONNECT, AndroidCollectionSource.SLEEP_SEGMENTS,
         ),
+        iosCollection: Set<IosCollectionSource> = emptySet(),
         test: (UUID, StorageResolver, (String, List<Any>) -> MockHttpServletResponse) -> Unit,
     ) {
         val study = UUID.randomUUID()
         seed(study, participant, setOf(StudyFeature.CHRONICLE_DATA_COLLECTION))
-        val setting = AndroidDataCollectionSetting(settingsVersion = 2, modules = collection.associateWith { module ->
-            val defaults = CollectionDefaults.moduleSetting(module, enabled = true)
-            if (module == CollectionModuleId.HEALTH_CONNECT) defaults.copy(healthConnectRecordTypes = setOf(HealthConnectRecordType.STEPS))
+        val setting = CollectionSettings(android = AndroidCollectionSection(collection.associateWith { module ->
+            val defaults = AndroidSourceSetting.defaultFor(module).withEnabled(true)
+            if (module == AndroidCollectionSource.HEALTH_CONNECT) defaults.copy(healthConnectRecordTypes = setOf(HealthConnectRecordType.STEPS))
             else defaults
-        })
+        }), ios = IosCollectionSection(iosCollection.associateWith { IosSourceSetting.defaultFor(it).withEnabled(true) }),
+            settingsVersion = 2)
         postgres.createConnection("").use { connection ->
             connection.prepareStatement("UPDATE studies SET settings = ?::jsonb WHERE study_id = ?").use {
                 it.setString(1, mapper.writeValueAsString(StudySettings(mapOf(StudySettingType.DataCollection to setting))))
                 it.setObject(2, study)
                 assertEquals(1, it.executeUpdate())
             }
+            val decision = if (iosCollection.isEmpty()) {
+                AndroidCollectionAcknowledgment(flavour = AndroidFlavour.research, collection, OffsetDateTime.now(),
+                    settingsVersion = setting.settingsVersion, decisionSeq = 1)
+            } else {
+                require(collection.isEmpty()) { "A device decides on one platform's sources" }
+                IosCollectionAcknowledgment(build = IosBuild.research, iosCollection, OffsetDateTime.now(),
+                    settingsVersion = setting.settingsVersion, decisionSeq = 1)
+            }
             seedCollectionDecision(connection, study, participant, RandomDeviceIdUtils.deriveRandomDeviceId(study, participant, sourceDevice),
-                UUID.randomUUID(), CollectionAcknowledgment(collection, OffsetDateTime.now(), settingsVersion = setting.settingsVersion,
-                    decisionSeq = 1))
+                UUID.randomUUID(), decision)
         }
         val configs = ChronicleContractTestSchema.storageConfigurations(postgres, maximumPoolSize = 4)
         TestSecurityUtils.setupSecurityContext()
@@ -470,7 +506,9 @@ class AggregateErasureCutoffIngestTest : ServerSweepTestFixture() {
             healthMetricsUploadService = HealthMetricsUploadService(storage),
             connectivityStateEventsUploadService = ConnectivityStateEventsUploadService(storage),
             appNetworkUsageUploadService = AppNetworkUsageUploadService(storage), deviceSettingsUploadService = DeviceSettingsUploadService(storage),
-            uploadDiagnosticsUploadService = UploadDiagnosticsUploadService(storage), appDataUploadService = AppDataUploadService(storage, mock()),
+            uploadDiagnosticsUploadService = UploadDiagnosticsUploadService(storage),
+            iosSourceUploadServices = com.openlattice.chronicle.services.upload.IosSourceUploadServices(storage),
+            appDataUploadService = AppDataUploadService(storage, mock()),
             downloadService = mock(), enrollmentManager = enrollment, authorizationManager = authorization, auditingManager = mock(),
             auditService = mock(), studySettingsAuditService = mock(),
             participantCollectionAcknowledgmentService = ParticipantCollectionAcknowledgmentService(storage),

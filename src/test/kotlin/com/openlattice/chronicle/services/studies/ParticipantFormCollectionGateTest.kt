@@ -1,8 +1,9 @@
 package com.openlattice.chronicle.services.studies
 
+import com.openlattice.chronicle.collection.AndroidFlavour
+import com.openlattice.chronicle.collection.AndroidCollectionAcknowledgment
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.geekbeast.mappers.mappers.ObjectMappers
-import com.openlattice.chronicle.collection.CollectionAcknowledgment
-import com.openlattice.chronicle.collection.CollectionModuleId
 import com.openlattice.chronicle.collection.ConsentTrigger
 import com.openlattice.chronicle.exceptions.CollectionUnavailableException
 import com.openlattice.chronicle.exceptions.StudyNotFoundException
@@ -61,7 +62,7 @@ class ParticipantFormCollectionGateTest {
             val study = db.newStudy(required = true, settingsVersion = 1)
             val device = UUID.randomUUID()
             val key = UUID.randomUUID()
-            val module = CollectionModuleId.BATTERY_TELEMETRY
+            val module = AndroidCollectionSource.BATTERY
             val forms = participantFormAccessServiceForTest(storageResolver)
             val code = forms.createAccessCode(study, PARTICIPANT_ID,
                 com.openlattice.chronicle.participantaccess.ParticipantFormKind.TIME_USE_DIARY, null, null, null,
@@ -69,8 +70,8 @@ class ParticipantFormCollectionGateTest {
             val session = checkNotNull(forms.exchangeAccessCode(code.accessCode))
             val scope = checkNotNull(forms.resolveSession(session.rawSessionToken, session.response.csrfToken, true))
             postgres.createConnection("").use { connection ->
-                db.seedDecision(connection, study, device, key, CollectionAcknowledgment(emptySet(), OffsetDateTime.now(),
-                    setOf(module), settingsVersion = 1, trigger = ConsentTrigger.SETTINGS_CHANGE))
+                db.seedDecision(connection, study, device, key, AndroidCollectionAcknowledgment(flavour = AndroidFlavour.research, emptySet(),
+                    OffsetDateTime.now(), setOf(module), settingsVersion = 1, trigger = ConsentTrigger.SETTINGS_CHANGE))
             }
             org.junit.Assert.assertNull(forms.resolveSession(session.rawSessionToken, session.response.csrfToken, true))
             val probe = UUID.randomUUID()
@@ -81,8 +82,8 @@ class ParticipantFormCollectionGateTest {
             }
             assertFalse(db.probeExists(probe))
             postgres.createConnection("").use { connection ->
-                db.seedDecision(connection, study, device, key, CollectionAcknowledgment(setOf(module), OffsetDateTime.now(),
-                    settingsVersion = 1, trigger = ConsentTrigger.SETTINGS_CHANGE))
+                db.seedDecision(connection, study, device, key, AndroidCollectionAcknowledgment(flavour = AndroidFlavour.research, setOf(module),
+                    OffsetDateTime.now(), settingsVersion = 1, trigger = ConsentTrigger.SETTINGS_CHANGE))
             }
             org.junit.Assert.assertNotNull(forms.resolveSession(session.rawSessionToken, session.response.csrfToken, true))
         } finally {
@@ -96,7 +97,7 @@ class ParticipantFormCollectionGateTest {
             val study = db.newStudy(required = true, settingsVersion = 1, sharedDevices = true)
             val device = UUID.randomUUID()
             val key = UUID.randomUUID()
-            val module = CollectionModuleId.BATTERY_TELEMETRY
+            val module = AndroidCollectionSource.BATTERY
             val forms = participantFormAccessServiceForTest(storageResolver)
             fun researcherCode(kind: ParticipantFormKind) = forms.createAccessCode(study, PARTICIPANT_ID, kind, null, null,
                 null, ParticipantAccessCodeIssuerType.RESEARCHER, "consent-test")
@@ -104,8 +105,8 @@ class ParticipantFormCollectionGateTest {
                 ParticipantFormKind.TIME_USE_DIARY, null, null, null, ParticipantAccessCodeIssuerType.DEVICE, "device:$key")))
             val issuedBeforeDecline = researcherCode(ParticipantFormKind.TIME_USE_DIARY)
             postgres.createConnection("").use { connection ->
-                db.seedDecision(connection, study, device, key, CollectionAcknowledgment(emptySet(), OffsetDateTime.now(),
-                    setOf(module), settingsVersion = 1, trigger = ConsentTrigger.SETTINGS_CHANGE))
+                db.seedDecision(connection, study, device, key, AndroidCollectionAcknowledgment(flavour = AndroidFlavour.research, emptySet(),
+                    OffsetDateTime.now(), setOf(module), settingsVersion = 1, trigger = ConsentTrigger.SETTINGS_CHANGE))
             }
             assertThrows(CollectionUnavailableException::class.java) { researcherCode(ParticipantFormKind.TIME_USE_DIARY) }
             assertThrows(CollectionUnavailableException::class.java) { deviceCodes() }
@@ -119,8 +120,8 @@ class ParticipantFormCollectionGateTest {
             assertThrows(CollectionUnavailableException::class.java) { researcherCode(ParticipantFormKind.APP_USAGE) }
 
             postgres.createConnection("").use { connection ->
-                db.seedDecision(connection, study, device, key, CollectionAcknowledgment(setOf(module), OffsetDateTime.now(),
-                    settingsVersion = 1, trigger = ConsentTrigger.SETTINGS_CHANGE))
+                db.seedDecision(connection, study, device, key, AndroidCollectionAcknowledgment(flavour = AndroidFlavour.research, setOf(module),
+                    OffsetDateTime.now(), settingsVersion = 1, trigger = ConsentTrigger.SETTINGS_CHANGE))
             }
             org.junit.Assert.assertNotNull(forms.exchangeAccessCode(issuedBeforeDecline.accessCode))
             org.junit.Assert.assertNotNull(forms.exchangeAccessCode(researcherCode(ParticipantFormKind.TIME_USE_DIARY).accessCode))
@@ -135,7 +136,7 @@ class ParticipantFormCollectionGateTest {
     @Test fun participantFormGateFollowsTheLatestDecisionAcrossEnrollments() {
         com.openlattice.chronicle.controllers.TestSecurityUtils.setupSecurityContext()
         try {
-            val module = CollectionModuleId.BATTERY_TELEMETRY
+            val module = AndroidCollectionSource.BATTERY
             for (declineFirst in listOf(true, false)) {
                 val study = db.newStudy(required = true, settingsVersion = 1)
                 val forms = participantFormAccessServiceForTest(storageResolver)
@@ -143,8 +144,8 @@ class ParticipantFormCollectionGateTest {
                 listOf(declineFirst, !declineFirst).forEachIndexed { index, declined ->
                     postgres.createConnection("").use { connection ->
                         db.seedDecision(connection, study, UUID.randomUUID(), if (index == 1) laterKey else UUID.randomUUID(),
-                            CollectionAcknowledgment(if (declined) emptySet() else setOf(module), OffsetDateTime.now(),
-                                if (declined) setOf(module) else emptySet(), settingsVersion = 1,
+                            AndroidCollectionAcknowledgment(flavour = AndroidFlavour.research, if (declined) emptySet() else setOf(module),
+                                OffsetDateTime.now(), if (declined) setOf(module) else emptySet(), settingsVersion = 1,
                                 trigger = if (declined) ConsentTrigger.SETTINGS_CHANGE else ConsentTrigger.ENROLLMENT))
                     }
                 }

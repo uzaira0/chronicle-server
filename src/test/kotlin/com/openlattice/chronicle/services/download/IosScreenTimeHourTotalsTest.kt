@@ -197,7 +197,7 @@ class IosScreenTimeHourTotalsTest {
     fun `the export carries the hour totals and every new column`() {
         insert(deviceHour(HOUR.plusMinutes(40), 900, 3))
         insert(Row("categoryHour", HOUR.plusMinutes(40), 420, category = "Social", model = "iPhone"))
-        val sql = DataDownloadService.collectionDataSql(ParticipantDataType.IOSScreenTime, filterParticipants = true)
+        val sql = DataDownloadService.collectionDataSql(ParticipantDataType.IosScreenTime, filterParticipants = true)
         val exported = connection().use { connection ->
             connection.prepareStatement(sql).use { ps ->
                 var index = DataDownloadService.bindDownloadScope(ps, studyId, setOf(PARTICIPANT))
@@ -242,7 +242,7 @@ class IosScreenTimeHourTotalsTest {
         insert(Row("application", HOUR.plusMinutes(40), 500, bundle = "com.example.app"))
 
         assertEquals(listOf(300.0, 200.0), deltas().map { it.usage })
-        val sql = DataDownloadService.collectionDataSql(ParticipantDataType.IOSScreenTime, filterParticipants = true)
+        val sql = DataDownloadService.collectionDataSql(ParticipantDataType.IosScreenTime, filterParticipants = true)
         val exported = connection().use { connection ->
             connection.prepareStatement(sql).use { ps ->
                 var index = DataDownloadService.bindDownloadScope(ps, studyId, setOf(PARTICIPANT))

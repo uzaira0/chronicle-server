@@ -81,18 +81,18 @@ class DataDownloadServiceTest {
     @Test
     fun `every dedicated Play collection export uses its bounded physical table`() {
         val expectedTables = mapOf(
-            ParticipantDataType.SensorAvailability to "android_device_sensor_availability",
-            ParticipantDataType.BatteryTelemetry to "battery_telemetry",
-            ParticipantDataType.InteractionEvents to "interaction_events",
-            ParticipantDataType.AudioActivity to "app_audio_activity",
-            ParticipantDataType.AudioContent to "app_audio_content",
-            ParticipantDataType.NotificationActivity to "notification_activity",
-            ParticipantDataType.SleepEvents to "sleep_events",
-            ParticipantDataType.ActivityRecognition to "activity_recognition_events",
-            ParticipantDataType.HealthMetrics to "health_metrics",
-            ParticipantDataType.ConnectivityState to "connectivity_state_events",
-            ParticipantDataType.AppNetworkUsage to "app_network_usage",
-            ParticipantDataType.DeviceSettings to "device_settings",
+            ParticipantDataType.AndroidSensorAvailability to "android_device_sensor_availability",
+            ParticipantDataType.AndroidBattery to "battery_telemetry",
+            ParticipantDataType.AndroidAccessibilityInteraction to "interaction_events",
+            ParticipantDataType.AndroidAudioActivity to "app_audio_activity",
+            ParticipantDataType.AndroidAudioContent to "app_audio_content",
+            ParticipantDataType.AndroidNotificationActivity to "notification_activity",
+            ParticipantDataType.AndroidSleepSegments to "sleep_events",
+            ParticipantDataType.AndroidActivityRecognition to "activity_recognition_events",
+            ParticipantDataType.AndroidHealthConnect to "health_metrics",
+            ParticipantDataType.AndroidConnectivity to "connectivity_state_events",
+            ParticipantDataType.AndroidAppNetworkUsage to "app_network_usage",
+            ParticipantDataType.AndroidDeviceSettings to "device_settings",
         )
 
         expectedTables.forEach { (dataType, table) ->

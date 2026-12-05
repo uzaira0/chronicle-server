@@ -582,6 +582,18 @@
   "auth" : "AUTHENTICATED"
 }, {
   "method" : "GET",
+  "path" : "/chronicle/v3/study/{studyId}/settings/collection/android",
+  "operation" : "StudyController.getAndroidCollectionSettings",
+  "studyPermission" : null,
+  "auth" : "PUBLIC"
+}, {
+  "method" : "GET",
+  "path" : "/chronicle/v3/study/{studyId}/settings/collection/ios",
+  "operation" : "StudyController.getIosCollectionSettings",
+  "studyPermission" : null,
+  "auth" : "PUBLIC"
+}, {
+  "method" : "GET",
   "path" : "/chronicle/v3/study/{studyId}/settings/locks",
   "operation" : "ParticipantFormAccessController.getSettingLocks",
   "studyPermission" : null,
@@ -876,12 +888,6 @@
   "auth" : "AUTHENTICATED"
 }, {
   "method" : "POST",
-  "path" : "/chronicle/v4/study/{studyId}/participant/{participantId}/android/sensors",
-  "operation" : "StudyV4Controller.uploadAndroidSensorDataV4",
-  "studyPermission" : null,
-  "auth" : "AUTHENTICATED"
-}, {
-  "method" : "POST",
   "path" : "/chronicle/v4/study/{studyId}/participant/{participantId}/android/sensors/availability",
   "operation" : "StudyV4Controller.reportAndroidSensorAvailabilityV4",
   "studyPermission" : null,
@@ -925,31 +931,55 @@
 }, {
   "method" : "POST",
   "path" : "/chronicle/v4/study/{studyId}/participant/{participantId}/ios/battery",
-  "operation" : "StudyV4Controller.uploadIosBatteryTelemetry",
+  "operation" : "StudyV4Controller.uploadIosBatteryV4",
   "studyPermission" : null,
   "auth" : "AUTHENTICATED"
 }, {
   "method" : "POST",
   "path" : "/chronicle/v4/study/{studyId}/participant/{participantId}/ios/collection-ack",
-  "operation" : "StudyV4Controller.reportCollectionAcknowledgmentV4",
+  "operation" : "StudyV4Controller.reportCollectionAcknowledgmentIosV4",
   "studyPermission" : null,
   "auth" : "AUTHENTICATED"
 }, {
   "method" : "POST",
-  "path" : "/chronicle/v4/study/{studyId}/participant/{participantId}/ios/connectivity-state",
-  "operation" : "StudyV4Controller.uploadIosConnectivityStateEvents",
+  "path" : "/chronicle/v4/study/{studyId}/participant/{participantId}/ios/motion-activity",
+  "operation" : "StudyV4Controller.uploadIosMotionActivityV4",
   "studyPermission" : null,
   "auth" : "AUTHENTICATED"
 }, {
   "method" : "POST",
-  "path" : "/chronicle/v4/study/{studyId}/participant/{participantId}/ios/health-connect",
-  "operation" : "StudyV4Controller.uploadIosHealthMetrics",
+  "path" : "/chronicle/v4/study/{studyId}/participant/{participantId}/ios/network-path",
+  "operation" : "StudyV4Controller.uploadIosNetworkPathV4",
+  "studyPermission" : null,
+  "auth" : "AUTHENTICATED"
+}, {
+  "method" : "POST",
+  "path" : "/chronicle/v4/study/{studyId}/participant/{participantId}/ios/pedometer",
+  "operation" : "StudyV4Controller.uploadIosPedometerV4",
+  "studyPermission" : null,
+  "auth" : "AUTHENTICATED"
+}, {
+  "method" : "POST",
+  "path" : "/chronicle/v4/study/{studyId}/participant/{participantId}/ios/screen-state",
+  "operation" : "StudyV4Controller.uploadIosScreenStateV4",
   "studyPermission" : null,
   "auth" : "AUTHENTICATED"
 }, {
   "method" : "POST",
   "path" : "/chronicle/v4/study/{studyId}/participant/{participantId}/ios/screen-time",
   "operation" : "StudyV4Controller.uploadScreenTimeDataV4",
+  "studyPermission" : null,
+  "auth" : "AUTHENTICATED"
+}, {
+  "method" : "POST",
+  "path" : "/chronicle/v4/study/{studyId}/participant/{participantId}/ios/sound-classification",
+  "operation" : "StudyV4Controller.uploadIosSoundClassificationV4",
+  "studyPermission" : null,
+  "auth" : "AUTHENTICATED"
+}, {
+  "method" : "POST",
+  "path" : "/chronicle/v4/study/{studyId}/participant/{participantId}/ios/user-identification",
+  "operation" : "StudyV4Controller.uploadIosUserIdentificationV4",
   "studyPermission" : null,
   "auth" : "AUTHENTICATED"
 }, {
@@ -1530,6 +1560,18 @@
   "auth" : "DENY"
 }, {
   "method" : "GET",
+  "path" : "/v3/study/{studyId}/settings/collection/android",
+  "operation" : "StudyController.getAndroidCollectionSettings",
+  "studyPermission" : null,
+  "auth" : "DENY"
+}, {
+  "method" : "GET",
+  "path" : "/v3/study/{studyId}/settings/collection/ios",
+  "operation" : "StudyController.getIosCollectionSettings",
+  "studyPermission" : null,
+  "auth" : "DENY"
+}, {
+  "method" : "GET",
   "path" : "/v3/study/{studyId}/settings/locks",
   "operation" : "ParticipantFormAccessController.getSettingLocks",
   "studyPermission" : null,
@@ -1818,12 +1860,6 @@
   "auth" : "DENY"
 }, {
   "method" : "POST",
-  "path" : "/v4/study/{studyId}/participant/{participantId}/android/sensors",
-  "operation" : "StudyV4Controller.uploadAndroidSensorDataV4",
-  "studyPermission" : null,
-  "auth" : "DENY"
-}, {
-  "method" : "POST",
   "path" : "/v4/study/{studyId}/participant/{participantId}/android/sensors/availability",
   "operation" : "StudyV4Controller.reportAndroidSensorAvailabilityV4",
   "studyPermission" : null,
@@ -1867,31 +1903,55 @@
 }, {
   "method" : "POST",
   "path" : "/v4/study/{studyId}/participant/{participantId}/ios/battery",
-  "operation" : "StudyV4Controller.uploadIosBatteryTelemetry",
+  "operation" : "StudyV4Controller.uploadIosBatteryV4",
   "studyPermission" : null,
   "auth" : "DENY"
 }, {
   "method" : "POST",
   "path" : "/v4/study/{studyId}/participant/{participantId}/ios/collection-ack",
-  "operation" : "StudyV4Controller.reportCollectionAcknowledgmentV4",
+  "operation" : "StudyV4Controller.reportCollectionAcknowledgmentIosV4",
   "studyPermission" : null,
   "auth" : "DENY"
 }, {
   "method" : "POST",
-  "path" : "/v4/study/{studyId}/participant/{participantId}/ios/connectivity-state",
-  "operation" : "StudyV4Controller.uploadIosConnectivityStateEvents",
+  "path" : "/v4/study/{studyId}/participant/{participantId}/ios/motion-activity",
+  "operation" : "StudyV4Controller.uploadIosMotionActivityV4",
   "studyPermission" : null,
   "auth" : "DENY"
 }, {
   "method" : "POST",
-  "path" : "/v4/study/{studyId}/participant/{participantId}/ios/health-connect",
-  "operation" : "StudyV4Controller.uploadIosHealthMetrics",
+  "path" : "/v4/study/{studyId}/participant/{participantId}/ios/network-path",
+  "operation" : "StudyV4Controller.uploadIosNetworkPathV4",
+  "studyPermission" : null,
+  "auth" : "DENY"
+}, {
+  "method" : "POST",
+  "path" : "/v4/study/{studyId}/participant/{participantId}/ios/pedometer",
+  "operation" : "StudyV4Controller.uploadIosPedometerV4",
+  "studyPermission" : null,
+  "auth" : "DENY"
+}, {
+  "method" : "POST",
+  "path" : "/v4/study/{studyId}/participant/{participantId}/ios/screen-state",
+  "operation" : "StudyV4Controller.uploadIosScreenStateV4",
   "studyPermission" : null,
   "auth" : "DENY"
 }, {
   "method" : "POST",
   "path" : "/v4/study/{studyId}/participant/{participantId}/ios/screen-time",
   "operation" : "StudyV4Controller.uploadScreenTimeDataV4",
+  "studyPermission" : null,
+  "auth" : "DENY"
+}, {
+  "method" : "POST",
+  "path" : "/v4/study/{studyId}/participant/{participantId}/ios/sound-classification",
+  "operation" : "StudyV4Controller.uploadIosSoundClassificationV4",
+  "studyPermission" : null,
+  "auth" : "DENY"
+}, {
+  "method" : "POST",
+  "path" : "/v4/study/{studyId}/participant/{participantId}/ios/user-identification",
+  "operation" : "StudyV4Controller.uploadIosUserIdentificationV4",
   "studyPermission" : null,
   "auth" : "DENY"
 }, {

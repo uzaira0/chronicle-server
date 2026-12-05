@@ -1,5 +1,10 @@
 package com.openlattice.chronicle.services.delete
 
+import com.openlattice.chronicle.collection.IosCollectionSection
+import com.openlattice.chronicle.collection.AndroidCollectionSection
+import com.openlattice.chronicle.collection.CollectionSettings
+import com.openlattice.chronicle.collection.AndroidSourceSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.codahale.metrics.MetricRegistry
 import com.codahale.metrics.health.HealthCheckRegistry
 import com.geekbeast.jdbc.DataSourceManager
@@ -210,15 +215,15 @@ class RestoreContinuityReconcilerTest {
     fun `restore replays immutable module decisions in their original order`() {
         fixture.seedRestoredOlderState()
         val service = com.openlattice.chronicle.services.studies.ParticipantCollectionAcknowledgmentService(storageResolver)
-        val module = com.openlattice.chronicle.collection.CollectionModuleId.BATTERY_TELEMETRY
+        val module = com.openlattice.chronicle.collection.AndroidCollectionSource.BATTERY
         val acceptedId = UUID.randomUUID()
         val declinedId = UUID.randomUUID()
         bootstrapConnection().use { connection ->
             val settings = com.openlattice.chronicle.study.StudySettings(mapOf(
                 com.openlattice.chronicle.study.StudySettingType.DataCollection to
-                    com.openlattice.chronicle.collection.AndroidDataCollectionSetting(modules = mapOf(
-                        module to com.openlattice.chronicle.collection.CollectionModuleSetting(enabled = true, required = true)), settingsVersion =
-                            1)))
+                    com.openlattice.chronicle.collection.CollectionSettings(android = AndroidCollectionSection(mapOf(
+                        module to com.openlattice.chronicle.collection.AndroidSourceSetting(enabled = true,
+                            required = true))), ios = IosCollectionSection(), settingsVersion = 1)))
             connection.prepareStatement("UPDATE studies SET settings = ?::jsonb, " +
                 "modules = jsonb_build_object(?::text, '{}'::jsonb) WHERE study_id = ?").use {
                 it.setString(1, com.geekbeast.mappers.mappers.ObjectMappers.getJsonMapper().writeValueAsString(settings))

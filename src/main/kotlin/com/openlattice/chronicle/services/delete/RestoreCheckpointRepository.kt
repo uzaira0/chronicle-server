@@ -26,6 +26,11 @@ internal data class RestoreContinuityCheckpoint(
     val purgeCutoffCount: Long,
     val collectionAcknowledgmentCount: Long,
     val createdAt: OffsetDateTime,
+    /**
+     * Captured from a database before V11: the acknowledgment table has no platform column, and the acknowledgments,
+     * published settings and enrollment receipts name collection module ids.
+     */
+    val capturedBeforeSourceIds: Boolean,
 ) {
     val expectedRowCounts: Map<String, Long> = mapOf(
         "withdrawal_requests" to withdrawalReceiptCount,
@@ -106,6 +111,7 @@ public class RestoreCheckpointRepository(
             }
         }
         requireCurrentContract(contractVersion)
+        val capturedBeforeSourceIds = capturedBeforeSourceIds(connection)
         return connection.createStatement().use { statement ->
             statement.executeQuery(
                 "SELECT * FROM chronicle_restore_continuity.checkpoint",
@@ -130,6 +136,7 @@ public class RestoreCheckpointRepository(
                     purgeCutoffCount = resultSet.getLong("purge_cutoff_count"),
                     collectionAcknowledgmentCount = resultSet.getLong("collection_acknowledgment_count"),
                     createdAt = resultSet.getObject("created_at", OffsetDateTime::class.java),
+                    capturedBeforeSourceIds = capturedBeforeSourceIds,
                 )
                 requireCurrentContract(resultSet.getInt("contract_version"))
                 check(!resultSet.next()) { "Restore continuity checkpoint contains multiple authorities" }
@@ -137,6 +144,22 @@ public class RestoreCheckpointRepository(
             }
         }
     }
+
+    private fun capturedBeforeSourceIds(connection: Connection): Boolean =
+        connection.createStatement().use { statement ->
+            statement.executeQuery(
+                """
+                SELECT NOT EXISTS (
+                    SELECT 1 FROM pg_catalog.pg_attribute
+                    WHERE attrelid = '$RECOVERY_SCHEMA.participant_collection_acknowledgment'::regclass
+                      AND attname = 'platform' AND NOT attisdropped
+                )
+                """.trimIndent(),
+            ).use { resultSet ->
+                check(resultSet.next())
+                resultSet.getBoolean(1)
+            }
+        }
 
     private fun countRecoveryRows(connection: Connection, tableName: String): Long {
         require(tableName.matches(Regex("^[a-z_]+$")))

@@ -70,6 +70,11 @@ public open class ParticipantStatsMapstore(hds: HikariDataSource) : AbstractBase
         mergeUsing(connection, ParticipantStats(studyId, participantId, androidLastPing = receiptTime(connection)))
     }
 
+    /** The iOS receipt instant of a source upload other than Screen Time, whose capture days it does not record. */
+    internal fun recordIosPingUsing(connection: Connection, studyId: UUID, participantId: String) {
+        mergeUsing(connection, ParticipantStats(studyId, participantId, iosLastPing = receiptTime(connection)))
+    }
+
     /** iOS receipt instant plus the participant-local capture days of [captures], in the upload owner's transaction. */
     internal fun recordIosUploadUsing(
         connection: Connection,

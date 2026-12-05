@@ -31,7 +31,7 @@ class IosScreenTimeExportDictionaryDocTest {
         val documented = lines.drop(header + 2).takeWhile { it.startsWith("|") }
             .flatMap { row -> Regex("`([a-z_]+)`").findAll(row.split("|")[1]).map { it.groupValues[1] } }
             .toSet()
-        val exported = DataDownloadService.COLLECTION_EXPORTS.getValue(ParticipantDataType.IOSScreenTime)
+        val exported = DataDownloadService.COLLECTION_EXPORTS.getValue(ParticipantDataType.IosScreenTime)
             .table.columns.map { it.name }.toSet()
         assertEquals(exported, documented)
     }

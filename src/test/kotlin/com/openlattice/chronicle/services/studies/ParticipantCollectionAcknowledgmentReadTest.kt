@@ -18,8 +18,8 @@ class ParticipantCollectionAcknowledgmentReadTest : ChronicleServerTests() {
         hds.connection.use { connection ->
             connection.prepareStatement("""
                 INSERT INTO participant_collection_acknowledgment
-                    (id, study_id, participant_id, source_random_device_id, acknowledged_modules, acknowledged_at, decision_seq)
-                VALUES (?, ?, 'history-only', ?, '[]', now(), 1)
+                    (id, platform, build, study_id, participant_id, source_random_device_id, acknowledged_modules, acknowledged_at, decision_seq)
+                VALUES (?, 'android', 'research', ?, 'history-only', ?, '[]', now(), 1)
             """.trimIndent()).use { statement ->
                 for (device in listOf("first-device", "second-device")) {
                     statement.setObject(1, UUID.randomUUID())
@@ -36,7 +36,7 @@ class ParticipantCollectionAcknowledgmentReadTest : ChronicleServerTests() {
         whenever(storage.getPlatformStorage()).thenReturn(reads)
         val entries = ParticipantCollectionAcknowledgmentService(storage).getAcknowledgments(studyId, 10, 0)
         assertEquals(2, entries.size)
-        assertTrue(entries.all { it.currentConsentedModules.isEmpty() })
+        assertTrue(entries.all { it.currentConsentedSources.isEmpty() })
         assertEquals("A history page must not open a transaction and device lock for every row", 1, borrows.get())
     }
 }

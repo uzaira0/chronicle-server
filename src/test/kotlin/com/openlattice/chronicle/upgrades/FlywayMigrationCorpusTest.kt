@@ -1,5 +1,10 @@
 package com.openlattice.chronicle.upgrades
 
+import com.openlattice.chronicle.collection.IosCollectionSection
+import com.openlattice.chronicle.collection.AndroidCollectionSection
+import com.openlattice.chronicle.collection.CollectionSettings
+import com.openlattice.chronicle.collection.AndroidSourceSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.contract.seedCandidate
 
 import com.openlattice.chronicle.authorization.JwtBlocklist
@@ -27,11 +32,8 @@ import com.openlattice.chronicle.authorization.AclKey
 import com.openlattice.chronicle.authorization.AuthorizationManager
 import com.openlattice.chronicle.authorization.Principal
 import com.openlattice.chronicle.authorization.PrincipalType
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
 import com.openlattice.chronicle.collection.AndroidUploadDiagnosticEvent
 import com.openlattice.chronicle.collection.AndroidCaptureHoldReason
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
 import com.openlattice.chronicle.configuration.ChronicleStorageConfiguration
 import com.openlattice.chronicle.data.ParticipationStatus
 import com.openlattice.chronicle.contract.ChronicleContractTestSchema
@@ -2013,9 +2015,9 @@ class FlywayMigrationCorpusTest {
         val executor = Executors.newSingleThreadExecutor()
         var operationId: UUID? = null
         fun setting(version: Int) = ObjectMappers.newJsonMapper().writeValueAsString(StudySettings(mapOf(
-            StudySettingType.DataCollection to AndroidDataCollectionSetting(
-                modules = mapOf(CollectionModuleId.BATTERY_TELEMETRY to CollectionModuleSetting(enabled = true, required = false)),
-                settingsVersion = version,
+            StudySettingType.DataCollection to CollectionSettings(
+                android = AndroidCollectionSection(mapOf(AndroidCollectionSource.BATTERY to AndroidSourceSetting(enabled = true, required = false))),
+                ios = IosCollectionSection(), settingsVersion = version,
             ),
         )))
         try {
@@ -2188,9 +2190,9 @@ class FlywayMigrationCorpusTest {
                     (webhook_id, study_id, url, secret_hash, event_types, created_by)
                     VALUES ('$webhookId', '${fixture.studyId}', 'https://example.org/hook', 'hash', ARRAY['DATA_SUBMITTED'], 'sweep')""") }
                 assertEquals(1, service.enqueueEvent(connection, fixture.studyId, WebhookEventType.DATA_SUBMITTED,
-                    WebhookPayload.DataSubmitted(ParticipantRef.fromParticipantId(fixture.participantId), ParticipantDataType.UsageEvents, 1)))
+                    WebhookPayload.DataSubmitted(ParticipantRef.fromParticipantId(fixture.participantId), ParticipantDataType.AndroidUsageEvents, 1)))
                 if (inFlight) assertEquals(1, service.enqueueEvent(connection, fixture.studyId, WebhookEventType.DATA_SUBMITTED,
-                    WebhookPayload.DataSubmitted(ParticipantRef.fromParticipantId(fixture.participantId), ParticipantDataType.UsageEvents, 2)))
+                    WebhookPayload.DataSubmitted(ParticipantRef.fromParticipantId(fixture.participantId), ParticipantDataType.AndroidUsageEvents, 2)))
             }
             service.dispatchPendingDeliveries()
             if (inFlight) {
@@ -4387,21 +4389,16 @@ class FlywayMigrationCorpusTest {
     fun testConcurrentDataCollectionUpdatesReceiveDistinctLockedRevisions() {
         val studyId = UUID.randomUUID()
         val initialSettings = StudySettings(
-            mapOf(StudySettingType.DataCollection to AndroidDataCollectionSetting(settingsVersion = 1)),
+            mapOf(StudySettingType.DataCollection to CollectionSettings(android = AndroidCollectionSection(emptyMap()),
+                ios = IosCollectionSection(), settingsVersion = 1)),
         )
         val competingSettings = listOf(
-            AndroidDataCollectionSetting(
-                modules = mapOf(
-                    CollectionModuleId.BATTERY_TELEMETRY to CollectionModuleSetting(enabled = false),
-                ),
-                settingsVersion = 99,
-            ),
-            AndroidDataCollectionSetting(
-                modules = mapOf(
-                    CollectionModuleId.USAGE_EVENTS to CollectionModuleSetting(enabled = false),
-                ),
-                settingsVersion = 99,
-            ),
+            CollectionSettings(android = AndroidCollectionSection(mapOf(
+                    AndroidCollectionSource.BATTERY to AndroidSourceSetting(enabled = false),
+                )), ios = IosCollectionSection(), settingsVersion = 99),
+            CollectionSettings(android = AndroidCollectionSection(mapOf(
+                    AndroidCollectionSource.USAGE_EVENTS to AndroidSourceSetting(enabled = false),
+                )), ios = IosCollectionSection(), settingsVersion = 99),
         )
         val ready = CountDownLatch(competingSettings.size)
         val release = CountDownLatch(1)
@@ -4437,14 +4434,12 @@ class FlywayMigrationCorpusTest {
     fun testUnrelatedSettingDeltaPreservesDataCollectionCommittedWhileWaitingForLock() {
         val studyId = UUID.randomUUID()
         val initialSettings = StudySettings(
-            mapOf(StudySettingType.DataCollection to AndroidDataCollectionSetting(settingsVersion = 1)),
+            mapOf(StudySettingType.DataCollection to CollectionSettings(android = AndroidCollectionSection(emptyMap()),
+                ios = IosCollectionSection(), settingsVersion = 1)),
         )
-        val committedDataCollection = AndroidDataCollectionSetting(
-            modules = mapOf(
-                CollectionModuleId.BATTERY_TELEMETRY to CollectionModuleSetting(enabled = false),
-            ),
-            settingsVersion = 99,
-        )
+        val committedDataCollection = CollectionSettings(android = AndroidCollectionSection(mapOf(
+                AndroidCollectionSource.BATTERY to AndroidSourceSetting(enabled = false),
+            )), ios = IosCollectionSection(), settingsVersion = 99)
         val sensorDelta = SurveySettings(appUsageThresholdInSeconds = 42)
         val updateLocked = CountDownLatch(1)
         val releaseUpdate = CountDownLatch(1)
@@ -4493,19 +4488,13 @@ class FlywayMigrationCorpusTest {
     @Test
     fun testImmutableRevisionConflictRollsBackStudySettingsUpdate() {
         val studyId = UUID.randomUUID()
-        val initial = AndroidDataCollectionSetting(settingsVersion = 1)
-        val reservedRevision = AndroidDataCollectionSetting(
-            modules = mapOf(
-                CollectionModuleId.BATTERY_TELEMETRY to CollectionModuleSetting(enabled = true),
-            ),
-            settingsVersion = 2,
-        )
-        val conflictingUpdate = AndroidDataCollectionSetting(
-            modules = mapOf(
-                CollectionModuleId.USAGE_EVENTS to CollectionModuleSetting(enabled = true),
-            ),
-            settingsVersion = 2,
-        )
+        val initial = CollectionSettings(android = AndroidCollectionSection(emptyMap()), ios = IosCollectionSection(), settingsVersion = 1)
+        val reservedRevision = CollectionSettings(android = AndroidCollectionSection(mapOf(
+                AndroidCollectionSource.BATTERY to AndroidSourceSetting(enabled = true),
+            )), ios = IosCollectionSection(), settingsVersion = 2)
+        val conflictingUpdate = CollectionSettings(android = AndroidCollectionSection(mapOf(
+                AndroidCollectionSource.USAGE_EVENTS to AndroidSourceSetting(enabled = true),
+            )), ios = IosCollectionSection(), settingsVersion = 2)
 
         try {
             studyFixture.insertStudySettings(
@@ -4554,7 +4543,7 @@ class FlywayMigrationCorpusTest {
 
     private fun persistLockedDataCollectionUpdate(
         studyId: UUID,
-        requested: AndroidDataCollectionSetting,
+        requested: CollectionSettings,
         beforeCommit: () -> Unit = {},
     ): Int = getConnection().use { connection ->
         connection.autoCommit = false
@@ -4573,7 +4562,7 @@ class FlywayMigrationCorpusTest {
             beforeCommit()
             connection.commit()
             val persisted = lockedUpdate.stampedStudy.settings
-                ?.get(StudySettingType.DataCollection) as AndroidDataCollectionSetting
+                ?.get(StudySettingType.DataCollection) as CollectionSettings
             persisted.settingsVersion
         } catch (exception: Exception) {
             connection.rollback()
@@ -4613,7 +4602,7 @@ class FlywayMigrationCorpusTest {
         }
     }
 
-    private fun loadPersistedDataCollectionSettings(studyId: UUID): AndroidDataCollectionSetting =
+    private fun loadPersistedDataCollectionSettings(studyId: UUID): CollectionSettings =
         getConnection().use { connection ->
             connection.prepareStatement("SELECT settings FROM studies WHERE study_id = ?").use { statement ->
                 statement.setObject(1, studyId)
@@ -4621,7 +4610,7 @@ class FlywayMigrationCorpusTest {
                     assertTrue(resultSet.next())
                     ObjectMappers.getJsonMapper()
                         .readValue(resultSet.getString(1), StudySettings::class.java)
-                        .getValue(StudySettingType.DataCollection) as AndroidDataCollectionSetting
+                        .getValue(StudySettingType.DataCollection) as CollectionSettings
                 }
             }
         }
@@ -5458,10 +5447,10 @@ class FlywayMigrationCorpusTest {
             connection,
             """
             INSERT INTO participant_collection_acknowledgment (
-                id, study_id, participant_id, source_random_device_id, acknowledged_modules,
+                id, platform, build, study_id, participant_id, source_random_device_id, acknowledged_modules,
                 acknowledged_at, settings_version, disclosure_version, manifest_digest,
                 evidence_access_code_id, evidence_api_key_id, decision_seq
-            ) VALUES (?, ?, ?, ?, '[]'::jsonb, now(), 1, 'v1', ?, ?, ?, 1)
+            ) VALUES (?, 'android', 'research', ?, ?, ?, '[]'::jsonb, now(), 1, 'v1', ?, ?, ?, 1)
             """.trimIndent(),
         ) { statement ->
             statement.setObject(1, fixture.acknowledgmentId)

@@ -58,7 +58,7 @@ public open class SecurityFilterRegistrationsPod(
     public fun requestFilterRegistration(
         metricsAuthenticationFilter: MetricsAuthenticationFilter,
         preAuthenticationRateLimitFilter: PreAuthenticationRateLimitFilter? = null,
-        @Qualifier("mobileApiSignatureFilter") mobileApiSignatureFilter: Filter? = null,
+        @Qualifier("mobileApiRequestFilter") mobileApiRequestFilter: Filter? = null,
         @Qualifier("corsValidationFilter") corsValidationFilter: Filter? = null,
         @Qualifier("rateLimitFilter") rateLimitFilter: Filter? = null,
         @Value("\${RELEASE_VERSION:}") release: String = "",
@@ -83,15 +83,15 @@ public open class SecurityFilterRegistrationsPod(
             http.addFilterBefore(filter, MetricsAuthenticationFilter::class.java)
         }
 
-        // Mobile bootstrap endpoints may be permitAll(), so request signing must run
+        // Mobile bootstrap endpoints may be permitAll(), so enrollment authentication must run
         // before API-key/JWT authentication and before controller deserialization.
-        mobileApiSignatureFilter?.let { filter ->
+        mobileApiRequestFilter?.let { filter ->
             http.addFilterBefore(filter, BearerTokenAuthenticationFilter::class.java)
         }
 
         // Validated API-key/JWT identities must be available before bucketing phones behind SNAT.
         rateLimitFilter?.let { filter ->
-            http.addFilterBefore(filter, rateLimitFilterAnchor(mobileApiSignatureFilter))
+            http.addFilterBefore(filter, rateLimitFilterAnchor(mobileApiRequestFilter))
         }
     }
 

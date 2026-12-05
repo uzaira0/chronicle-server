@@ -1,8 +1,10 @@
 package com.openlattice.chronicle.controllers
 
+import com.openlattice.chronicle.collection.IosCollectionSection
+import com.openlattice.chronicle.collection.AndroidCollectionSection
+import com.openlattice.chronicle.collection.CollectionSettings
 import com.openlattice.chronicle.services.studies.ensureParticipantPolicyMutable
 
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
 import com.openlattice.chronicle.data.ParticipationStatus
 import com.openlattice.chronicle.services.participantaccess.EnrollmentDisclosureActivity
 import com.openlattice.chronicle.study.StudyParticipantPolicy
@@ -93,8 +95,10 @@ class StudyParticipantPolicyImmutabilityTest {
     @Test
     fun `disclosure settings cannot cross a live replay safe enrollment receipt`() {
         val fixture = databaseFixture(hasActiveEnrollment = false, hasPendingEnrollment = true)
-        val prior = settings(priorPolicy, AndroidDataCollectionSetting(settingsVersion = 1))
-        val changed = settings(priorPolicy, AndroidDataCollectionSetting(settingsVersion = 2))
+        val prior = settings(priorPolicy, CollectionSettings(android = AndroidCollectionSection(emptyMap()), ios = IosCollectionSection(),
+            settingsVersion = 1))
+        val changed = settings(priorPolicy, CollectionSettings(android = AndroidCollectionSection(emptyMap()), ios = IosCollectionSection(),
+            settingsVersion = 2))
 
         assertThrows(ResponseStatusException::class.java) {
             ensureParticipantPolicyMutable(fixture.connection, studyId, prior, changed)
@@ -106,7 +110,7 @@ class StudyParticipantPolicyImmutabilityTest {
         val connection = mock<Connection>()
         val prior = settings(
             priorPolicy,
-            collection = AndroidDataCollectionSetting(settingsVersion = 4),
+            collection = CollectionSettings(android = AndroidCollectionSection(emptyMap()), ios = IosCollectionSection(), settingsVersion = 4),
         )
         val downgraded = settings(
             priorPolicy,
@@ -141,7 +145,7 @@ class StudyParticipantPolicyImmutabilityTest {
 
     private fun settings(
         policy: StudyParticipantPolicy,
-        collection: AndroidDataCollectionSetting? = null,
+        collection: CollectionSettings? = null,
     ): StudySettings = StudySettings(
         buildMap {
             put(StudySettingType.ParticipantPolicy, policy)

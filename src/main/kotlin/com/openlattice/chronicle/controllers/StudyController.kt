@@ -9,9 +9,7 @@ import com.openlattice.chronicle.android.AndroidDeviceSensorAvailability
 import com.openlattice.chronicle.android.AndroidSensorSample
 import com.openlattice.chronicle.android.ChronicleData
 import com.openlattice.chronicle.android.ChronicleUsageEvent
-import com.openlattice.chronicle.android.ChronicleUsageEventType
 import com.openlattice.chronicle.android.UploadReceipt
-import com.openlattice.chronicle.android.fromInteractionType
 import com.openlattice.chronicle.auditing.AuditEventType
 import com.openlattice.chronicle.audit.AuditService
 import com.openlattice.chronicle.audit.logWithContext
@@ -39,12 +37,25 @@ import com.openlattice.chronicle.collection.AndroidNotificationActivityEvent
 import com.openlattice.chronicle.collection.AndroidSleepEvent
 import com.openlattice.chronicle.collection.AndroidUploadDiagnosticEvent
 import com.openlattice.chronicle.collection.BatterySample
-import com.openlattice.chronicle.collection.CollectionAcknowledgment
+import com.openlattice.chronicle.collection.AndroidCollectionAcknowledgment
+import com.openlattice.chronicle.collection.AndroidCollectionSettings
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.CollectionAcknowledgmentEntry
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.CollectionPlatform
+import com.openlattice.chronicle.collection.CollectionSource
+import com.openlattice.chronicle.collection.IosBatteryEvent
+import com.openlattice.chronicle.collection.IosCollectionAcknowledgment
+import com.openlattice.chronicle.collection.IosCollectionSettings
+import com.openlattice.chronicle.collection.IosCollectionSource
+import com.openlattice.chronicle.collection.IosMotionActivitySample
+import com.openlattice.chronicle.collection.IosNetworkPathEvent
+import com.openlattice.chronicle.collection.IosPedometerBin
+import com.openlattice.chronicle.collection.IosScreenStateEvent
+import com.openlattice.chronicle.collection.IosSoundClassificationWindow
+import com.openlattice.chronicle.collection.IosSourceRecord
+import com.openlattice.chronicle.collection.IosUserIdentificationPrompt
+import com.openlattice.chronicle.collection.PlatformCollectionAcknowledgment
 import com.openlattice.chronicle.collection.CollectionUploadEvidence
-import com.openlattice.chronicle.collection.IosBatterySample
-import com.openlattice.chronicle.collection.SensorCollectionModules
 import com.openlattice.chronicle.constants.CustomMediaType
 import com.openlattice.chronicle.data.FileType
 import com.openlattice.chronicle.data.ParticipationStatus
@@ -95,6 +106,9 @@ import com.openlattice.chronicle.services.upload.ConnectivityStateEventsUploadSe
 import com.openlattice.chronicle.services.upload.DeviceSettingsUploadService
 import com.openlattice.chronicle.services.upload.HealthMetricsUploadService
 import com.openlattice.chronicle.services.upload.InteractionEventsUploadService
+import com.openlattice.chronicle.services.upload.AndroidUsageEventSources
+import com.openlattice.chronicle.services.upload.IosSourceUploadService
+import com.openlattice.chronicle.services.upload.IosSourceUploadServices
 import com.openlattice.chronicle.services.upload.NotificationActivityUploadService
 import com.openlattice.chronicle.services.upload.ScreenTimeUsageEnvelope
 import com.openlattice.chronicle.services.upload.ScreenTimeUsageUploadService
@@ -123,6 +137,7 @@ import com.openlattice.chronicle.study.StudyApi
 import com.openlattice.chronicle.study.StudyApi.Companion.ANDROID_PATH
 import com.openlattice.chronicle.study.StudyApi.Companion.AVAILABILITY_PATH
 import com.openlattice.chronicle.study.StudyApi.Companion.CONTROLLER
+import com.openlattice.chronicle.study.StudyApi.Companion.COLLECTION_PATH
 import com.openlattice.chronicle.study.StudyApi.Companion.DATA_PATH
 import com.openlattice.chronicle.study.StudyApi.Companion.DEVICES_PATH
 import com.openlattice.chronicle.study.StudyApi.Companion.DIAGNOSTICS_PATH
@@ -250,6 +265,7 @@ public open class StudyController @Inject constructor(
     public val appNetworkUsageUploadService: AppNetworkUsageUploadService,
     public val deviceSettingsUploadService: DeviceSettingsUploadService,
     public val uploadDiagnosticsUploadService: UploadDiagnosticsUploadService,
+    public val iosSourceUploadServices: IosSourceUploadServices,
     public val appDataUploadService: AppDataUploadService,
     public val downloadService: DataDownloadService,
     public val enrollmentManager: EnrollmentManager,
@@ -314,13 +330,13 @@ public open class StudyController @Inject constructor(
         participantId: String,
         randomDeviceId: UUID,
         operation: String,
-        uploadModules: Set<CollectionModuleId> = emptySet(),
+        uploadSources: Set<CollectionSource>,
         allowQueuedCaptures: Boolean = true,
-        write: (Set<CollectionModuleId>) -> T,
+        write: (Set<CollectionSource>) -> T,
     ): T = collectionWriteOrReject(studyId, participantId, randomDeviceId, operation) {
         participantCollectionAcknowledgmentService.withCollectionUploadRecheck(
-            uploadRequest(studyId, participantId, randomDeviceId), uploadModules, allowPartial = false, allowQueuedCaptures = allowQueuedCaptures,
-        ) { authorization -> write(authorization.acceptedModules) }
+            uploadRequest(studyId, participantId, randomDeviceId), uploadSources, allowPartial = false, allowQueuedCaptures = allowQueuedCaptures,
+        ) { authorization -> write(authorization.acceptedSources) }
     }
 
     private fun <T> collectionWriteOrReject(
@@ -434,27 +450,8 @@ public open class StudyController @Inject constructor(
         return mobileKey
     }
 
-    private fun usageEventModule(event: ChronicleUsageEvent): CollectionModuleId =
-        if (event.appPackageName == "android" && fromInteractionType(event.interactionType) in lifecycleEventTypes) {
-            CollectionModuleId.DEVICE_LIFECYCLE
-        } else {
-            CollectionModuleId.USAGE_EVENTS
-        }
-
     internal companion object {
         private val logger = LoggerFactory.getLogger(StudyController::class.java)!!
-        private val lifecycleEventTypes = setOf(
-            ChronicleUsageEventType.BATTERY_LOW,
-            ChronicleUsageEventType.BATTERY_OKAY,
-            ChronicleUsageEventType.BATTERY_CHARGING,
-            ChronicleUsageEventType.BATTERY_DISCHARGING,
-            ChronicleUsageEventType.POWER_SAVE_MODE_ON,
-            ChronicleUsageEventType.POWER_SAVE_MODE_OFF,
-            ChronicleUsageEventType.NETWORK_CONNECTED,
-            ChronicleUsageEventType.NETWORK_DISCONNECTED,
-            ChronicleUsageEventType.LOW_MEMORY,
-        ).mapTo(hashSetOf()) { it.value }
-
         private val GET_STUDY_DEVICES_SQL = """
             SELECT participant_id, random_device_id, device_type, source_device
             FROM devices
@@ -549,7 +546,8 @@ public open class StudyController @Inject constructor(
         studyId: UUID,
         participantId: String,
         enrollmentCode: String,
-    ): EnrollmentPreviewResponse = enrollmentManifestService.getPreview(studyId, participantId, enrollmentCode)
+        platform: CollectionPlatform,
+    ): EnrollmentPreviewResponse = enrollmentManifestService.getPreview(studyId, participantId, enrollmentCode, platform)
 
     @Suppress("DEPRECATION")
     override fun enrollV4(
@@ -1094,8 +1092,8 @@ public open class StudyController @Inject constructor(
 
         return try {
             val count = guardedDeviceWrite(
-                studyId, participantId, randomDeviceId, "iOS Screen Time upload", setOf(CollectionModuleId.USAGE_EVENTS)) {
-                webhookService.withDataSubmission(studyId, participantId, ParticipantDataType.IOSScreenTime) {
+                studyId, participantId, randomDeviceId, "iOS Screen Time upload", setOf(IosCollectionSource.SCREEN_TIME)) {
+                webhookService.withDataSubmission(studyId, participantId, ParticipantDataType.IosScreenTime) {
                     screenTimeUsageUploadService.upload(studyId, participantId, randomDeviceId, envelope)
                 }
             }
@@ -1106,7 +1104,8 @@ public open class StudyController @Inject constructor(
                 success(true)
                 accessedPHI(true)
                 phiFields(listOf("participantId", "screenTimeData"))
-                additionalData(mapOf("participantId" to participantId, "recordCount" to count, "platform" to "ios"))
+                additionalData(mapOf("participantId" to participantId, "recordCount" to count, "platform" to "ios",
+                    "source" to IosCollectionSource.SCREEN_TIME.id))
             }
             count
         } catch (ex: Exception) {
@@ -1121,45 +1120,120 @@ public open class StudyController @Inject constructor(
         }
     }
 
-    @Timed
-    override fun uploadAndroidSensorDataV4(
-        @PathVariable(STUDY_ID) studyId: UUID,
-        @PathVariable(PARTICIPANT_ID) participantId: String,
+    override fun uploadIosScreenStateV4(
+        studyId: UUID, participantId: String, sourceRandomDeviceId: String, data: List<IosScreenStateEvent>,
+        settingsVersion: Int?, decisionSeq: Long?,
+    ): UploadReceipt = uploadIosSource(
+        studyId, participantId, sourceRandomDeviceId, data, settingsVersion, decisionSeq, iosSourceUploadServices.screenState,
+    )
+
+    override fun uploadIosMotionActivityV4(
+        studyId: UUID, participantId: String, sourceRandomDeviceId: String, data: List<IosMotionActivitySample>,
+        settingsVersion: Int?, decisionSeq: Long?,
+    ): UploadReceipt = uploadIosSource(
+        studyId, participantId, sourceRandomDeviceId, data, settingsVersion, decisionSeq, iosSourceUploadServices.motionActivity,
+    )
+
+    override fun uploadIosPedometerV4(
+        studyId: UUID, participantId: String, sourceRandomDeviceId: String, data: List<IosPedometerBin>,
+        settingsVersion: Int?, decisionSeq: Long?,
+    ): UploadReceipt = uploadIosSource(
+        studyId, participantId, sourceRandomDeviceId, data, settingsVersion, decisionSeq, iosSourceUploadServices.pedometer,
+    )
+
+    override fun uploadIosBatteryV4(
+        studyId: UUID, participantId: String, sourceRandomDeviceId: String, data: List<IosBatteryEvent>,
+        settingsVersion: Int?, decisionSeq: Long?,
+    ): UploadReceipt = uploadIosSource(
+        studyId, participantId, sourceRandomDeviceId, data, settingsVersion, decisionSeq, iosSourceUploadServices.battery,
+    )
+
+    override fun uploadIosNetworkPathV4(
+        studyId: UUID, participantId: String, sourceRandomDeviceId: String, data: List<IosNetworkPathEvent>,
+        settingsVersion: Int?, decisionSeq: Long?,
+    ): UploadReceipt = uploadIosSource(
+        studyId, participantId, sourceRandomDeviceId, data, settingsVersion, decisionSeq, iosSourceUploadServices.networkPath,
+    )
+
+    override fun uploadIosSoundClassificationV4(
+        studyId: UUID, participantId: String, sourceRandomDeviceId: String, data: List<IosSoundClassificationWindow>,
+        settingsVersion: Int?, decisionSeq: Long?,
+    ): UploadReceipt = uploadIosSource(
+        studyId, participantId, sourceRandomDeviceId, data, settingsVersion, decisionSeq, iosSourceUploadServices.soundClassification,
+    )
+
+    override fun uploadIosUserIdentificationV4(
+        studyId: UUID, participantId: String, sourceRandomDeviceId: String, data: List<IosUserIdentificationPrompt>,
+        settingsVersion: Int?, decisionSeq: Long?,
+    ): UploadReceipt = uploadIosSource(
+        studyId, participantId, sourceRandomDeviceId, data, settingsVersion, decisionSeq, iosSourceUploadServices.userIdentification,
+    )
+
+    /**
+     * One iOS source's upload: consent is checked for that source alone, at the revision and decision sequence the
+     * batch was captured under. Before the device has decided anything the upload is refused (403); a batch of a
+     * source the participant declined or that was off at capture is answered discarded, so the phone drops it.
+     */
+    private fun <T : IosSourceRecord> uploadIosSource(
+        studyId: UUID,
+        participantId: String,
         sourceRandomDeviceId: String,
-        @Valid @RequestBody @Size(max = MAX_UPLOAD_ROWS) data: List<AndroidSensorSample>,
-    ): Int {
-        logParticipantAction("Android sensor data upload received", studyId, participantId)
-        val randomDeviceId = RandomDeviceIdUtils.deriveRandomDeviceId(studyId, participantId, sourceRandomDeviceId)
-        mobileUploadEnrollmentGate(studyId, participantId, randomDeviceId, "android sensor data upload")
+        data: List<T>,
+        settingsVersion: Int?,
+        decisionSeq: Long?,
+        service: IosSourceUploadService<T>,
+    ): UploadReceipt {
+        val source = service.table.source
+        val operation = "${source.id} upload"
+        logParticipantAction("iOS ${source.id} upload received", studyId, participantId)
+        validateParticipantId(participantId)
+        val realStudyId = studyService.requireStudyId(studyId)
+        val randomDeviceId = RandomDeviceIdUtils.deriveRandomDeviceId(realStudyId, participantId, sourceRandomDeviceId)
+        mobileUploadEnrollmentGate(realStudyId, participantId, randomDeviceId, operation)
+        val ids = data.mapTo(linkedSetOf()) { it.recordId }
+        requireUploadRow(ids.size == data.size) { "Duplicate ${source.id} record IDs" }
+        // Battery rows are device state with no participant content, as on Android.
+        val auditType = if (source == IosCollectionSource.BATTERY) AuditEventType.BATTERY_TELEMETRY_UPLOAD else AuditEventType.DATA_SUBMISSION
         return try {
-            val count = guardedDeviceWrite(
-                studyId, participantId, randomDeviceId, "android sensor data upload",
-                data.mapTo(linkedSetOf()) { SensorCollectionModules.moduleFor(it.sensor) },
-            ) { consentedModules ->
-                webhookService.withDataSubmission(studyId, participantId, ParticipantDataType.AndroidSensor) {
-                    if (data.any { SensorCollectionModules.moduleFor(it.sensor) !in consentedModules }) {
-                        throw CollectionHaltedException(studyId, participantId, randomDeviceId)
+            val receipt = collectionWriteOrReject(realStudyId, participantId, randomDeviceId, operation) {
+                participantCollectionAcknowledgmentService.withCollectionUploadRecheck(
+                    uploadRequest(realStudyId, participantId, randomDeviceId, settingsVersion, decisionSeq),
+                    setOf(source), allowPartial = true,
+                ) { authorization ->
+                    if (source !in authorization.acceptedSources) {
+                        UploadReceipt(emptySet(), ids, authorization.settingsVersion)
+                    } else {
+                        webhookService.withDataSubmission(realStudyId, participantId, checkNotNull(source.exportType)) {
+                            service.upload(realStudyId, participantId, randomDeviceId, data)
+                        }
+                        UploadReceipt(ids, emptySet(), authorization.settingsVersion)
                     }
-                    androidSensorDataUploadService.upload(studyId, participantId, randomDeviceId, data)
                 }
             }
             auditService.logWithContext {
-                action(AuditEventType.SENSOR_DATA_UPLOAD)
-                resourceType("SensorData")
-                studyId(studyId)
+                action(auditType)
+                resourceType("IosSourceData")
+                studyId(realStudyId)
                 success(true)
-                accessedPHI(true)
-                phiFields(listOf("participantId", "sensorData"))
-                additionalData(mapOf("participantId" to participantId, "recordCount" to count, "platform" to "android"))
+                accessedPHI(source != IosCollectionSource.BATTERY)
+                additionalData(
+                    mapOf(
+                        "participantId" to participantId,
+                        "recordCount" to receipt.acceptedIds.size,
+                        "discardedCount" to receipt.discardedIds.size,
+                        "platform" to "ios",
+                        "source" to source.id,
+                    )
+                )
             }
-            count
+            receipt
         } catch (ex: Exception) {
             auditService.logWithContext {
-                action(AuditEventType.SENSOR_DATA_UPLOAD)
-                resourceType("SensorData")
-                studyId(studyId)
+                action(auditType)
+                resourceType("IosSourceData")
+                studyId(realStudyId)
                 success(false)
-                additionalData(mapOf("participantId" to participantId))
+                additionalData(mapOf("participantId" to participantId, "source" to source.id))
             }
             throw ex
         }
@@ -1191,12 +1265,12 @@ public open class StudyController @Inject constructor(
             val receipt = collectionWriteOrReject(realStudyId, participantId, randomDeviceId, "battery telemetry upload") {
                 participantCollectionAcknowledgmentService.withCollectionUploadRecheck(
                     uploadRequest(realStudyId, participantId, randomDeviceId, settingsVersion, decisionSeq),
-                    setOf(CollectionModuleId.BATTERY_TELEMETRY), allowPartial = true,
+                    setOf(AndroidCollectionSource.BATTERY), allowPartial = true,
                 ) { authorization ->
-                    if (CollectionModuleId.BATTERY_TELEMETRY !in authorization.acceptedModules) {
+                    if (AndroidCollectionSource.BATTERY !in authorization.acceptedSources) {
                         UploadReceipt(emptySet(), ids, authorization.settingsVersion)
                     } else {
-                        webhookService.withDataSubmission(realStudyId, participantId, ParticipantDataType.BatteryTelemetry) {
+                        webhookService.withDataSubmission(realStudyId, participantId, ParticipantDataType.AndroidBattery) {
                             batteryTelemetryUploadService.uploadWithExactReceipt(realStudyId, participantId, randomDeviceId, data)
                         }
                         UploadReceipt(ids, emptySet(), authorization.settingsVersion)
@@ -1232,58 +1306,6 @@ public open class StudyController @Inject constructor(
         }
     }
 
-    /**
-     * Ingests a batch of [IosBatterySample]s (`battery_telemetry`, iOS realization).
-     * The logic method; the v4 HTTP path is mapped by [StudyV4Controller] (mirroring
-     * the collection-ack split), so this method carries no Spring `@PostMapping`.
-     * Same enrollment + datasource gating and audit shape as [uploadBatteryTelemetry].
-     */
-    public fun uploadIosBatteryTelemetry(
-        studyId: UUID,
-        participantId: String,
-        sourceRandomDeviceId: String,
-        data: List<IosBatterySample>,
-    ): Int {
-        logParticipantAction("iOS battery telemetry upload received", studyId, participantId)
-        validateParticipantId(participantId)
-        val realStudyId = studyService.requireStudyId(studyId)
-        val randomDeviceId = RandomDeviceIdUtils.deriveRandomDeviceId(realStudyId, participantId, sourceRandomDeviceId)
-
-        mobileUploadEnrollmentGate(realStudyId, participantId, randomDeviceId, "iOS battery telemetry upload")
-
-        return try {
-            val count = guardedDeviceWrite(
-                realStudyId, participantId, randomDeviceId, "iOS battery telemetry upload") {
-                batteryTelemetryUploadService.uploadIos(realStudyId, participantId, randomDeviceId, data)
-            }
-            auditService.logWithContext {
-                action(AuditEventType.BATTERY_TELEMETRY_UPLOAD)
-                resourceType("BatteryTelemetry")
-                studyId(realStudyId)
-                success(true)
-                // Battery telemetry is DEVICE_STATE_METADATA-class data — no participant
-                // content (see IosBatterySample doc) — so accessedPHI is intentionally false.
-                additionalData(
-                    mapOf(
-                        "participantId" to participantId,
-                        "recordCount" to count,
-                        "platform" to "ios"
-                    )
-                )
-            }
-            count
-        } catch (ex: Exception) {
-            auditService.logWithContext {
-                action(AuditEventType.BATTERY_TELEMETRY_UPLOAD)
-                resourceType("BatteryTelemetry")
-                studyId(realStudyId)
-                success(false)
-                additionalData(mapOf("participantId" to participantId))
-            }
-            throw ex
-        }
-    }
-
     override fun uploadInteractionEventsV4(
         @PathVariable(STUDY_ID) studyId: UUID,
         @PathVariable(PARTICIPANT_ID) participantId: String,
@@ -1300,8 +1322,8 @@ public open class StudyController @Inject constructor(
 
         return try {
             val count = guardedDeviceWrite(realStudyId, participantId, randomDeviceId, "interaction events upload", setOf(
-                CollectionModuleId.INTERACTION_EVENTS)) {
-                webhookService.withDataSubmission(realStudyId, participantId, ParticipantDataType.InteractionEvents) {
+                AndroidCollectionSource.ACCESSIBILITY_INTERACTION)) {
+                webhookService.withDataSubmission(realStudyId, participantId, ParticipantDataType.AndroidAccessibilityInteraction) {
                     interactionEventsUploadService.upload(realStudyId, participantId, data)
                 }
             }
@@ -1355,8 +1377,8 @@ public open class StudyController @Inject constructor(
 
         return try {
             val count = guardedDeviceWrite(
-                realStudyId, participantId, randomDeviceId, "audio activity upload", setOf(CollectionModuleId.AUDIO_ACTIVITY)) {
-                webhookService.withDataSubmission(realStudyId, participantId, ParticipantDataType.AudioActivity) {
+                realStudyId, participantId, randomDeviceId, "audio activity upload", setOf(AndroidCollectionSource.AUDIO_ACTIVITY)) {
+                webhookService.withDataSubmission(realStudyId, participantId, ParticipantDataType.AndroidAudioActivity) {
                     appAudioActivityUploadService.upload(realStudyId, participantId, data)
                 }
             }
@@ -1372,7 +1394,7 @@ public open class StudyController @Inject constructor(
                         "participantId" to participantId,
                         "recordCount" to count,
                         "platform" to "android",
-                        "module" to CollectionModuleId.AUDIO_ACTIVITY.id
+                        "source" to AndroidCollectionSource.AUDIO_ACTIVITY.id
                     )
                 )
             }
@@ -1383,7 +1405,7 @@ public open class StudyController @Inject constructor(
                 resourceType("AudioActivity")
                 studyId(realStudyId)
                 success(false)
-                additionalData(mapOf("participantId" to participantId, "module" to CollectionModuleId.AUDIO_ACTIVITY.id))
+                additionalData(mapOf("participantId" to participantId, "source" to AndroidCollectionSource.AUDIO_ACTIVITY.id))
             }
             throw ex
         }
@@ -1411,8 +1433,8 @@ public open class StudyController @Inject constructor(
 
         return try {
             val count = guardedDeviceWrite(
-                realStudyId, participantId, randomDeviceId, "audio content upload", setOf(CollectionModuleId.AUDIO_CONTENT)) {
-                webhookService.withDataSubmission(realStudyId, participantId, ParticipantDataType.AudioContent) {
+                realStudyId, participantId, randomDeviceId, "audio content upload", setOf(AndroidCollectionSource.AUDIO_CONTENT)) {
+                webhookService.withDataSubmission(realStudyId, participantId, ParticipantDataType.AndroidAudioContent) {
                     appAudioContentUploadService.upload(realStudyId, participantId, data)
                 }
             }
@@ -1429,7 +1451,7 @@ public open class StudyController @Inject constructor(
                         "participantId" to participantId,
                         "recordCount" to count,
                         "platform" to "android",
-                        "module" to CollectionModuleId.AUDIO_CONTENT.id
+                        "source" to AndroidCollectionSource.AUDIO_CONTENT.id
                     )
                 )
             }
@@ -1440,7 +1462,7 @@ public open class StudyController @Inject constructor(
                 resourceType("AudioContent")
                 studyId(realStudyId)
                 success(false)
-                additionalData(mapOf("participantId" to participantId, "module" to CollectionModuleId.AUDIO_CONTENT.id))
+                additionalData(mapOf("participantId" to participantId, "source" to AndroidCollectionSource.AUDIO_CONTENT.id))
             }
             throw ex
         }
@@ -1468,8 +1490,8 @@ public open class StudyController @Inject constructor(
 
         return try {
             val count = guardedDeviceWrite(realStudyId, participantId, randomDeviceId, "notification activity upload", setOf(
-                CollectionModuleId.NOTIFICATION_ACTIVITY)) {
-                webhookService.withDataSubmission(realStudyId, participantId, ParticipantDataType.NotificationActivity) {
+                AndroidCollectionSource.NOTIFICATION_ACTIVITY)) {
+                webhookService.withDataSubmission(realStudyId, participantId, ParticipantDataType.AndroidNotificationActivity) {
                     notificationActivityUploadService.upload(realStudyId, participantId, data)
                 }
             }
@@ -1485,7 +1507,7 @@ public open class StudyController @Inject constructor(
                         "participantId" to participantId,
                         "recordCount" to count,
                         "platform" to "android",
-                        "module" to CollectionModuleId.NOTIFICATION_ACTIVITY.id
+                        "source" to AndroidCollectionSource.NOTIFICATION_ACTIVITY.id
                     )
                 )
             }
@@ -1496,7 +1518,7 @@ public open class StudyController @Inject constructor(
                 resourceType("NotificationActivity")
                 studyId(realStudyId)
                 success(false)
-                additionalData(mapOf("participantId" to participantId, "module" to CollectionModuleId.NOTIFICATION_ACTIVITY.id))
+                additionalData(mapOf("participantId" to participantId, "source" to AndroidCollectionSource.NOTIFICATION_ACTIVITY.id))
             }
             throw ex
         }
@@ -1523,8 +1545,8 @@ public open class StudyController @Inject constructor(
 
         return try {
             val count = guardedDeviceWrite(
-                realStudyId, participantId, randomDeviceId, "sleep events upload", setOf(CollectionModuleId.SLEEP)) {
-                webhookService.withDataSubmission(realStudyId, participantId, ParticipantDataType.SleepEvents) {
+                realStudyId, participantId, randomDeviceId, "sleep events upload", setOf(AndroidCollectionSource.SLEEP_SEGMENTS)) {
+                webhookService.withDataSubmission(realStudyId, participantId, ParticipantDataType.AndroidSleepSegments) {
                     sleepEventsUploadService.upload(realStudyId, participantId, data)
                 }
             }
@@ -1534,7 +1556,7 @@ public open class StudyController @Inject constructor(
                 studyId(realStudyId)
                 success(true)
                 additionalData(mapOf("participantId" to participantId, "recordCount" to count, "platform" to "android",
-                    "module" to CollectionModuleId.SLEEP.id))
+                    "source" to AndroidCollectionSource.SLEEP_SEGMENTS.id))
             }
             count
         } catch (ex: Exception) {
@@ -1543,7 +1565,7 @@ public open class StudyController @Inject constructor(
                 resourceType("SleepEvents")
                 studyId(realStudyId)
                 success(false)
-                additionalData(mapOf("participantId" to participantId, "module" to CollectionModuleId.SLEEP.id))
+                additionalData(mapOf("participantId" to participantId, "source" to AndroidCollectionSource.SLEEP_SEGMENTS.id))
             }
             throw ex
         }
@@ -1568,8 +1590,8 @@ public open class StudyController @Inject constructor(
 
         return try {
             val count = guardedDeviceWrite(realStudyId, participantId, randomDeviceId, "activity recognition events upload", setOf(
-                CollectionModuleId.ACTIVITY_RECOGNITION)) {
-                webhookService.withDataSubmission(realStudyId, participantId, ParticipantDataType.ActivityRecognition) {
+                AndroidCollectionSource.ACTIVITY_RECOGNITION)) {
+                webhookService.withDataSubmission(realStudyId, participantId, ParticipantDataType.AndroidActivityRecognition) {
                     activityRecognitionEventsUploadService.upload(realStudyId, participantId, data)
                 }
             }
@@ -1580,7 +1602,7 @@ public open class StudyController @Inject constructor(
                 success(true)
                 additionalData(mapOf(
                     "participantId" to participantId, "recordCount" to count,
-                    "platform" to "android", "module" to CollectionModuleId.ACTIVITY_RECOGNITION.id
+                    "platform" to "android", "source" to AndroidCollectionSource.ACTIVITY_RECOGNITION.id
                 ))
             }
             count
@@ -1590,7 +1612,7 @@ public open class StudyController @Inject constructor(
                 resourceType("ActivityRecognitionEvents")
                 studyId(realStudyId)
                 success(false)
-                additionalData(mapOf("participantId" to participantId, "module" to CollectionModuleId.ACTIVITY_RECOGNITION.id))
+                additionalData(mapOf("participantId" to participantId, "source" to AndroidCollectionSource.ACTIVITY_RECOGNITION.id))
             }
             throw ex
         }
@@ -1604,7 +1626,6 @@ public open class StudyController @Inject constructor(
         participantId: String,
         sourceRandomDeviceId: String,
         data: List<AndroidHealthMetricEvent>,
-        platform: String = "android",
     ): Int {
         logParticipantAction("Health metrics upload received", studyId, participantId)
         validateParticipantId(participantId)
@@ -1619,8 +1640,8 @@ public open class StudyController @Inject constructor(
                     studyId = realStudyId, participantId = participantId, randomDeviceId = randomDeviceId,
                     settingsVersion = uploadSettingsVersion(), decisionSeq = uploadDecisionSeq(),
                 )) { scope ->
-                    webhookService.withDataSubmission(realStudyId, participantId, ParticipantDataType.HealthMetrics) {
-                        healthMetricsUploadService.upload(scope, data, rejectAndroidRows = platform == "android")
+                    webhookService.withDataSubmission(realStudyId, participantId, ParticipantDataType.AndroidHealthConnect) {
+                        healthMetricsUploadService.upload(scope, data)
                     }
                 }
             }
@@ -1629,8 +1650,8 @@ public open class StudyController @Inject constructor(
                 resourceType("HealthMetrics")
                 studyId(realStudyId)
                 success(true)
-                additionalData(mapOf("participantId" to participantId, "recordCount" to count, "platform" to platform,
-                    "module" to CollectionModuleId.HEALTH_CONNECT.id))
+                additionalData(mapOf("participantId" to participantId, "recordCount" to count, "platform" to "android",
+                    "source" to AndroidCollectionSource.HEALTH_CONNECT.id))
             }
             count
         } catch (ex: Exception) {
@@ -1639,7 +1660,7 @@ public open class StudyController @Inject constructor(
                 resourceType("HealthMetrics")
                 studyId(realStudyId)
                 success(false)
-                additionalData(mapOf("participantId" to participantId, "module" to CollectionModuleId.HEALTH_CONNECT.id))
+                additionalData(mapOf("participantId" to participantId, "source" to AndroidCollectionSource.HEALTH_CONNECT.id))
             }
             throw ex
         }
@@ -1654,7 +1675,6 @@ public open class StudyController @Inject constructor(
         participantId: String,
         sourceRandomDeviceId: String,
         data: List<AndroidConnectivityStateEvent>,
-        platform: String = "android",
     ): Int {
         logParticipantAction("Connectivity state events upload received", studyId, participantId)
         validateParticipantId(participantId)
@@ -1665,8 +1685,8 @@ public open class StudyController @Inject constructor(
 
         return try {
             val count = guardedDeviceWrite(realStudyId, participantId, randomDeviceId, "connectivity state events upload", setOf(
-                CollectionModuleId.CONNECTIVITY_STATE)) {
-                webhookService.withDataSubmission(realStudyId, participantId, ParticipantDataType.ConnectivityState) {
+                AndroidCollectionSource.CONNECTIVITY)) {
+                webhookService.withDataSubmission(realStudyId, participantId, ParticipantDataType.AndroidConnectivity) {
                     connectivityStateEventsUploadService.upload(realStudyId, participantId, data)
                 }
             }
@@ -1677,7 +1697,7 @@ public open class StudyController @Inject constructor(
                 success(true)
                 additionalData(mapOf(
                     "participantId" to participantId, "recordCount" to count,
-                    "platform" to platform, "module" to CollectionModuleId.CONNECTIVITY_STATE.id
+                    "platform" to "android", "source" to AndroidCollectionSource.CONNECTIVITY.id
                 ))
             }
             count
@@ -1687,7 +1707,7 @@ public open class StudyController @Inject constructor(
                 resourceType("ConnectivityStateEvents")
                 studyId(realStudyId)
                 success(false)
-                additionalData(mapOf("participantId" to participantId, "module" to CollectionModuleId.CONNECTIVITY_STATE.id))
+                additionalData(mapOf("participantId" to participantId, "source" to AndroidCollectionSource.CONNECTIVITY.id))
             }
             throw ex
         }
@@ -1712,8 +1732,8 @@ public open class StudyController @Inject constructor(
 
         return try {
             val count = guardedDeviceWrite(realStudyId, participantId, randomDeviceId, "app network usage upload", setOf(
-                CollectionModuleId.APP_NETWORK_USAGE)) {
-                webhookService.withDataSubmission(realStudyId, participantId, ParticipantDataType.AppNetworkUsage) {
+                AndroidCollectionSource.APP_NETWORK_USAGE)) {
+                webhookService.withDataSubmission(realStudyId, participantId, ParticipantDataType.AndroidAppNetworkUsage) {
                     appNetworkUsageUploadService.upload(realStudyId, participantId, data)
                 }
             }
@@ -1724,7 +1744,7 @@ public open class StudyController @Inject constructor(
                 success(true)
                 additionalData(mapOf(
                     "participantId" to participantId, "recordCount" to count,
-                    "platform" to "android", "module" to CollectionModuleId.APP_NETWORK_USAGE.id
+                    "platform" to "android", "source" to AndroidCollectionSource.APP_NETWORK_USAGE.id
                 ))
             }
             count
@@ -1734,7 +1754,7 @@ public open class StudyController @Inject constructor(
                 resourceType("AppNetworkUsage")
                 studyId(realStudyId)
                 success(false)
-                additionalData(mapOf("participantId" to participantId, "module" to CollectionModuleId.APP_NETWORK_USAGE.id))
+                additionalData(mapOf("participantId" to participantId, "source" to AndroidCollectionSource.APP_NETWORK_USAGE.id))
             }
             throw ex
         }
@@ -1759,8 +1779,8 @@ public open class StudyController @Inject constructor(
 
         return try {
             val count = guardedDeviceWrite(
-                realStudyId, participantId, randomDeviceId, "device settings upload", setOf(CollectionModuleId.DEVICE_SETTINGS)) {
-                webhookService.withDataSubmission(realStudyId, participantId, ParticipantDataType.DeviceSettings) {
+                realStudyId, participantId, randomDeviceId, "device settings upload", setOf(AndroidCollectionSource.DEVICE_SETTINGS)) {
+                webhookService.withDataSubmission(realStudyId, participantId, ParticipantDataType.AndroidDeviceSettings) {
                     deviceSettingsUploadService.upload(realStudyId, participantId, data)
                 }
             }
@@ -1771,7 +1791,7 @@ public open class StudyController @Inject constructor(
                 success(true)
                 additionalData(mapOf(
                     "participantId" to participantId, "recordCount" to count,
-                    "platform" to "android", "module" to CollectionModuleId.DEVICE_SETTINGS.id
+                    "platform" to "android", "source" to AndroidCollectionSource.DEVICE_SETTINGS.id
                 ))
             }
             count
@@ -1781,7 +1801,7 @@ public open class StudyController @Inject constructor(
                 resourceType("DeviceSettings")
                 studyId(realStudyId)
                 success(false)
-                additionalData(mapOf("participantId" to participantId, "module" to CollectionModuleId.DEVICE_SETTINGS.id))
+                additionalData(mapOf("participantId" to participantId, "source" to AndroidCollectionSource.DEVICE_SETTINGS.id))
             }
             throw ex
         }
@@ -1800,27 +1820,40 @@ public open class StudyController @Inject constructor(
         val randomDeviceId = RandomDeviceIdUtils.deriveRandomDeviceId(realStudyId, participantId, sourceRandomDeviceId)
         mobileUploadEnrollmentGate(realStudyId, participantId, randomDeviceId, "upload diagnostics")
 
-        return guardedDeviceWrite(realStudyId, participantId, randomDeviceId, "upload diagnostics") {
+        return guardedDeviceWrite(
+            realStudyId, participantId, randomDeviceId, "upload diagnostics", setOf(AndroidCollectionSource.UPLOAD_DIAGNOSTICS),
+        ) {
             uploadDiagnosticsUploadService.upload(realStudyId, participantId, randomDeviceId, data)
         }
     }
 
-    /**
-     * Records a participant's on-device acknowledgment of one or more newly-enabled
-     * collection modules. This is the logic
-     * method; the v4 HTTP path is mapped by [StudyV4Controller] (mirroring the
-     * enroll / enrollV4 split), so this method carries no Spring `@PostMapping`.
-     *
-     * Gated on enrollment + known datasource like the other android writes; the
-     * `X-Api-Key` device auth is already enforced by the mobile API filter. The
-     * acknowledgment trail is append-only and the server stamps its own
-     * authoritative receipt time — the body's `acknowledgedAt` is advisory.
-     */
+    /** Records an Android phone's consent decision snapshot; the v4 path is mapped by [StudyV4Controller]. */
     override fun reportCollectionAcknowledgmentV4(
         studyId: UUID,
         participantId: String,
         sourceRandomDeviceId: String,
-        acknowledgment: CollectionAcknowledgment,
+        acknowledgment: AndroidCollectionAcknowledgment,
+    ): OK = recordCollectionAcknowledgment(studyId, participantId, sourceRandomDeviceId, acknowledgment)
+
+    /** Records an iPhone's consent decision snapshot; the v4 path is mapped by [StudyV4Controller]. */
+    override fun reportCollectionAcknowledgmentIosV4(
+        studyId: UUID,
+        participantId: String,
+        sourceRandomDeviceId: String,
+        acknowledgment: IosCollectionAcknowledgment,
+    ): OK = recordCollectionAcknowledgment(studyId, participantId, sourceRandomDeviceId, acknowledgment)
+
+    /**
+     * Records a participant's on-device decisions on the sources of the device's platform. Gated on enrollment and a
+     * known datasource like every device write; the `X-Api-Key` device auth is enforced by the mobile API filter. The
+     * trail is append-only and the server stamps its own receipt time; the body's `acknowledgedAt` is advisory. An
+     * acknowledgment of the other platform than the enrolled device's is refused.
+     */
+    private fun recordCollectionAcknowledgment(
+        studyId: UUID,
+        participantId: String,
+        sourceRandomDeviceId: String,
+        acknowledgment: PlatformCollectionAcknowledgment,
     ): OK {
         validateParticipantId(participantId)
         val realStudyId = studyService.requireStudyId(studyId)
@@ -1851,9 +1884,11 @@ public open class StudyController @Inject constructor(
                 additionalData(
                     mapOf(
                         "participantId" to participantId,
-                        "acknowledgedModules" to acknowledgment.acknowledgedModules.map { it.id },
-                        "declinedModules" to acknowledgment.declinedModules.map { it.id },
-                        "unavailableModules" to acknowledgment.unavailableModules.map { it.id },
+                        "platform" to acknowledgment.platform.name,
+                        "build" to acknowledgment.buildName,
+                        "acknowledgedSources" to acknowledgment.acknowledgedSources.map { it.id },
+                        "declinedSources" to acknowledgment.declinedSources.map { it.id },
+                        "unavailableSources" to acknowledgment.unavailableSources.map { it.id },
                         "trigger" to acknowledgment.trigger.name,
                         "settingsVersion" to (acknowledgment.settingsVersion ?: "legacy"),
                         "disclosureVersion" to (acknowledgment.disclosureVersion ?: "legacy"),
@@ -1869,7 +1904,7 @@ public open class StudyController @Inject constructor(
                 resourceType("CollectionAcknowledgment")
                 studyId(realStudyId)
                 success(false)
-                additionalData(mapOf("participantId" to participantId))
+                additionalData(mapOf("participantId" to participantId, "platform" to acknowledgment.platform.name))
             }
             throw ex
         }
@@ -1895,7 +1930,7 @@ public open class StudyController @Inject constructor(
                 participantId,
                 randomDeviceId,
                 "sensor availability report",
-                setOf(CollectionModuleId.SENSOR_AVAILABILITY),
+                setOf(AndroidCollectionSource.SENSOR_AVAILABILITY),
                 allowQueuedCaptures = false,
             ) {
                 storageResolver.getPlatformStorage().connection.use { conn ->
@@ -2056,17 +2091,18 @@ public open class StudyController @Inject constructor(
         val receipt = collectionWriteOrReject(studyId, participantId, randomDeviceId, "sensor receipt upload") {
             participantCollectionAcknowledgmentService.withCollectionUploadRecheck(
                 uploadRequest(studyId, participantId, randomDeviceId, settingsVersion, decisionSeq),
-                data.mapTo(linkedSetOf()) { SensorCollectionModules.moduleFor(it.sensor) }, allowPartial = true,
+                data.mapTo(linkedSetOf()) { AndroidCollectionSource.forSensor(it.sensor) }, allowPartial = true,
             ) { authorization ->
-                val accepted = data.filter { SensorCollectionModules.moduleFor(it.sensor) in authorization.acceptedModules }
+                val accepted = data.filter { AndroidCollectionSource.forSensor(it.sensor) in authorization.acceptedSources }
                 storageResolver.getPlatformStorage().connection.use { connection ->
                     val retained = ParticipantPurgeCutoff.retainPermitted(
                         connection, studyId, participantId, accepted, AndroidSensorSample::timestamp,
                     )
                     ParticipantPurgeCutoff.requireResolvedCutoff(accepted, retained, "android_sensor") { it.id.toString() }
                 }
-                webhookService.withDataSubmission(studyId, participantId, ParticipantDataType.AndroidSensor) {
-                    androidSensorDataUploadService.uploadWithExactReceipt(studyId, participantId, randomDeviceId, accepted)
+                androidSensorDataUploadService.uploadWithExactReceipt(studyId, participantId, randomDeviceId, accepted)
+                accepted.groupingBy { AndroidCollectionSource.forSensor(it.sensor) }.eachCount().forEach { (source, count) ->
+                    webhookService.withDataSubmission(studyId, participantId, checkNotNull(source.exportType)) { count }
                 }
                 val acceptedIds = accepted.mapTo(linkedSetOf()) { it.id }
                 UploadReceipt(acceptedIds, data.mapTo(linkedSetOf()) { it.id } - acceptedIds, authorization.settingsVersion)
@@ -2082,26 +2118,6 @@ public open class StudyController @Inject constructor(
         }
         return receipt
     }
-
-    /** Every module a usage batch touches, including the optional fields its events carry. */
-    private fun usageUploadModules(events: List<ChronicleUsageEvent>): Set<CollectionModuleId> =
-        events.flatMapTo(linkedSetOf(), ::usageUploadModules)
-
-    private fun usageUploadModules(event: ChronicleUsageEvent): Set<CollectionModuleId> = buildSet {
-        add(usageEventModule(event))
-        if (usageEventModule(event) == CollectionModuleId.USAGE_EVENTS && event.activityClass != null) {
-            add(CollectionModuleId.IN_APP_ACTIVITY_CLASS)
-        }
-        if (event.user.isNotEmpty()) add(CollectionModuleId.USER_IDENTIFICATION)
-    }
-
-    /** Drops the optional fields whose module the participant has not consented to. */
-    private fun consentedFields(event: ChronicleUsageEvent, consented: Set<CollectionModuleId>) = event.copy(
-        activityClass = event.activityClass.takeIf {
-            usageEventModule(event) == CollectionModuleId.DEVICE_LIFECYCLE || CollectionModuleId.IN_APP_ACTIVITY_CLASS in consented
-        },
-        user = event.user.takeIf { CollectionModuleId.USER_IDENTIFICATION in consented }.orEmpty(),
-    )
 
     override fun uploadAndroidUsageEventDataV4(
         @PathVariable(STUDY_ID) studyId: UUID,
@@ -2125,15 +2141,23 @@ public open class StudyController @Inject constructor(
             val receipt = collectionWriteOrReject(realStudyId, participantId, randomDeviceId, "android usage event upload") {
                 participantCollectionAcknowledgmentService.withCollectionUploadRecheck(
                     uploadRequest(realStudyId, participantId, randomDeviceId, settingsVersion, decisionSeq),
-                    uploadModules = usageUploadModules(events), allowPartial = true,
+                    uploadSources = AndroidUsageEventSources.uploadSources(events), allowPartial = true,
                 ) { authorization ->
-                    // An event is stored when its module is accepted; an optional field it was not authorized
-                    // for is stripped, never held. A refused event is answered discarded, never re-sent.
-                    val accepted = events.filter { usageEventModule(it) in authorization.acceptedModules }
+                    // An event is stored when its row's source is accepted; an optional column whose source was not
+                    // authorized is stripped, never held. A refused event is answered discarded, never re-sent.
+                    val accepted = events
+                        .filter { AndroidUsageEventSources.rowSource(it) in authorization.acceptedSources }
+                        .map { AndroidUsageEventSources.consentedFields(it, authorization.acceptedSources) }
                     val stored = if (accepted.isEmpty()) emptySet() else appDataUploadService.uploadAndroidUsageEvents(
-                        realStudyId, participantId, randomDeviceId, accepted.map { consentedFields(it, authorization.acceptedModules) },
+                        realStudyId, participantId, randomDeviceId, accepted,
                     )
-                    webhookService.withDataSubmission(realStudyId, participantId, ParticipantDataType.UsageEvents) { stored.size }
+                    // One submission per source the stored rows carry, under that source's export type.
+                    accepted.filter { it.clientEventId in stored }
+                        .flatMap { AndroidUsageEventSources.uploadSources(listOf(it)) }
+                        .groupingBy { it }.eachCount()
+                        .forEach { (source, count) ->
+                            webhookService.withDataSubmission(realStudyId, participantId, checkNotNull(source.exportType)) { count }
+                        }
                     UploadReceipt(stored, ids.toSet() - stored, authorization.settingsVersion)
                 }
             }
@@ -2194,15 +2218,9 @@ public open class StudyController @Inject constructor(
         @PathVariable(STUDY_ID) studyId: UUID,
         @PathVariable(SETTING_TYPE) settingsKey: StudySettingType,
     ): StudySetting {
-        if (settingsKey == StudySettingType.DataCollection) {
-            // Mobile clients read only this public policy projection, without acquiring full study access.
-            val snapshot = participantCollectionAcknowledgmentService.collectionSettingsSnapshotForDevice(studyId)
-                ?: throw ResponseStatusException(HttpStatus.NOT_FOUND, Messages.get("error.study.notFound"))
-            setSettingsRevisionEtag(snapshot.revision)
-            logStudySettingView(studyId, settingsKey)
-            return snapshot.setting
-        }
         ensureReadAccess(AclKey(studyId))
+        // Both sections exactly as the devices read their own: the issued revision, effective, with consent epochs.
+        if (settingsKey == StudySettingType.DataCollection) return deviceCollectionSettings(studyId, platform = null)
         val settings = getStudyWithEtag(studyId).settings
         val setting = when (settingsKey) {
             StudySettingType.AppUsageSurvey -> settings.appUsageSurvey()
@@ -2212,15 +2230,43 @@ public open class StudyController @Inject constructor(
         return setting
     }
 
-    private fun logStudySettingView(studyId: UUID, settingsKey: StudySettingType) {
+    private fun logStudySettingView(studyId: UUID, settingsKey: StudySettingType, platform: CollectionPlatform? = null) {
         auditService.logWithContext {
             action(AuditEventType.VIEW)
             resourceType("StudySettings")
             studyId(studyId)
             success(true)
-            additionalData(mapOf("settingType" to settingsKey.name))
+            additionalData(mapOf("settingType" to settingsKey.name) + listOfNotNull(platform?.let { "platform" to it.name }))
         }
     }
+
+    @Timed
+    @GetMapping(
+        path = [STUDY_ID_PATH + SETTINGS_PATH + COLLECTION_PATH + ANDROID_PATH],
+        produces = [MediaType.APPLICATION_JSON_VALUE]
+    )
+    override fun getAndroidCollectionSettings(@PathVariable(STUDY_ID) studyId: UUID): AndroidCollectionSettings =
+        deviceCollectionSettings(studyId, CollectionPlatform.android).androidProjection()
+
+    @Timed
+    @GetMapping(
+        path = [STUDY_ID_PATH + SETTINGS_PATH + COLLECTION_PATH + IOS_PATH],
+        produces = [MediaType.APPLICATION_JSON_VALUE]
+    )
+    override fun getIosCollectionSettings(@PathVariable(STUDY_ID) studyId: UUID): IosCollectionSettings =
+        deviceCollectionSettings(studyId, CollectionPlatform.ios).iosProjection()
+
+    /**
+     * The study's issued collection settings, with each source's consent epoch: a device reads its platform's
+     * projection without a credential (pure configuration), a researcher both sections. The ETag is the settings revision.
+     */
+    private fun deviceCollectionSettings(studyId: UUID, platform: CollectionPlatform?) =
+        (participantCollectionAcknowledgmentService.collectionSettingsSnapshotForDevice(studyId)
+            ?: throw ResponseStatusException(HttpStatus.NOT_FOUND, Messages.get("error.study.notFound"))).let { snapshot ->
+            setSettingsRevisionEtag(snapshot.revision)
+            logStudySettingView(studyId, StudySettingType.DataCollection, platform)
+            snapshot.setting
+        }
 
 
 
@@ -2482,52 +2528,38 @@ public open class StudyController @Inject constructor(
                 StudySettings(studyService.getStudySettings(studyId)).timeZone(),
             )
 
-            ParticipantDataType.UsageEvents -> {
-                downloadService.getParticipantsUsageEventsData(studyId, participantIds, startDateTime, endDateTime)
-            }
-
-            ParticipantDataType.AndroidSensor -> {
-                downloadService.getParticipantsAndroidSensorData(studyId, participantIds, startDateTime, endDateTime)
-            }
-
-            ParticipantDataType.SensorAvailability,
-            ParticipantDataType.BatteryTelemetry,
-            ParticipantDataType.InteractionEvents,
-            ParticipantDataType.AudioActivity,
-            ParticipantDataType.AudioContent,
-            ParticipantDataType.NotificationActivity,
-            ParticipantDataType.SleepEvents,
-            ParticipantDataType.ActivityRecognition,
-            ParticipantDataType.HealthMetrics,
-            ParticipantDataType.ConnectivityState,
-            ParticipantDataType.AppNetworkUsage,
-            ParticipantDataType.DeviceSettings,
-            ParticipantDataType.IOSScreenTime -> downloadService.getParticipantsCollectionData(
-                studyId,
-                participantIds,
-                dataType,
-                startDateTime,
-                endDateTime,
-            )
-
-            ParticipantDataType.UploadDiagnostics -> downloadService.getParticipantsUploadDiagnosticsData(
+            ParticipantDataType.AndroidUploadDiagnostics -> downloadService.getParticipantsUploadDiagnosticsData(
                 studyId,
                 participantIds,
                 startDateTime,
                 endDateTime,
                 StudySettings(studyService.getStudySettings(studyId)).timeZone(),
             )
+
+            in DataDownloadService.USAGE_EVENT_EXPORTS -> downloadService.getParticipantsUsageEventsData(
+                studyId, participantIds, startDateTime, endDateTime, dataType,
+            )
+
+            in DataDownloadService.SENSOR_EXPORTS -> downloadService.getParticipantsAndroidSensorData(
+                studyId, participantIds, dataType, startDateTime, endDateTime,
+            )
+
+            else -> downloadService.getParticipantsCollectionData(studyId, participantIds, dataType, startDateTime, endDateTime)
         }
     }
 
+    /**
+     * Each sensor has its own export type, so `sensorTypes` can only name the sensor of the requested export: any
+     * other value, or a filter on an export that is not a sensor's, is refused rather than answered with no rows.
+     */
     private fun getParticipantsDataWithSensorFilter(
         studyId: UUID, request: SynchronousExportRequest, window: SynchronousExportWindow,
     ): Iterable<Map<String, Any>> {
-        if (request.dataType == ParticipantDataType.AndroidSensor && !request.sensorTypes.isNullOrEmpty()) {
-            ensureReadAccess(AclKey(studyId))
-            return downloadService.getParticipantsAndroidSensorData(
-                studyId, request.participantId, window.start, window.end, request.sensorTypes,
-            )
+        request.sensorTypes?.takeIf { it.isNotEmpty() }?.let { sensorTypes ->
+            val sensor = DataDownloadService.SENSOR_EXPORTS[request.dataType]
+            require(sensor != null && sensorTypes == setOf(sensor.name)) {
+                "sensorTypes can only name the sensor of the ${request.dataType.name} export"
+            }
         }
         return participantsData(studyId, request.dataType, request.participantId, window)
     }

@@ -13,6 +13,7 @@ import com.openlattice.chronicle.services.upload.ConnectivityStateEventsUploadSe
 import com.openlattice.chronicle.services.upload.DeviceSettingsUploadService
 import com.openlattice.chronicle.services.upload.HealthMetricsUploadService
 import com.openlattice.chronicle.services.upload.InteractionEventsUploadService
+import com.openlattice.chronicle.services.upload.IosSourceUploadServices
 import com.openlattice.chronicle.services.upload.NotificationActivityUploadService
 import com.openlattice.chronicle.services.upload.ScreenTimeUsageUploadService
 import com.openlattice.chronicle.services.upload.SleepEventsUploadService
@@ -108,4 +109,7 @@ public open class DataIngestionPod(
     public fun uploadDiagnosticsUploadService(): UploadDiagnosticsUploadService {
         return UploadDiagnosticsUploadService(storageResolver)
     }
+
+    @Bean
+    public fun iosSourceUploadServices(): IosSourceUploadServices = IosSourceUploadServices(storageResolver)
 }

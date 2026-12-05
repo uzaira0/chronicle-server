@@ -1,5 +1,11 @@
 package com.openlattice.chronicle.serialization
 
+import com.openlattice.chronicle.collection.IosCollectionSection
+import com.openlattice.chronicle.collection.AndroidCollectionSection
+import com.openlattice.chronicle.collection.CollectionSettings
+import com.openlattice.chronicle.collection.AndroidSourceSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.IosCollectionSource
 import org.junit.Assert.assertThrows
 
 import com.fasterxml.jackson.databind.JsonMappingException
@@ -11,10 +17,6 @@ import com.openlattice.chronicle.android.AndroidSensorType
 import com.openlattice.chronicle.android.ChronicleData
 import com.openlattice.chronicle.android.ChronicleUsageEvent
 import com.openlattice.chronicle.android.ChronicleSample
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
-import com.openlattice.chronicle.collection.CollectionDefaults
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
 import com.openlattice.chronicle.notifications.StudyNotificationSettings
 import com.openlattice.chronicle.sources.AndroidDevice
 import com.openlattice.chronicle.sources.IOSDevice
@@ -81,71 +83,74 @@ class PolymorphicSerializationTest {
 
     
 
-    // ======= AndroidDataCollectionSetting (generalized DataCollection) =======
+    // ======= CollectionSettings (generalized DataCollection) =======
 
     @Test
     fun testAndroidDataCollectionSettingAsStudySettingRoundTrip() {
-        val original: StudySetting = AndroidDataCollectionSetting(
-            modules = mapOf(
-                CollectionModuleId.USAGE_EVENTS to CollectionDefaults.moduleSetting(CollectionModuleId.USAGE_EVENTS),
-                CollectionModuleId.SENSOR_ACCELEROMETER to CollectionModuleSetting(
+        val original: StudySetting = CollectionSettings(android = AndroidCollectionSection(mapOf(
+                AndroidCollectionSource.USAGE_EVENTS to AndroidSourceSetting.defaultFor(AndroidCollectionSource.USAGE_EVENTS),
+                AndroidCollectionSource.SENSOR_ACCELEROMETER to AndroidSourceSetting(
                     enabled = true,
                     sensorPolicy = AndroidSensorSetting(sensors = setOf(AndroidSensorType.accelerometer)),
                 ),
-            ),
-        )
+            )), ios = IosCollectionSection())
         val json = mapper.writeValueAsString(original)
-        assertTrue("Must include class marker", json.contains("AndroidDataCollectionSetting"))
+        assertTrue("Must include class marker", json.contains("CollectionSettings"))
         val deserialized: StudySetting = mapper.readValue(json)
-        assertTrue(deserialized is AndroidDataCollectionSetting)
-        val setting = deserialized as AndroidDataCollectionSetting
-        assertEquals(2, setting.modules.size)
-        assertEquals(AndroidDataCollectionSetting.CURRENT_VERSION, setting.version)
-        assertTrue(setting.modules.getValue(CollectionModuleId.SENSOR_ACCELEROMETER).enabled)
+        assertTrue(deserialized is CollectionSettings)
+        val setting = deserialized as CollectionSettings
+        assertEquals(2, setting.android.sources.size)
+        assertEquals(CollectionSettings.CURRENT_VERSION, setting.version)
+        assertTrue(setting.android.sources.getValue(AndroidCollectionSource.SENSOR_ACCELEROMETER).enabled)
         assertEquals(
             setOf(AndroidSensorType.accelerometer),
-            setting.modules.getValue(CollectionModuleId.SENSOR_ACCELEROMETER).sensorPolicy?.sensors,
+            setting.android.sources.getValue(AndroidCollectionSource.SENSOR_ACCELEROMETER).sensorPolicy?.sensors,
         )
     }
 
     @Test
     fun testAndroidDataCollectionSettingInStudySettingsMap() {
         val settings = StudySettings(mapOf(
-            StudySettingType.DataCollection to CollectionDefaults.androidDataCollectionSetting(),
+            StudySettingType.DataCollection to CollectionSettings.defaults(),
         ))
         val json = mapper.writeValueAsString(settings)
         val deserialized: StudySettings = mapper.readValue(json)
         val dc = deserialized[StudySettingType.DataCollection]
-        assertTrue("DataCollection must round-trip as AndroidDataCollectionSetting", dc is AndroidDataCollectionSetting)
-        // every active module present, no reserved/inactive module leaked
-        assertEquals(CollectionModuleId.activeModules, (dc as AndroidDataCollectionSetting).modules.keys)
+        assertTrue("DataCollection must round-trip as CollectionSettings", dc is CollectionSettings)
+        // Storage is sparse: defaults store no entries, and every active source of each section reads its default.
+        val setting = dc as CollectionSettings
+        assertEquals(CollectionSettings.defaults(), setting)
+        assertEquals(AndroidCollectionSource.activeSources, setting.android.effectiveSources().keys)
+        assertEquals(IosCollectionSource.activeSources, setting.ios.effectiveSources().keys)
     }
 
     @Test
     fun testAndroidDataCollectionSettingIgnoresUnknownModuleId() {
-        // Unknown module IDs in the wire JSON must be dropped, not fatal.
+        // An id this build does not know (a future source) is set aside on read, not fatal.
         val json = """{
-            "@class": "com.openlattice.chronicle.collection.AndroidDataCollectionSetting",
-            "modules": {
-                "usage_events": {"enabled": true},
+            "@class": "com.openlattice.chronicle.collection.CollectionSettings",
+            "android": {"sources": {
+                "android_usage_events": {"enabled": true},
                 "totally_not_a_real_module": {"enabled": true}
-            },
-            "version": 1
+            }},
+            "ios": {"sources": {}},
+            "version": 3
         }"""
         val deserialized: StudySetting = mapper.readValue(json)
-        assertTrue(deserialized is AndroidDataCollectionSetting)
-        val setting = deserialized as AndroidDataCollectionSetting
-        assertEquals(setOf(CollectionModuleId.USAGE_EVENTS), setting.modules.keys)
+        assertTrue(deserialized is CollectionSettings)
+        val setting = deserialized as CollectionSettings
+        assertEquals(setOf(AndroidCollectionSource.USAGE_EVENTS), setting.android.sources.keys)
+        assertEquals(setOf("totally_not_a_real_module"), setting.android.rejectedSourceIds)
     }
 
     @Test
     fun testAndroidDataCollectionSettingCarriesNoSecrets() {
         // The DTO carries no apiKey / signing secret /
         // participantId. Assert the serialized form never contains those tokens.
-        val json = mapper.writeValueAsString(CollectionDefaults.androidDataCollectionSetting())
+        val json = mapper.writeValueAsString(CollectionSettings.defaults())
         listOf("apiKey", "MOBILE_SIGNING_SECRET", "participantId").forEach { forbidden ->
             assertTrue(
-                "AndroidDataCollectionSetting JSON must not contain '$forbidden'",
+                "CollectionSettings JSON must not contain '$forbidden'",
                 !json.contains(forbidden),
             )
         }

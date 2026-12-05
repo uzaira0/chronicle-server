@@ -1,8 +1,12 @@
 package com.openlattice.chronicle.services.studies
 
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
+import com.openlattice.chronicle.collection.IosCollectionSection
+import com.openlattice.chronicle.collection.IosSourceSetting
+import com.openlattice.chronicle.collection.IosCollectionSource
+import com.openlattice.chronicle.collection.AndroidCollectionSection
+import com.openlattice.chronicle.collection.CollectionSettings
+import com.openlattice.chronicle.collection.AndroidSourceSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.storage.StorageResolver
 import com.openlattice.chronicle.study.StudySettingType
 import com.zaxxer.hikari.HikariDataSource
@@ -252,51 +256,70 @@ class StudySettingsAuditServiceTest {
 
     @Test
     fun testGenerateChangeSummaryModuleGranularEnableDisable() {
-        val before = AndroidDataCollectionSetting(
-            modules = mapOf(
-                CollectionModuleId.BATTERY_TELEMETRY to CollectionModuleSetting(enabled = false),
-                CollectionModuleId.SENSOR_ACCELEROMETER to CollectionModuleSetting(enabled = true),
-            )
-        )
-        val after = AndroidDataCollectionSetting(
-            modules = mapOf(
-                CollectionModuleId.BATTERY_TELEMETRY to CollectionModuleSetting(enabled = true),
-                CollectionModuleId.SENSOR_ACCELEROMETER to CollectionModuleSetting(enabled = false),
-            )
-        )
+        val before = CollectionSettings(android = AndroidCollectionSection(mapOf(
+                AndroidCollectionSource.BATTERY to AndroidSourceSetting(enabled = false),
+                AndroidCollectionSource.SENSOR_ACCELEROMETER to AndroidSourceSetting(enabled = true),
+            )), ios = IosCollectionSection())
+        val after = CollectionSettings(android = AndroidCollectionSection(mapOf(
+                AndroidCollectionSource.BATTERY to AndroidSourceSetting(enabled = true),
+                AndroidCollectionSource.SENSOR_ACCELEROMETER to AndroidSourceSetting(enabled = false),
+            )), ios = IosCollectionSection())
 
         val result = service.generateChangeSummary(StudySettingType.DataCollection, before, after)
 
-        assertTrue(result, result.contains("enabled '${CollectionModuleId.BATTERY_TELEMETRY.id}'"))
-        assertTrue(result, result.contains("disabled '${CollectionModuleId.SENSOR_ACCELEROMETER.id}'"))
+        assertTrue(result, result.contains("enabled '${AndroidCollectionSource.BATTERY.id}'"))
+        assertTrue(result, result.contains("disabled '${AndroidCollectionSource.SENSOR_ACCELEROMETER.id}'"))
     }
 
     @Test
     fun testGenerateChangeSummaryModuleGranularAddsModuleAndSkipsUnchanged() {
-        val before = AndroidDataCollectionSetting(
-            modules = mapOf(
-                CollectionModuleId.BATTERY_TELEMETRY to CollectionModuleSetting(enabled = true),
-            )
-        )
-        val after = AndroidDataCollectionSetting(
-            modules = mapOf(
-                CollectionModuleId.BATTERY_TELEMETRY to CollectionModuleSetting(enabled = true),
-                CollectionModuleId.QUESTIONNAIRE to CollectionModuleSetting(enabled = true),
-            )
-        )
+        val before = CollectionSettings(android = AndroidCollectionSection(mapOf(
+                AndroidCollectionSource.BATTERY to AndroidSourceSetting(enabled = true),
+            )), ios = IosCollectionSection())
+        val after = CollectionSettings(android = AndroidCollectionSection(mapOf(
+                AndroidCollectionSource.BATTERY to AndroidSourceSetting(enabled = true),
+                AndroidCollectionSource.SENSOR_LIGHT to AndroidSourceSetting.defaultFor(AndroidCollectionSource.SENSOR_LIGHT)
+                    .withEnabled(true),
+            )), ios = IosCollectionSection())
 
         val result = service.generateChangeSummary(StudySettingType.DataCollection, before, after)
 
-        assertTrue(result, result.contains("enabled 'questionnaire'"))
-        // The unchanged module must not be reported.
-        assertFalse(result.contains("battery_telemetry"))
+        assertEquals("Setting 'DataCollection' updated: enabled '${AndroidCollectionSource.SENSOR_LIGHT.id}'", result)
+        // The unchanged source must not be reported.
+        assertFalse(result.contains(AndroidCollectionSource.BATTERY.id))
+    }
+
+    @Test
+    fun testGenerateChangeSummaryComparesEffectiveSourcesNotStoredEntries() {
+        // Storage leaves out a choice equal to the default: naming a source at its default, or leaving it out, is no
+        // change, and dropping a stored off for a source that is on by default is that source being enabled.
+        val implicit = CollectionSettings(android = AndroidCollectionSection(), ios = IosCollectionSection())
+        val explicit = CollectionSettings(android = AndroidCollectionSection(mapOf(
+            AndroidCollectionSource.QUESTIONNAIRE to AndroidSourceSetting.defaultFor(AndroidCollectionSource.QUESTIONNAIRE),
+        )), ios = IosCollectionSection(mapOf(
+            IosCollectionSource.SCREEN_TIME to IosSourceSetting.defaultFor(IosCollectionSource.SCREEN_TIME),
+        )))
+        assertEquals("Setting 'DataCollection' was updated (no effective change)",
+            service.generateChangeSummary(StudySettingType.DataCollection, implicit, explicit))
+        val batteryOff = CollectionSettings(android = AndroidCollectionSection(mapOf(
+            AndroidCollectionSource.BATTERY to AndroidSourceSetting.defaultFor(AndroidCollectionSource.BATTERY).withEnabled(false),
+        )), ios = IosCollectionSection())
+        assertTrue(AndroidSourceSetting.defaultFor(AndroidCollectionSource.BATTERY).enabled)
+        assertEquals("Setting 'DataCollection' updated: enabled '${AndroidCollectionSource.BATTERY.id}'",
+            service.generateChangeSummary(StudySettingType.DataCollection, batteryOff, implicit))
+        val screenTimeOff = CollectionSettings(android = AndroidCollectionSection(), ios = IosCollectionSection(mapOf(
+            IosCollectionSource.SCREEN_TIME to IosSourceSetting.defaultFor(IosCollectionSource.SCREEN_TIME).withEnabled(false),
+        )))
+        assertEquals("Setting 'DataCollection' updated: disabled '${IosCollectionSource.SCREEN_TIME.id}'",
+            service.generateChangeSummary(StudySettingType.DataCollection, implicit, screenTimeOff))
     }
 
     @Test
     fun testGenerateChangeSummaryModuleGranularFirstTimeIsNotModuleDiff() {
         // before == null short-circuits to the first-time message, even for DataCollection.
-        val after = AndroidDataCollectionSetting(
-            modules = mapOf(CollectionModuleId.BATTERY_TELEMETRY to CollectionModuleSetting(enabled = true))
+        val after = CollectionSettings(
+            android = AndroidCollectionSection(mapOf(AndroidCollectionSource.BATTERY to AndroidSourceSetting(enabled = true))),
+            ios = IosCollectionSection(),
         )
 
         val result = service.generateChangeSummary(StudySettingType.DataCollection, null, after)

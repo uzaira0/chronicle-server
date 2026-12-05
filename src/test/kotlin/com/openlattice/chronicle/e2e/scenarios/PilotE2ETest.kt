@@ -1,5 +1,8 @@
 package com.openlattice.chronicle.e2e.scenarios
 
+import com.openlattice.chronicle.collection.AndroidCollectionSection
+import com.openlattice.chronicle.collection.CollectionSettings
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.pilotExportColumns
 import com.openlattice.chronicle.UsageEnrollmentFixtures.UPLOAD_ROW_CAP
 import com.openlattice.chronicle.client.updateParticipationStatusAsRead
@@ -10,13 +13,11 @@ import com.openlattice.chronicle.UsageEnrollmentFixtures
 import com.openlattice.chronicle.android.AndroidDeviceSensorAvailability
 import com.openlattice.chronicle.android.ChronicleData
 import com.openlattice.chronicle.android.ChronicleUsageEvent
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
 import com.openlattice.chronicle.collection.AndroidUploadDiagnosticEvent
 import com.openlattice.chronicle.collection.BatteryChargingState
 import com.openlattice.chronicle.collection.BatteryHealth
 import com.openlattice.chronicle.collection.BatteryPlugType
 import com.openlattice.chronicle.collection.BatterySample
-import com.openlattice.chronicle.collection.CollectionModuleId
 import com.openlattice.chronicle.collection.CollectionCadence
 import com.openlattice.chronicle.data.ParticipationStatus
 import com.openlattice.chronicle.e2e.dsl.chronicleScenario
@@ -47,11 +48,15 @@ class PilotE2ETest : ChronicleServerTests() {
     private val providers = ProvidersBundle.fromSpringContext(testServer.context)
     private val mapper = ObjectMappers.getJsonMapper()
     private val http = HttpClient.newHttpClient()
-    private val modules = setOf(CollectionModuleId.USAGE_EVENTS, CollectionModuleId.IN_APP_ACTIVITY_CLASS,
-        CollectionModuleId.DEVICE_LIFECYCLE, CollectionModuleId.USER_IDENTIFICATION,
-        CollectionModuleId.UPLOAD_TELEMETRY, CollectionModuleId.SENSOR_AVAILABILITY, CollectionModuleId.BATTERY_TELEMETRY)
-    private val dataTypes = setOf(ParticipantDataType.UsageEvents, ParticipantDataType.BatteryTelemetry,
-        ParticipantDataType.SensorAvailability, ParticipantDataType.UploadDiagnostics)
+    private val modules = setOf(AndroidCollectionSource.USAGE_EVENTS, AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS,
+        AndroidCollectionSource.DEVICE_LIFECYCLE, AndroidCollectionSource.USER_IDENTIFICATION,
+        AndroidCollectionSource.UPLOAD_DIAGNOSTICS, AndroidCollectionSource.SENSOR_AVAILABILITY, AndroidCollectionSource.BATTERY)
+    /** Each pilot source's own export. */
+    private val dataTypes = modules.mapNotNullTo(linkedSetOf()) { it.exportType }
+
+    /** The four exports of the sources that share the usage upload and table. */
+    private val usageExports = setOf(ParticipantDataType.AndroidUsageEvents, ParticipantDataType.AndroidUsageEventsActivityClass,
+        ParticipantDataType.AndroidDeviceLifecycle, ParticipantDataType.AndroidUserIdentification)
 
     @Test
     fun pilotUploadsRetryIdempotentlyAndExportEveryModuleInBothFormats() = chronicleScenario(providers) {
@@ -82,31 +87,42 @@ class PilotE2ETest : ChronicleServerTests() {
     }
 
     private fun StudyScope.configurePilot(allRequired: Boolean) {
-        val current = client.studyApi.getStudySetting(studyId, StudySettingType.DataCollection) as AndroidDataCollectionSetting
+        val current = client.studyApi.getStudySetting(studyId, StudySettingType.DataCollection) as CollectionSettings
         client.studyApi.updateStudySettings(studyId, StudySettingType.DataCollection, current.copy(
-            modules = current.modules.mapValues { (id, setting) ->
+            android = AndroidCollectionSection(current.android.sources.mapValues { (id, setting) ->
                 setting.copy(enabled = id in modules,
-                    required = id in modules && id.consentGated && (allRequired || id == CollectionModuleId.USAGE_EVENTS))
-            },
+                    required = id in modules && id.consentGated && (allRequired || id == AndroidCollectionSource.USAGE_EVENTS))
+            }),
         ))
-        val saved = client.studyApi.getStudySetting(studyId, StudySettingType.DataCollection) as AndroidDataCollectionSetting
-        assertEquals(modules, saved.effectiveEnabledModuleIds())
-        assertEquals(if (allRequired) modules.filterTo(mutableSetOf()) { it.consentGated } else setOf(CollectionModuleId.USAGE_EVENTS),
-            saved.modules.filter { (id, setting) -> id in modules && setting.required }.keys)
+        val saved = client.studyApi.getStudySetting(studyId, StudySettingType.DataCollection) as CollectionSettings
+        assertEquals(modules, saved.android.effectiveEnabledSources())
+        assertEquals(if (allRequired) modules.filterTo(mutableSetOf()) { it.consentGated } else setOf(AndroidCollectionSource.USAGE_EVENTS),
+            saved.android.sources.filter { (id, setting) -> id in modules && setting.required }.keys)
     }
 
     private fun StudyScope.assertExports(participant: String, captured: OffsetDateTime, usage: ChronicleData) {
+        // Two app-usage rows, each labelled and with an activity class; no device-lifecycle row; one row of the rest.
+        val expectedRows = mapOf(ParticipantDataType.AndroidUsageEvents to 2, ParticipantDataType.AndroidUsageEventsActivityClass to 2,
+            ParticipantDataType.AndroidUserIdentification to 2, ParticipantDataType.AndroidDeviceLifecycle to 0)
+        assertEquals(usageExports, dataTypes.filterTo(hashSetOf()) { it in usageExports })
         for (type in dataTypes) {
-            val start = if (type == ParticipantDataType.SensorAvailability) OffsetDateTime.now().minusDays(1) else captured.minusDays(1)
-            val end = if (type == ParticipantDataType.SensorAvailability) OffsetDateTime.now().plusDays(1) else captured.plusDays(1)
+            val start = if (type == ParticipantDataType.AndroidSensorAvailability) OffsetDateTime.now().minusDays(1) else captured.minusDays(1)
+            val end = if (type == ParticipantDataType.AndroidSensorAvailability) OffsetDateTime.now().plusDays(1) else captured.plusDays(1)
             val rows = client.testStudyApi.getParticipantsData(studyId, type, setOf(participant), start, end, "json")
-            assertEquals(type.name, if (type == ParticipantDataType.UsageEvents) 2 else 1, rows.size)
+            assertEquals(type.name, expectedRows[type] ?: 1, rows.size)
             assertCsvRows(type, setOf(participant), start, end, rows.size)
-            if (type == ParticipantDataType.UsageEvents) {
-                assertEquals(setOf("Target Child", "Other"), rows.map { it["username"] }.toSet())
-                assertTrue(rows.any { it["activity_class"] == (usage.first() as ChronicleUsageEvent).activityClass })
-                assertEquals(1, client.testStudyApi.getParticipantsData(studyId, type, setOf(participant),
-                    captured, captured.plusMinutes(60), "json").size)
+            when (type) {
+                ParticipantDataType.AndroidUserIdentification ->
+                    assertEquals(setOf("Target Child", "Other"), rows.map { it["username"] }.toSet())
+                ParticipantDataType.AndroidUsageEventsActivityClass ->
+                    assertTrue(rows.all { it["activity_class"] == (usage.first() as ChronicleUsageEvent).activityClass })
+                ParticipantDataType.AndroidUsageEvents -> {
+                    assertTrue("the usage-events export carries neither label nor class",
+                        rows.none { it.containsKey("username") || it.containsKey("activity_class") })
+                    assertEquals(1, client.testStudyApi.getParticipantsData(studyId, type, setOf(participant),
+                        captured, captured.plusMinutes(60), "json").size)
+                }
+                else -> Unit
             }
         }
     }
@@ -144,16 +160,18 @@ class PilotE2ETest : ChronicleServerTests() {
                     if (index == 26) UsageEnrollmentFixtures.enrollUsageFixture(studyId, subject.participantId, TestDataFactory.androidDevice())
                     subject.participantId
                 }
-                val usageCount = 25 * samples * 2
-                assertEquals(usageCount, client.testStudyApi.getParticipantsData(studyId, ParticipantDataType.UsageEvents,
+                // App-usage rows and device-lifecycle rows share the table; each source's export carries its own.
+                val usageCount = 25 * samples
+                assertEquals(usageCount, client.testStudyApi.getParticipantsData(studyId, ParticipantDataType.AndroidUsageEvents,
                     participants, exportStart, exportEnd, "json").size)
                 // Past the retired 50,000-row JSON budget.
                 assertTrue(usageCount > 50_000)
                 // The one export streams every row of the whole study once, per data type, as CSV.
-                val expected = mapOf(ParticipantDataType.UsageEvents to usageCount, ParticipantDataType.BatteryTelemetry to 25 * samples,
-                    ParticipantDataType.UploadDiagnostics to 25 * 31, ParticipantDataType.SensorAvailability to 25)
+                val expected = mapOf(ParticipantDataType.AndroidUsageEvents to usageCount,
+                    ParticipantDataType.AndroidDeviceLifecycle to usageCount, ParticipantDataType.AndroidBattery to 25 * samples,
+                    ParticipantDataType.AndroidUploadDiagnostics to 25 * 31, ParticipantDataType.AndroidSensorAvailability to 25)
                 for ((type, count) in expected) {
-                    assertCsvRows(type, participants, exportStart, exportEnd, count, streamed = type != ParticipantDataType.SensorAvailability)
+                    assertCsvRows(type, participants, exportStart, exportEnd, count, streamed = type != ParticipantDataType.AndroidSensorAvailability)
                 }
             }
         }
@@ -217,7 +235,7 @@ class PilotE2ETest : ChronicleServerTests() {
                     mapOf("id" to UUID.randomUUID().toString(), "issueCode" to "A_CODE_FROM_A_NEWER_APP")
                 mobilePost(enrolled, StudyApi.UPLOAD_DIAGNOSTICS_PATH, listOf(diagnostic(captured), newer))
                 assertEquals(null, lastUpload())
-                val rows = client.testStudyApi.getParticipantsData(studyId, ParticipantDataType.UploadDiagnostics,
+                val rows = client.testStudyApi.getParticipantsData(studyId, ParticipantDataType.AndroidUploadDiagnostics,
                     setOf(subject.participantId), captured.minusDays(1), captured.plusDays(1), "json")
                 assertEquals(listOf("CONNECTION_FAILURE", "UNRECOGNIZED_ISSUE"), rows.map { it["issue_code"] }.sortedBy(Any?::toString))
                 // Last upload is the server's receipt of committed research rows, never a capture time, and only moves forward.
@@ -323,14 +341,14 @@ class PilotE2ETest : ChronicleServerTests() {
                     for (format in listOf("json", "csv")) {
                         val label = "$format for $participants"
                         for ((type, columns) in pilotExportColumns) {
-                            val (from, to) = if (type == ParticipantDataType.SensorAvailability) now.minusDays(1) to now.plusDays(1)
+                            val (from, to) = if (type == ParticipantDataType.AndroidSensorAvailability) now.minusDays(1) to now.plusDays(1)
                                 else start to end
                             val body = download(type, participants, from, to, format)
                             val rows: List<Map<String, String>> = if (format == "json") {
                                 val raw = mapper.readValue(body,
                                     object : com.fasterxml.jackson.core.type.TypeReference<List<Map<String, Any?>>>() {})
                                 // PILOT-DATA: dedicated datasets and diagnostics write a missing scalar as "", never null.
-                                if (type != ParticipantDataType.UsageEvents) {
+                                if (type !in usageExports) {
                                     assertEquals("$label ${type.name} JSON nulls", emptyList<String>(),
                                         raw.flatMap { row -> row.filterValues { it == null }.keys })
                                 }
@@ -371,26 +389,35 @@ class PilotE2ETest : ChronicleServerTests() {
 
     private fun assertExportedValues(type: ParticipantDataType, format: String, scope: List<Seeded>, rows: List<Map<String, String>>,
                                      label: String) = when (type) {
-        ParticipantDataType.UsageEvents -> assertUsageValues(format, scope, rows, label)
-        ParticipantDataType.BatteryTelemetry -> assertBatteryValues(scope, rows, label)
-        ParticipantDataType.SensorAvailability -> assertAvailabilityValues(scope, rows, label)
-        ParticipantDataType.UploadDiagnostics -> assertDiagnosticValues(scope, rows, label)
+        in usageExports -> assertUsageValues(type, format, scope, rows, label)
+        ParticipantDataType.AndroidBattery -> assertBatteryValues(scope, rows, label)
+        ParticipantDataType.AndroidSensorAvailability -> assertAvailabilityValues(scope, rows, label)
+        ParticipantDataType.AndroidUploadDiagnostics -> assertDiagnosticValues(scope, rows, label)
         else -> error("not a pilot dataset: $type")
     }
 
-    private fun assertUsageValues(format: String, scope: List<Seeded>, rows: List<Map<String, String>>, label: String) {
+    /**
+     * The usage export of [type] holds each seeded app-usage row (the labelled one with its class) or, for
+     * AndroidDeviceLifecycle, each lifecycle row, with exactly the values that export carries.
+     */
+    private fun assertUsageValues(type: ParticipantDataType, format: String, scope: List<Seeded>, rows: List<Map<String, String>>,
+                                  label: String) {
         val byId = rows.associateBy { it.getValue("client_event_id") }
-        assertEquals("$label usage rows", scope.size * 2, rows.size)
-        for (seeded in scope) for (event in listOf(seeded.usage, seeded.lifecycle)) {
+        val events = scope.map { seeded -> seeded to if (type == ParticipantDataType.AndroidDeviceLifecycle) seeded.lifecycle else seeded.usage }
+        assertEquals("$label ${type.name} rows", events.map { it.second.clientEventId.toString() }.toSet(), byId.keys)
+        val columns = pilotExportColumns.getValue(type)
+        for ((seeded, event) in events) {
             val row = checkNotNull(byId[event.clientEventId.toString()]) { "$label lacks ${event.clientEventId}" }
             assertEquals(label, seeded.participant, row["participant_id"])
-            assertEquals(label, mapOf("app_package_name" to event.appPackageName,
+            val values = mapOf("app_package_name" to event.appPackageName,
                 "application_label" to exported(event.applicationLabel, format), "activity_class" to event.activityClass.orEmpty(),
                 "interaction_type" to event.interactionType, "event_type" to event.eventType.toString(), "timezone" to event.timezone,
-                "username" to exported(event.user, format)), row.filterKeys { it in setOf("app_package_name", "application_label",
-                "activity_class", "interaction_type", "event_type", "timezone", "username") })
+                "username" to exported(event.user, format)).filterKeys { it in columns }
+            assertEquals(label, values, row.filterKeys { it in values.keys })
             assertInstant("$label event_timestamp", event.timestamp, row["event_timestamp"], santiago)
-            assertInstant("$label uploaded_at", seeded.receipts.getValue(event.clientEventId.toString()), row["uploaded_at"], santiago)
+            if ("uploaded_at" in columns) {
+                assertInstant("$label uploaded_at", seeded.receipts.getValue(event.clientEventId.toString()), row["uploaded_at"], santiago)
+            }
         }
     }
 
@@ -507,8 +534,9 @@ class PilotE2ETest : ChronicleServerTests() {
                 val participants = phones.mapTo(linkedSetOf()) { it.first }
                 val exportStart = start.minusDays(1)
                 val exportEnd = OffsetDateTime.now().plusDays(1)
-                assertCsvRows(ParticipantDataType.UsageEvents, participants, exportStart, exportEnd, accepted.size, streamed = true)
-                assertCsvRows(ParticipantDataType.BatteryTelemetry, participants, exportStart, exportEnd, 25 * samples, streamed = true)
+                assertCsvRows(ParticipantDataType.AndroidUsageEvents, participants, exportStart, exportEnd, 25 * samples, streamed = true)
+                assertCsvRows(ParticipantDataType.AndroidDeviceLifecycle, participants, exportStart, exportEnd, 25 * samples, streamed = true)
+                assertCsvRows(ParticipantDataType.AndroidBattery, participants, exportStart, exportEnd, 25 * samples, streamed = true)
                 assertBatteryRowCap(phones.first(), start)
             }
         }

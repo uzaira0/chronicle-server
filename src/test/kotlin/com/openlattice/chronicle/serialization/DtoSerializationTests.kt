@@ -366,8 +366,8 @@ class DtoSerializationTests {
 
     @Test
     fun testAndroidSensorSettingFromJson() {
+        // A sensor source's policy object: a plain nested value, not a polymorphic study setting.
         val json = """{
-            "@class": "com.openlattice.chronicle.android.AndroidSensorSetting",
             "sensors": ["accelerometer", "gyroscope"],
             "samplingRateHz": 15,
             "dutyCycleActiveSeconds": 120,

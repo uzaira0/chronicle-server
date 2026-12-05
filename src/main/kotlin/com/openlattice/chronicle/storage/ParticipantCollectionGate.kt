@@ -2,7 +2,7 @@ package com.openlattice.chronicle.storage
 
 import com.openlattice.chronicle.data.CaptureWindow
 import com.openlattice.chronicle.data.ParticipationStatus
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.ParticipantConsentState
 import com.openlattice.chronicle.collection.participantConsentState
 import com.openlattice.chronicle.exceptions.CollectionUnavailableException
@@ -159,8 +159,8 @@ internal class ParticipantCollectionGate(private val connection: Connection) {
 
     /**
      * Survey admission for days the participant was enrolled, whatever the current status. The daily app-usage survey
-     * is for shared devices only: a study that does not collect user identification has no survey.
-     * Refuses an erased, withdrawn, not-enrolled, processing-blocked or required-module-declined participant and a
+     * is for shared Android devices only: a study that does not collect android_user_identification has no survey.
+     * Refuses an erased, withdrawn, not-enrolled, processing-blocked or required-source-declined participant and a
      * study scheduled for deletion.
      */
     fun surveyEnrollment(studyId: UUID, participantId: String): SurveyEnrollment? {
@@ -173,7 +173,7 @@ internal class ParticipantCollectionGate(private val connection: Connection) {
         if (consentHalted(studyId, participantId)) return null
         // Read after the window, which takes the deletion fence and study lock first.
         val sharedDevices = CollectionSettingsRepository(connection).latest(studyId)
-            ?.effectiveModules()?.get(CollectionModuleId.USER_IDENTIFICATION)?.enabled == true
+            ?.effectiveSettings(AndroidCollectionSource.USER_IDENTIFICATION)?.enabled == true
         if (!sharedDevices) return null
         // The cancel record is admin-only; the query names its own study and participant.
         return RLSConnectionCustomizer.withRestoredAdminTransactionContext(connection) {
@@ -232,15 +232,19 @@ internal class ParticipantCollectionGate(private val connection: Connection) {
      * reads form rows, so a shared study lock suffices; an exclusive one deadlocked code issuance against code exchange.
      */
     private fun consentHalted(studyId: UUID, participantId: String): Boolean =
-        consentState(studyId, participantId)?.declinedRequiredModules?.isNotEmpty() == true
+        consentState(studyId, participantId)?.declinedRequiredSources?.isNotEmpty() == true
 
-    /** What those decisions leave for the participants page; null before any device recorded a decision. */
+    /**
+     * What those decisions leave for the participants page; null before any device recorded a decision. Only the
+     * deciding device's platform can halt the participant: an iOS required source never halts an Android phone.
+     */
     fun consentState(studyId: UUID, participantId: String): ParticipantConsentState? {
         val repository = CollectionSettingsRepository(connection)
         val latest = repository.latest(studyId) ?: return null
         val history = CollectionDecisionRepository(connection).history(studyId, participantId)
         if (history.isEmpty()) return null
-        return participantConsentState(latest, repository.through(studyId, latest.settingsVersion), history.current())
+        return participantConsentState(latest, repository.through(studyId, latest.settingsVersion), history.platforms,
+            history.current())
     }
 
     private fun instants(rows: ResultSet, column: String): List<Instant> =

@@ -21,11 +21,10 @@ import com.openlattice.chronicle.authorization.Permission.READ
 import com.openlattice.chronicle.authorization.SecurableObjectType
 import com.openlattice.chronicle.authorization.SystemUser
 import com.openlattice.chronicle.authorization.principals.Principals
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
-import com.openlattice.chronicle.collection.withoutConsentEpochs
-import com.openlattice.chronicle.collection.CollectionCadence
-import com.openlattice.chronicle.collection.CollectionCadenceModules
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSection
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.CollectionSettings
+import com.openlattice.chronicle.collection.IosCollectionSection
 import com.openlattice.chronicle.data.ParticipationStatus
 import com.openlattice.chronicle.exceptions.StudyNotFoundException
 import com.openlattice.chronicle.hazelcast.HazelcastMap
@@ -111,22 +110,20 @@ internal fun stampDataCollectionSettingsVersion(
     requestedFeatures: Set<String>,
 ): StudyUpdate {
     val requestedSettings = requestedUpdate.settings ?: return requestedUpdate
-    val requested = (requestedSettings[StudySettingType.DataCollection] as? AndroidDataCollectionSetting
+    val requested = (requestedSettings[StudySettingType.DataCollection] as? CollectionSettings
         ?: return requestedUpdate).withoutConsentEpochs()
     validateClientSupportedCollectionPolicy(requested)
     val normalizedSettings = StudySettings(requestedSettings + (StudySettingType.DataCollection to requested))
-    val prior = priorSettings?.get(StudySettingType.DataCollection) as? AndroidDataCollectionSetting
+    val prior = priorSettings?.get(StudySettingType.DataCollection) as? CollectionSettings
     // Compare effective choices: the settings read answers the complete map, storage keeps it sparse.
-    val unchangedChoices = prior != null && requested.copy(
-        modules = requested.effectiveModules(CollectionModuleId.activeModules),
-        settingsVersion = prior.settingsVersion,
-    ) == prior.copy(modules = prior.effectiveModules(CollectionModuleId.activeModules))
+    val unchangedChoices = prior != null &&
+        requested.effectiveChoices().copy(settingsVersion = prior.settingsVersion) == prior.effectiveChoices()
     val unchangedEffective = priorSettings != null &&
-        collectionSettingsForFeatures(priorSettings, priorFeatures).androidDataCollection() ==
-        collectionSettingsForFeatures(normalizedSettings, requestedFeatures).androidDataCollection()
+        collectionSettingsForFeatures(priorSettings, priorFeatures).collection() ==
+        collectionSettingsForFeatures(normalizedSettings, requestedFeatures).collection()
             .copy(settingsVersion = prior?.settingsVersion ?: requested.settingsVersion)
     val stampedVersion = when {
-        prior == null -> AndroidDataCollectionSetting.INITIAL_SETTINGS_VERSION
+        prior == null -> CollectionSettings.INITIAL_SETTINGS_VERSION
         unchangedChoices && unchangedEffective -> prior.settingsVersion
         else -> prior.settingsVersion + 1
     }
@@ -137,10 +134,16 @@ internal fun stampDataCollectionSettingsVersion(
     ))
 }
 
+/** Every active source of both sections with its effective setting: what a researcher's choices mean. */
+private fun CollectionSettings.effectiveChoices(): CollectionSettings = copy(
+    android = AndroidCollectionSection(android.effectiveSources()),
+    ios = IosCollectionSection(ios.effectiveSources()),
+)
+
 /** Ignores caller-supplied collection revisions when a study is first created. */
 internal fun stampInitialDataCollectionSettings(study: Study): Study {
     val initialSettings = StudySettings(
-        study.settings + (StudySettingType.DataCollection to study.settings.androidDataCollection()),
+        study.settings + (StudySettingType.DataCollection to study.settings.collection()),
     )
     val stampedSettings = checkNotNull(
         stampDataCollectionSettingsVersion(
@@ -277,41 +280,32 @@ internal fun mergeStudySetting(
 ): StudySettings = StudySettings(priorSettings + (settingType to setting))
 
 
-/** Keeps the signed manifest within the policy controls the Android app actually enforces. */
-internal fun validateClientSupportedCollectionPolicy(setting: AndroidDataCollectionSetting) {
+/**
+ * Keeps the signed manifest within the policy controls the apps actually enforce. Every id must belong to its section
+ * and every field to its source ([CollectionSettings.requireWritable]); the rest are app limits.
+ */
+internal fun validateClientSupportedCollectionPolicy(setting: CollectionSettings) {
+    setting.requireWritable()
     // The Play and Amazon clients refuse to enroll (requireSupportedCollectionPolicies) when
     // upload diagnostics are not disclosed; the participant only sees a generic enrollment
     // failure. Reject the setting here, where the researcher can read the reason.
-    require(setting.effectiveModules().getValue(CollectionModuleId.UPLOAD_TELEMETRY).enabled) {
-        "upload_telemetry cannot be disabled: Play and Amazon builds refuse to enroll a study " +
-            "that does not disclose upload diagnostics"
+    require(setting.effectiveSettings(AndroidCollectionSource.UPLOAD_DIAGNOSTICS).enabled) {
+        "${AndroidCollectionSource.UPLOAD_DIAGNOSTICS.id} cannot be disabled: Play and Amazon builds refuse to enroll " +
+            "a study that does not disclose upload diagnostics"
     }
-    setting.modules.forEach { (moduleId, moduleSetting) ->
-        require(!moduleSetting.required || moduleId.consentGated) {
-            "${moduleId.id} cannot be required: this module has no per-module consent decision"
-        }
-        if (moduleId in CollectionCadenceModules.intervalGated) {
-            require(moduleSetting.collectionCadence.jitterSeconds == 0L) {
-                "${moduleId.id}.collectionCadence.jitterSeconds is not supported by the Android app"
-            }
-        } else {
-            require(
-                moduleSetting.collectionCadence ==
-                    CollectionCadence.DEFAULT_COLLECTION,
-            ) {
-                "${moduleId.id}.collectionCadence is not supported by the Android app"
-            }
-        }
-        require(
-            moduleId == CollectionModuleId.HEALTH_CONNECT || moduleSetting.healthConnectRecordTypes.isEmpty(),
-        ) {
-            "healthConnectRecordTypes may only be configured for the health_connect module"
+    (setting.android.sources + setting.ios.sources).forEach { (source, sourceSetting) ->
+        require(!sourceSetting.required || source.consentGated) {
+            "${source.id} cannot be required: this source has no per-source consent decision"
         }
     }
-
-    val healthConnect = setting.modules[CollectionModuleId.HEALTH_CONNECT]
-    require(healthConnect == null || !healthConnect.enabled || healthConnect.healthConnectRecordTypes.isNotEmpty()) {
-        "An enabled health_connect module requires at least one healthConnectRecordType"
+    setting.android.sources.forEach { (source, sourceSetting) ->
+        require((sourceSetting.collectionCadence?.jitterSeconds ?: 0L) == 0L) {
+            "${source.id}.collectionCadence.jitterSeconds is not supported by the Android app"
+        }
+    }
+    val healthConnect = setting.effectiveSettings(AndroidCollectionSource.HEALTH_CONNECT)
+    require(!healthConnect.enabled || !healthConnect.healthConnectRecordTypes.isNullOrEmpty()) {
+        "An enabled ${AndroidCollectionSource.HEALTH_CONNECT.id} source requires at least one healthConnectRecordType"
     }
 }
 
@@ -341,8 +335,8 @@ private fun rejectDataCollectionRemoval(
     priorSettings: StudySettings?,
     requestedSettings: StudySettings,
 ) {
-    val hadVersionedSettings = priorSettings?.get(StudySettingType.DataCollection) is AndroidDataCollectionSetting
-    val retainsVersionedSettings = requestedSettings[StudySettingType.DataCollection] is AndroidDataCollectionSetting
+    val hadVersionedSettings = priorSettings?.get(StudySettingType.DataCollection) is CollectionSettings
+    val retainsVersionedSettings = requestedSettings[StudySettingType.DataCollection] is CollectionSettings
     if (hadVersionedSettings && !retainsVersionedSettings) {
         throw ResponseStatusException(
             HttpStatus.CONFLICT,

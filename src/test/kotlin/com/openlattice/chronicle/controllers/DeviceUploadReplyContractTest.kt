@@ -1,5 +1,9 @@
 package com.openlattice.chronicle.controllers
 
+import com.openlattice.chronicle.collection.AndroidCollectionSection
+import com.openlattice.chronicle.collection.AndroidSourceSetting
+import com.openlattice.chronicle.collection.CollectionSettings
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.geekbeast.mappers.mappers.ObjectMappers
 import com.openlattice.chronicle.ChronicleServerTests
 import com.openlattice.chronicle.ChronicleServerTests.Companion.clientUser1
@@ -13,9 +17,6 @@ import com.openlattice.chronicle.android.AndroidDeviceSensorAvailability
 import com.openlattice.chronicle.android.AndroidSensorType
 import com.openlattice.chronicle.android.InteractionPointerCaptureCapability
 import com.openlattice.chronicle.client.updateParticipationStatusAsRead
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
-import com.openlattice.chronicle.collection.CollectionDefaults
-import com.openlattice.chronicle.collection.CollectionModuleId
 import com.openlattice.chronicle.collection.ConsentTrigger
 import com.openlattice.chronicle.data.ParticipationStatus
 import com.openlattice.chronicle.generated.ChronicleHeaders
@@ -198,11 +199,11 @@ class CollectionAckRejectionContractTest : ChronicleServerTests() {
     fun enrollmentAckWhoseEvidenceContradictsTheReceiptCarriesTheAckCode() {
         val enrollment = beginEnrollment("Ack evidence contradicts the receipt")
         val ack = enrollment.acknowledgment.copy(decisionSeq = 1L)
-        val enabled = ack.acknowledgedModules
+        val enabled = ack.acknowledgedSources
         listOf(
             ack.copy(manifestDigest = "b".repeat(64)),
             ack.copy(disclosureVersion = "not-the-enrolled-disclosure"),
-            ack.copy(acknowledgedModules = enabled.drop(1).toSet()),
+            ack.copy(acknowledgedSources = enabled.drop(1).toSet()),
             ack.copy(settingsVersion = null),
             ack.copy(disclosureVersion = null, manifestDigest = null),
             ack.copy(settingsVersion = checkNotNull(ack.settingsVersion) - 1),
@@ -228,7 +229,7 @@ class CollectionAckRejectionContractTest : ChronicleServerTests() {
         assertEquals(200, postAck(enrollment, mapper.writeValueAsString(ack)).statusCode())
 
         val notEnabled = ack.copy(trigger = ConsentTrigger.PARTICIPANT_TOGGLE, decisionSeq = 2L,
-            acknowledgedModules = setOf(CollectionModuleId.BATTERY_TELEMETRY))
+            acknowledgedSources = setOf(AndroidCollectionSource.BATTERY))
         assertAckRejected(postAck(enrollment, mapper.writeValueAsString(notEnabled)))
     }
 
@@ -236,20 +237,20 @@ class CollectionAckRejectionContractTest : ChronicleServerTests() {
     fun requestLevelAckFailuresCarryNoCode() {
         val enrollment = beginEnrollment("Request-level ack failures")
         val body = mapper.valueToTree<ObjectNode>(enrollment.acknowledgment.copy(decisionSeq = 1L))
-        val module = enrollment.acknowledgment.acknowledgedModules.first().id
+        val module = enrollment.acknowledgment.acknowledgedSources.first().id
         val invalidBodies = listOf(
-            body.deepCopy().apply { putArray("acknowledgedModules").add("module_from_a_newer_app") },
-            body.deepCopy().apply { putArray("acknowledgedModules") },
-            body.deepCopy().apply { putArray("declinedModules").add(module) },
+            body.deepCopy().apply { putArray("acknowledgedSources").add("module_from_a_newer_app") },
+            body.deepCopy().apply { putArray("acknowledgedSources") },
+            body.deepCopy().apply { putArray("declinedSources").add(module) },
             body.deepCopy().apply {
-                putArray("acknowledgedModules").add(CollectionModuleId.SENSOR_ACCELEROMETER.id)
-                putArray("unavailableModules").add(CollectionModuleId.SENSOR_ACCELEROMETER.id)
+                putArray("acknowledgedSources").add(AndroidCollectionSource.SENSOR_ACCELEROMETER.id)
+                putArray("unavailableSources").add(AndroidCollectionSource.SENSOR_ACCELEROMETER.id)
             },
             body.deepCopy().apply {
-                putArray("declinedModules").add(CollectionModuleId.SENSOR_ACCELEROMETER.id)
-                putArray("unavailableModules").add(CollectionModuleId.SENSOR_ACCELEROMETER.id)
+                putArray("declinedSources").add(AndroidCollectionSource.SENSOR_ACCELEROMETER.id)
+                putArray("unavailableSources").add(AndroidCollectionSource.SENSOR_ACCELEROMETER.id)
             },
-            body.deepCopy().apply { putArray("unavailableModules").add(module) },
+            body.deepCopy().apply { putArray("unavailableSources").add(module) },
             body.deepCopy().put("appVersion", "x".repeat(65)),
             body.deepCopy().put("decisionSeq", 0),
             body.deepCopy().put("settingsVersion", 0),
@@ -313,17 +314,18 @@ class DeviceUploadWriteFailureContractTest : ChronicleServerTests() {
         val participantId: String get() = enrollment.replay.participantId
     }
 
-    private fun enrolledDevice(title: String): Device {
+    private fun enrolledDevice(title: String, acknowledge: Boolean = true): Device {
         val studyId = clientUser1.studyApi.createStudy(Study(title = title, contact = "tests@openlattice.com"))
         prepareUsageFixture(clientUser1, studyId)
-        val settings = clientUser1.studyApi.getStudySetting(studyId, StudySettingType.DataCollection) as AndroidDataCollectionSetting
-        clientUser1.studyApi.updateStudySettings(studyId, StudySettingType.DataCollection, settings.copy(modules = settings.modules +
-            setOf(CollectionModuleId.BATTERY_TELEMETRY, CollectionModuleId.SENSOR_AVAILABILITY)
-                .associateWith { CollectionDefaults.moduleSetting(it, enabled = true) }))
+        val settings = clientUser1.studyApi.getStudySetting(studyId, StudySettingType.DataCollection) as CollectionSettings
+        clientUser1.studyApi.updateStudySettings(studyId, StudySettingType.DataCollection,
+            settings.copy(android = AndroidCollectionSection(settings.android.sources +
+            setOf(AndroidCollectionSource.BATTERY, AndroidCollectionSource.SENSOR_AVAILABILITY)
+                .associateWith { AndroidSourceSetting.defaultFor(it).withEnabled(true) })))
         val participant = TestDataFactory.participant(ParticipationStatus.ENROLLED)
         clientUser1.studyApi.registerParticipant(studyId, participant)
         val enrollment = beginUsageEnrollmentFixture(studyId, participant.participantId, TestDataFactory.androidDevice())
-        acknowledgeUsageFixture(enrollment)
+        if (acknowledge) acknowledgeUsageFixture(enrollment)
         return Device(enrollment)
     }
 
@@ -400,6 +402,22 @@ class DeviceUploadWriteFailureContractTest : ChronicleServerTests() {
     }
 
     @Test
+    fun diagnosticsAndDisplayDimensionsWaitForEnrollmentAcknowledgment() {
+        val device = enrolledDevice("Diagnostics and availability consent", acknowledge = false)
+        val diagnostic = diagnosticJson(UUID.randomUUID(), 1)
+        val availability = mapper.writeValueAsString(AndroidDeviceSensorAvailability(screenWidthPixels = 720))
+
+        assertRequestRejection(devicePost(device.enrollment, StudyApi.UPLOAD_DIAGNOSTICS_PATH, "[$diagnostic]"), 403)
+        assertRequestRejection(devicePost(device.enrollment, AVAILABILITY, availability), 403)
+        assertTrue(diagnosticIds(device).isEmpty())
+        assertTrue(clientUser1.studyApi.getStudySensorAvailability(device.studyId).isEmpty())
+
+        acknowledgeUsageFixture(device.enrollment)
+        assertEquals(200, devicePost(device.enrollment, StudyApi.UPLOAD_DIAGNOSTICS_PATH, "[$diagnostic]").statusCode())
+        assertEquals(200, devicePost(device.enrollment, AVAILABILITY, availability).statusCode())
+    }
+
+    @Test
     fun aDiagnosticsBatchFailingOnALaterRowStoresNothingAndItsRetryStoresEachEventOnce() {
         for (failure in retryableFailures) {
             val device = enrolledDevice("Diagnostics write failure $failure")
@@ -469,10 +487,10 @@ class DeviceUploadWriteFailureContractTest : ChronicleServerTests() {
         clientUser1.studyApi.updateParticipationStatusAsRead(device.studyId, device.participantId, ParticipationStatus.PAUSED)
         assertEquals(403, devicePost(device.enrollment, AVAILABILITY, mapper.writeValueAsString(full)).statusCode())
         clientUser1.studyApi.updateParticipationStatusAsRead(device.studyId, device.participantId, ParticipationStatus.ENROLLED)
-        val settings = clientUser1.studyApi.getStudySetting(device.studyId, StudySettingType.DataCollection) as AndroidDataCollectionSetting
+        val settings = clientUser1.studyApi.getStudySetting(device.studyId, StudySettingType.DataCollection) as CollectionSettings
         clientUser1.studyApi.updateStudySettings(device.studyId, StudySettingType.DataCollection, settings.copy(
-            modules = settings.modules + (CollectionModuleId.SENSOR_AVAILABILITY to
-                settings.modules.getValue(CollectionModuleId.SENSOR_AVAILABILITY).copy(enabled = false))))
+            android = AndroidCollectionSection(settings.android.sources + (AndroidCollectionSource.SENSOR_AVAILABILITY to
+                settings.android.sources.getValue(AndroidCollectionSource.SENSOR_AVAILABILITY).copy(enabled = false)))))
         assertEquals(403, devicePost(device.enrollment, AVAILABILITY, mapper.writeValueAsString(full)).statusCode())
         assertEquals(snapshot, stored())
         assertEquals(stats, lastUpload(device))

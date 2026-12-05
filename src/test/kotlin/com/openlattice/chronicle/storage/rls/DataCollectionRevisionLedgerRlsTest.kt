@@ -5,11 +5,16 @@ import com.openlattice.chronicle.storage.rls.RLSConnectionCustomizer.withAdminCo
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.ClassRule
 import org.junit.Test
 import java.sql.Connection
 import java.sql.DriverManager
 import java.sql.SQLException
+import java.time.Duration
+import java.time.Instant
+import java.time.OffsetDateTime
+import java.time.ZoneOffset
 import java.util.UUID
 
 /** Fresh-schema revision authority under a non-bypass function owner and hostile grants. */
@@ -84,6 +89,80 @@ class DataCollectionRevisionLedgerRlsTest {
             }
         }
     }
+
+    @Test
+    fun `a revision replayed from the restore checkpoint keeps its issued time which runtime roles cannot supply`() {
+        freshDatabase("revision_restored_time").use { connection ->
+            withAdminContext(connection) {
+                configureRestrictedLedgerOwner(connection)
+                val studyId = UUID.randomUUID()
+                insertStudy(connection, studyId, "{}")
+                val issued = Instant.parse("2026-11-02T09:15:30.123456Z")
+                connection.createStatement().use { statement ->
+                    // What restore.sh captures before it replaces the schema, owned as the migration owner owns it.
+                    statement.execute("CREATE SCHEMA chronicle_restore_continuity AUTHORIZATION $MIGRATION_ROLE")
+                    statement.execute(
+                        "CREATE TABLE chronicle_restore_continuity.data_collection_settings_revisions " +
+                            "(LIKE public.data_collection_settings_revisions)",
+                    )
+                    statement.execute("ALTER TABLE chronicle_restore_continuity.data_collection_settings_revisions OWNER TO $MIGRATION_ROLE")
+                }
+                connection.prepareStatement(
+                    "INSERT INTO chronicle_restore_continuity.data_collection_settings_revisions " +
+                        "(study_id, settings_version, setting, study_modules, issued_at) " +
+                        "SELECT study_id, 7, ?::jsonb, COALESCE(modules, '{}'), ? FROM studies WHERE study_id = ?",
+                ).use {
+                    it.setString(1, dataCollectionSettings(version = 7, enabled = true))
+                    it.setObject(2, OffsetDateTime.ofInstant(issued, ZoneOffset.UTC))
+                    it.setObject(3, studyId)
+                    assertEquals(1, it.executeUpdate())
+                }
+                replayBlanketRuntimeGrantsAndFinalRevokes(connection)
+                for (role in listOf("chronicle_app", "chronicle_admin")) {
+                    assertFalse(hasDatabaseCreatePrivilege(connection, role))
+                    assertThrows(SQLException::class.java) {
+                        inRoleTransaction(connection, role) {
+                            it.createStatement().use { statement -> statement.execute("CREATE SCHEMA chronicle_restore_forged") }
+                        }
+                    }
+                }
+
+                // The reconciler replays the checkpoint's revision into the study; a later one is issued now.
+                publish(connection, studyId, version = 7)
+                publish(connection, studyId, version = 8)
+                connection.createStatement().use { it.execute("DROP SCHEMA chronicle_restore_continuity CASCADE") }
+
+                assertEquals(issued, issuedAt(connection, studyId, 7))
+                val now = connection.createStatement().use { statement ->
+                    statement.executeQuery("SELECT now()").use { result -> result.next(); result.getObject(1, OffsetDateTime::class.java) }
+                }.toInstant()
+                assertTrue(Duration.between(issuedAt(connection, studyId, 8), now).abs() < Duration.ofMinutes(5))
+            }
+        }
+    }
+
+    private fun publish(connection: Connection, studyId: UUID, version: Int) {
+        connection.prepareStatement("UPDATE studies SET settings = ?::jsonb WHERE study_id = ?").use {
+            it.setString(1, "{\"DataCollection\":${dataCollectionSettings(version, enabled = true)}}")
+            it.setObject(2, studyId)
+            assertEquals(1, it.executeUpdate())
+        }
+    }
+
+    private fun issuedAt(connection: Connection, studyId: UUID, version: Int): Instant =
+        connection.prepareStatement(
+            "SELECT issued_at FROM data_collection_settings_revisions WHERE study_id = ? AND settings_version = ?",
+        ).use {
+            it.setObject(1, studyId)
+            it.setInt(2, version)
+            it.executeQuery().use { result -> check(result.next()); result.getObject(1, OffsetDateTime::class.java).toInstant() }
+        }
+
+    private fun hasDatabaseCreatePrivilege(connection: Connection, role: String): Boolean =
+        connection.prepareStatement("SELECT has_database_privilege(?, current_database(), 'CREATE')").use { statement ->
+            statement.setString(1, role)
+            statement.executeQuery().use { result -> result.next(); result.getBoolean(1) }
+        }
 
     private fun insertStudy(connection: Connection, studyId: UUID, settingsJson: String) {
         connection.prepareStatement("INSERT INTO studies (study_id, title, settings) VALUES (?, 'revision fixture', ?::jsonb)").use {

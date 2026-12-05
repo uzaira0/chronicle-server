@@ -1,6 +1,6 @@
 package com.openlattice.chronicle.services.participantaccess
 
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.participantaccess.ParticipantFormKind
 import com.openlattice.chronicle.storage.StorageResolver
 import com.openlattice.chronicle.util.tests.participantFormAccessServiceForTest
@@ -110,16 +110,16 @@ class ParticipantFormAccessServiceTest {
             proposedApiKeyHash = "4".repeat(64),
             enrollmentSettingsVersion = 7,
             enrollmentDisclosureVersion = "policy-7",
-            enrollmentEnabledModules = setOf(CollectionModuleId.BATTERY_TELEMETRY),
-            enrollmentRequiredModules = setOf(CollectionModuleId.BATTERY_TELEMETRY),
+            enrollmentEnabledSources = setOf(AndroidCollectionSource.BATTERY),
+            enrollmentRequiredSources = setOf(AndroidCollectionSource.BATTERY),
         )
         val receipt = EnrollmentAttemptReceipt(binding, now.plusHours(24))
 
         listOf(
             binding.copy(enrollmentSettingsVersion = null),
             binding.copy(enrollmentDisclosureVersion = null),
-            binding.copy(enrollmentEnabledModules = null),
-            binding.copy(enrollmentRequiredModules = null),
+            binding.copy(enrollmentEnabledSources = null),
+            binding.copy(enrollmentRequiredSources = null),
         ).forEach { incomplete ->
             assertFalse(receipt.copy(binding = incomplete).accepts(binding, now))
             assertFalse(receipt.copy(binding = incomplete).accepts(incomplete, now))
@@ -137,8 +137,8 @@ class ParticipantFormAccessServiceTest {
             binding.copy(proposedApiKeyHash = "8".repeat(64)),
             binding.copy(enrollmentSettingsVersion = 8),
             binding.copy(enrollmentDisclosureVersion = "policy-8"),
-            binding.copy(enrollmentEnabledModules = setOf(CollectionModuleId.USAGE_EVENTS)),
-            binding.copy(enrollmentRequiredModules = emptySet()),
+            binding.copy(enrollmentEnabledSources = setOf(AndroidCollectionSource.USAGE_EVENTS)),
+            binding.copy(enrollmentRequiredSources = emptySet()),
         ).forEach { mismatch -> assertFalse(receipt.accepts(mismatch, now.plusHours(23))) }
         assertFalse(receipt.accepts(binding.copy(), now.plusHours(24)))
     }
@@ -172,8 +172,8 @@ class ParticipantFormAccessServiceTest {
             proposedApiKeyHash = "4".repeat(64),
             enrollmentSettingsVersion = 7,
             enrollmentDisclosureVersion = "policy-7",
-            enrollmentEnabledModules = setOf(CollectionModuleId.BATTERY_TELEMETRY),
-            enrollmentRequiredModules = setOf(CollectionModuleId.BATTERY_TELEMETRY),
+            enrollmentEnabledSources = setOf(AndroidCollectionSource.BATTERY),
+            enrollmentRequiredSources = setOf(AndroidCollectionSource.BATTERY),
         )
 
         val sanitized = assertThrows(com.openlattice.chronicle.util.ChronicleStorageException::class.java) {

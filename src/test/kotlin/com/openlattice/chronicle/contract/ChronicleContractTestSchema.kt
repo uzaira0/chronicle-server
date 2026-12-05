@@ -25,7 +25,7 @@ import java.time.Instant
 
 /**
  * Single source for the Testcontainers schema/migration bootstrap shared by the
- * contract suites (CollectionModuleCoverageMatrixDbTest, PayloadFixtureIngestionTest)
+ * contract suites (CollectionModuleCoverageMatrixDbTest, PayloadFixtureIngestionTest, IosPayloadFixtureIngestionTest)
  * and FlywayMigrationCorpusTest. Any bootstrap change (new framework table, role
  * grant, migration-runner change) belongs HERE — the suites must never validate
  * against divergent schemas.
@@ -70,6 +70,8 @@ object ChronicleContractTestSchema {
             )
             preload?.let { command.addAll(listOf("-c", "shared_preload_libraries=$it")) }
             withCommand(*command.toTypedArray())
+            // Recreate the container if its mapped port never becomes ready.
+            withStartupAttempts(2)
             // The Percona image routes server logs through a logging collector, so the
             // default log-message wait never matches; wait on the port, then on pg_isready
             // so start() only returns once queries are accepted ("starting up" window) —

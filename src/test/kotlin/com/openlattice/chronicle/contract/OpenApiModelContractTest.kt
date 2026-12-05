@@ -19,7 +19,13 @@ import com.openlattice.chronicle.authorization.AuthorizedObjectsSearchResult
 import com.openlattice.chronicle.authorization.Principal
 import com.openlattice.chronicle.collection.CollectionAcknowledgmentEntry
 import com.openlattice.chronicle.controllers.ApiError
-import com.openlattice.chronicle.collection.IosBatterySample
+import com.openlattice.chronicle.collection.IosBatteryEvent
+import com.openlattice.chronicle.collection.IosMotionActivitySample
+import com.openlattice.chronicle.collection.IosNetworkPathEvent
+import com.openlattice.chronicle.collection.IosPedometerBin
+import com.openlattice.chronicle.collection.IosScreenStateEvent
+import com.openlattice.chronicle.collection.IosSoundClassificationWindow
+import com.openlattice.chronicle.collection.IosUserIdentificationPrompt
 import com.openlattice.chronicle.data.CaptureWindow
 import com.openlattice.chronicle.data.HardStop
 import com.openlattice.chronicle.data.MobileParticipationStatus
@@ -128,7 +134,8 @@ class OpenApiModelContractTest {
             DeviceUsage::class, ParticipantNotification::class, StudySettingsAuditEntry::class, ChronicleUserProfile::class,
             Organization::class, Ace::class, Acl::class, AclData::class, AclExplanation::class, AccessCheck::class,
             Authorization::class, AuthorizedObjectsSearchResult::class, Principal::class, DirectedAclKeys::class,
-            UserSearchFields::class, IosBatterySample::class,
+            UserSearchFields::class, IosScreenStateEvent::class, IosMotionActivitySample::class, IosPedometerBin::class,
+            IosBatteryEvent::class, IosNetworkPathEvent::class, IosSoundClassificationWindow::class, IosUserIdentificationPrompt::class,
             DataDeletionOperation::class, MobileParticipationStatus::class, CaptureWindow::class, HardStop::class,
             EnrollmentResponse::class) + typedModelContracts + studySettingVariants.map { it.value }) {
             val schema = schemas.path(checkNotNull(model.simpleName))

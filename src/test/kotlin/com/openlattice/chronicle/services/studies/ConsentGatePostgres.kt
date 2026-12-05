@@ -1,14 +1,17 @@
 package com.openlattice.chronicle.services.studies
 
+import com.openlattice.chronicle.collection.AndroidCollectionAcknowledgment
+import com.openlattice.chronicle.collection.PlatformCollectionAcknowledgment
+import com.openlattice.chronicle.collection.IosCollectionSection
+import com.openlattice.chronicle.collection.AndroidCollectionSection
+import com.openlattice.chronicle.collection.CollectionSettings
+import com.openlattice.chronicle.collection.AndroidSourceSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.contract.seedCandidate
 
 import com.geekbeast.configuration.postgres.PostgresFlavor
 import com.geekbeast.jdbc.DataSourceManager
 import com.geekbeast.mappers.mappers.ObjectMappers
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
-import com.openlattice.chronicle.collection.CollectionAcknowledgment
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
 import com.openlattice.chronicle.configuration.ChronicleStorageConfiguration
 import com.openlattice.chronicle.contract.ChronicleContractTestSchema
 import com.openlattice.chronicle.storage.PinnedPlatformConnection
@@ -72,11 +75,11 @@ internal class ConsentGatePostgres(name: String) {
     }
 
     fun seedDecision(connection: java.sql.Connection, study: UUID, device: UUID, key: UUID,
-                     decision: CollectionAcknowledgment) =
+                     decision: AndroidCollectionAcknowledgment) =
         seedCollectionDecision(connection, study, PARTICIPANT_ID, device, key, decision)
 
     /** [sharedDevices] also collects user identification, which the app-usage survey runs on. */
-    fun newStudy(required: Boolean, settingsVersion: Int, collection: AndroidDataCollectionSetting? = null,
+    fun newStudy(required: Boolean, settingsVersion: Int, collection: CollectionSettings? = null,
                  sharedDevices: Boolean = false): UUID {
         val studyId = UUID.randomUUID()
         postgres.createConnection("").use { connection ->
@@ -103,7 +106,7 @@ internal class ConsentGatePostgres(name: String) {
         required: Boolean,
         settingsVersion: Int,
         enabled: Boolean = true,
-        collection: AndroidDataCollectionSetting? = null,
+        collection: CollectionSettings? = null,
     ) {
         connection.prepareStatement("UPDATE studies SET settings = ?::jsonb WHERE study_id = ?").use { statement ->
             statement.setString(1, settingsJson(required, settingsVersion, enabled, collection))
@@ -113,19 +116,16 @@ internal class ConsentGatePostgres(name: String) {
     }
 
     private fun settingsJson(required: Boolean, settingsVersion: Int, enabled: Boolean = true,
-                             collection: AndroidDataCollectionSetting? = null, sharedDevices: Boolean = false): String = mapper.writeValueAsString(
+                             collection: CollectionSettings? = null, sharedDevices: Boolean = false): String = mapper.writeValueAsString(
         StudySettings(
             mapOf(
-                StudySettingType.DataCollection to (collection ?: AndroidDataCollectionSetting(
-                    modules = linkedMapOf(
-                        CollectionModuleId.BATTERY_TELEMETRY to CollectionModuleSetting(
+                StudySettingType.DataCollection to (collection ?: CollectionSettings(android = AndroidCollectionSection(linkedMapOf(
+                        AndroidCollectionSource.BATTERY to AndroidSourceSetting(
                             enabled = enabled,
                             required = required,
                         ),
-                    ) + listOfNotNull((CollectionModuleId.USER_IDENTIFICATION to CollectionModuleSetting(enabled = true))
-                        .takeIf { sharedDevices }),
-                    settingsVersion = settingsVersion,
-                )),
+                    ) + listOfNotNull((AndroidCollectionSource.USER_IDENTIFICATION to AndroidSourceSetting(enabled = true))
+                        .takeIf { sharedDevices })), ios = IosCollectionSection(), settingsVersion = settingsVersion)),
             ),
         ),
     )
@@ -157,9 +157,9 @@ internal class ConsentGatePostgres(name: String) {
     }
 }
 
-/** Consent evidence for a participant/device, shared by upload and collection-gate integration tests. */
+/** Consent evidence for a participant/device of either platform, shared by upload and collection-gate integration tests. */
 internal fun seedCollectionDecision(connection: java.sql.Connection, study: UUID, participantId: String,
-                                    device: UUID, key: UUID, decision: CollectionAcknowledgment) {
+                                    device: UUID, key: UUID, decision: PlatformCollectionAcknowledgment) {
     val mapper = ObjectMappers.getJsonMapper()
     connection.prepareStatement("""
         INSERT INTO api_keys (key_id, study_id, key_hash, key_prefix, scope, created_by,
@@ -171,18 +171,19 @@ internal fun seedCollectionDecision(connection: java.sql.Connection, study: UUID
         it.setString(4, participantId); it.setObject(5, device); it.executeUpdate()
     }
     connection.prepareStatement("""
-        INSERT INTO participant_collection_acknowledgment (id, study_id, participant_id,
+        INSERT INTO participant_collection_acknowledgment (id, platform, build, study_id, participant_id,
             source_random_device_id, acknowledged_modules, declined_modules, acknowledged_at, settings_version,
             evidence_access_code_id, evidence_api_key_id, collection_trigger, decision_seq)
-        VALUES (?, ?, ?, ?, ?::jsonb, ?::jsonb, ?, ?, ?, ?, ?, COALESCE(?::bigint, (SELECT COALESCE(max(decision_seq), 0) + 1 FROM participant_collection_acknowledgment WHERE evidence_api_key_id = ?)))
+        VALUES (?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?, ?, ?, ?, ?, COALESCE(?::bigint, (SELECT COALESCE(max(decision_seq), 0) + 1 FROM participant_collection_acknowledgment WHERE evidence_api_key_id = ?)))
     """.trimIndent()).use {
-        it.setObject(1, UUID.randomUUID()); it.setObject(2, study); it.setString(3, participantId)
-        it.setString(4, device.toString())
-        it.setString(5, mapper.writeValueAsString(decision.acknowledgedModules.map { module -> module.id }))
-        it.setString(6, mapper.writeValueAsString(decision.declinedModules.map { module -> module.id }))
-        it.setObject(7, decision.acknowledgedAt)
-        it.setInt(8, checkNotNull(decision.settingsVersion)); it.setObject(9, UUID.randomUUID()); it.setObject(10, key)
-        it.setString(11, decision.trigger.name)
-        it.setObject(12, decision.decisionSeq, java.sql.Types.BIGINT); it.setObject(13, key); it.executeUpdate()
+        it.setObject(1, UUID.randomUUID()); it.setString(2, decision.platform.name); it.setString(3, decision.buildName)
+        it.setObject(4, study); it.setString(5, participantId)
+        it.setString(6, device.toString())
+        it.setString(7, mapper.writeValueAsString(decision.acknowledgedSources.map { source -> source.id }))
+        it.setString(8, mapper.writeValueAsString(decision.declinedSources.map { source -> source.id }))
+        it.setObject(9, decision.acknowledgedAt)
+        it.setInt(10, checkNotNull(decision.settingsVersion)); it.setObject(11, UUID.randomUUID()); it.setObject(12, key)
+        it.setString(13, decision.trigger.name)
+        it.setObject(14, decision.decisionSeq, java.sql.Types.BIGINT); it.setObject(15, key); it.executeUpdate()
     }
 }

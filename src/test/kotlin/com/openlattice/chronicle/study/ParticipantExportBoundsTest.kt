@@ -1,5 +1,9 @@
 package com.openlattice.chronicle.study
 
+import com.openlattice.chronicle.collection.AndroidCollectionSection
+import com.openlattice.chronicle.collection.AndroidSourceSetting
+import com.openlattice.chronicle.collection.CollectionSettings
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.pilotExportColumns
 import com.geekbeast.mappers.mappers.ObjectMappers
 import com.openlattice.chronicle.parseExportCsv
@@ -10,13 +14,10 @@ import com.openlattice.chronicle.UsageEnrollmentFixtures.storedUsageTimestamps
 import com.openlattice.chronicle.android.ChronicleData
 import com.openlattice.chronicle.android.ChronicleUsageEvent
 import com.openlattice.chronicle.client.ChronicleClient
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
 import com.openlattice.chronicle.collection.BatteryChargingState
 import com.openlattice.chronicle.collection.BatteryHealth
 import com.openlattice.chronicle.collection.BatteryPlugType
 import com.openlattice.chronicle.collection.BatterySample
-import com.openlattice.chronicle.collection.CollectionDefaults
-import com.openlattice.chronicle.collection.CollectionModuleId
 import com.openlattice.chronicle.controllers.AuthTokenController
 import com.openlattice.chronicle.data.ParticipationStatus
 import com.openlattice.chronicle.generated.BrowserDownloadContracts
@@ -43,8 +44,8 @@ class ParticipantExportBoundsTest : ChronicleServerTests() {
     private val santiago = ZoneId.of("America/Santiago")
 
     private val collectionDatasets = mapOf(
-        ParticipantDataType.BatteryTelemetry to ("sample_id" to "sample_timestamp"),
-        ParticipantDataType.SensorAvailability to ("random_device_id" to "reported_at"),
+        ParticipantDataType.AndroidBattery to ("sample_id" to "sample_timestamp"),
+        ParticipantDataType.AndroidSensorAvailability to ("random_device_id" to "reported_at"),
     )
 
     @Test
@@ -80,7 +81,7 @@ class ParticipantExportBoundsTest : ChronicleServerTests() {
 
     private data class ExportBoundsCase(
         val scope: List<String>, val start: OffsetDateTime?, val end: OffsetDateTime?, val format: String, val method: String,
-        val dataType: ParticipantDataType = ParticipantDataType.UsageEvents,
+        val dataType: ParticipantDataType = ParticipantDataType.AndroidUsageEvents,
     )
 
     private fun uploadedExportParticipant(study: UUID, times: List<OffsetDateTime>): Pair<String, List<ChronicleUsageEvent>> {
@@ -129,9 +130,9 @@ class ParticipantExportBoundsTest : ChronicleServerTests() {
         val api = chronicleClient.studyApi
         val study = api.createStudy(Study(title = "Collection export bounds", contact = "test@openlattice.com"))
         prepareUsageFixture(chronicleClient, study)
-        val settings = api.getStudySetting(study, StudySettingType.DataCollection) as AndroidDataCollectionSetting
-        api.updateStudySettings(study, StudySettingType.DataCollection, settings.copy(modules = settings.modules +
-            (CollectionModuleId.BATTERY_TELEMETRY to CollectionDefaults.moduleSetting(CollectionModuleId.BATTERY_TELEMETRY, enabled = true))))
+        val settings = api.getStudySetting(study, StudySettingType.DataCollection) as CollectionSettings
+        api.updateStudySettings(study, StudySettingType.DataCollection, settings.copy(android = AndroidCollectionSection(settings.android.sources +
+            (AndroidCollectionSource.BATTERY to AndroidSourceSetting.defaultFor(AndroidCollectionSource.BATTERY).withEnabled(true)))))
         val fallBack = checkNotNull(santiago.rules.nextTransition(Instant.parse("2026-03-01T00:00:00Z"))).instant
         val springForward = checkNotNull(santiago.rules.nextTransition(fallBack)).instant
         val instants = listOf(fallBack, springForward).flatMap { listOf(it.minusMillis(1), it, it.plusMillis(1)) }
@@ -159,7 +160,7 @@ class ParticipantExportBoundsTest : ChronicleServerTests() {
         val participantId: String, val batteryIds: Map<Instant, String>, val availabilityDevices: Map<Instant, String>,
     ) {
         fun idsByInstant(type: ParticipantDataType) =
-            if (type == ParticipantDataType.BatteryTelemetry) batteryIds else availabilityDevices
+            if (type == ParticipantDataType.AndroidBattery) batteryIds else availabilityDevices
     }
 
     /** Battery samples through the phone API and one availability snapshot per instant (a device each) through SQL. */
@@ -203,7 +204,7 @@ class ParticipantExportBoundsTest : ChronicleServerTests() {
         Assert.assertEquals(label, expected.sorted(), rows.map { it.getValue(idColumn) }.sorted())
         val times = rows.map { OffsetDateTime.parse(it.getValue(timeColumn)) }
         Assert.assertEquals("$label in time order", times.map { it.toInstant() }.sorted(), times.map { it.toInstant() })
-        if (case.dataType == ParticipantDataType.BatteryTelemetry) times.forEach {
+        if (case.dataType == ParticipantDataType.AndroidBattery) times.forEach {
             Assert.assertEquals("$label offset of $it", santiago.rules.getOffset(it.toInstant()), it.offset)
         }
         if (case.format == "csv") {

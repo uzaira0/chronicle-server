@@ -1,9 +1,13 @@
 package com.openlattice.chronicle.study
 
+import com.openlattice.chronicle.collection.IosCollectionSection
+import com.openlattice.chronicle.collection.AndroidCollectionSection
+import com.openlattice.chronicle.collection.CollectionSettings
+import com.openlattice.chronicle.collection.AndroidSourceSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.client.updateParticipationStatusAsRead
 import com.openlattice.chronicle.settings.AppUsageFrequency
 import com.openlattice.chronicle.timeusediary.TimeUseDiarySettings
-import com.openlattice.chronicle.collection.SensorCollectionModules
 import com.openlattice.chronicle.survey.SurveySettings
 import com.geekbeast.retrofit.RhizomeRetrofitCallException
 import com.openlattice.chronicle.ChronicleServerTests
@@ -25,11 +29,6 @@ import com.openlattice.chronicle.candidates.Candidate
 import com.openlattice.chronicle.client.ChronicleClient
 import com.openlattice.chronicle.client.Environment
 import com.openlattice.chronicle.client.RetrofitClientFactory
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
-import com.openlattice.chronicle.collection.withoutConsentEpochs
-import com.openlattice.chronicle.collection.CollectionDefaults
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
 import com.openlattice.chronicle.data.ParticipationStatus
 import com.openlattice.chronicle.organizations.Organization
 import com.openlattice.chronicle.participants.Participant
@@ -229,7 +228,7 @@ class StudyTests : ChronicleServerTests() {
     fun partialAndAbsentSettingsPreserveOtherKeysAfterEnrollment() {
         val api = chronicleClient.studyApi
         val initial = StudySettings(mapOf(
-            StudySettingType.DataCollection to CollectionDefaults.androidDataCollectionSetting(),
+            StudySettingType.DataCollection to CollectionSettings.defaults(),
             StudySettingType.ParticipantPolicy to TestDataFactory.participantPolicy(),
             StudySettingType.Withdrawal to StudyWithdrawalSetting(),
             StudySettingType.TimeUseDiary to TimeUseDiarySettings(),
@@ -421,7 +420,7 @@ class StudyTests : ChronicleServerTests() {
                 contact = "test@openlattice.com",
                 settings = StudySettings(
                     mapOf(
-                        StudySettingType.DataCollection to CollectionDefaults.androidDataCollectionSetting(),
+                        StudySettingType.DataCollection to CollectionSettings.defaults(),
                     ),
                 ),
             ),
@@ -490,10 +489,10 @@ class StudyTests : ChronicleServerTests() {
 
         // A server-side stop can precede the phone's next settings sync. Its queued batch
         // must still deliver accepted usage, without the stopped optional fields or lifecycle row.
-        val settings = studyApi.getStudySetting(studyId, StudySettingType.DataCollection) as AndroidDataCollectionSetting
-        val stopped = settings.copy(modules = settings.modules +
-            setOf(CollectionModuleId.IN_APP_ACTIVITY_CLASS, CollectionModuleId.USER_IDENTIFICATION)
-                .associateWith { settings.modules.getValue(it).copy(enabled = false) })
+        val settings = studyApi.getStudySetting(studyId, StudySettingType.DataCollection) as CollectionSettings
+        val stopped = settings.copy(android = AndroidCollectionSection(settings.android.sources +
+            setOf(AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS, AndroidCollectionSource.USER_IDENTIFICATION)
+                .associateWith { settings.android.sources.getValue(it).copy(enabled = false) }))
         // The enrollment is acknowledged, so the researcher may revise settings inside the replay window.
         studyApi.updateStudySettings(studyId, StudySettingType.DataCollection, stopped)
         val queued = (data.single() as ChronicleUsageEvent).copy(clientEventId = UUID.randomUUID())
@@ -507,8 +506,8 @@ class StudyTests : ChronicleServerTests() {
 
         // A requiredness-only edit preserves the participant's standing acceptance.
         studyApi.updateStudySettings(studyId, StudySettingType.DataCollection, stopped.copy(
-            modules = stopped.modules + (CollectionModuleId.USAGE_EVENTS to
-                stopped.modules.getValue(CollectionModuleId.USAGE_EVENTS).copy(required = true)),
+            android = AndroidCollectionSection(stopped.android.sources + (AndroidCollectionSource.USAGE_EVENTS to
+                stopped.android.sources.getValue(AndroidCollectionSource.USAGE_EVENTS).copy(required = true))),
         ))
         Assert.assertEquals(setOf((data.single() as ChronicleUsageEvent).clientEventId),
             mobileApi.uploadAndroidUsageEventDataV4(studyId, participant.participantId, device.randomDeviceId, data).acceptedIds)
@@ -582,24 +581,22 @@ class StudyTests : ChronicleServerTests() {
         // RLS-enforced: the owning client writes and reads its own study's setting.
         val studyApi = chronicleClient.studyApi
         val studyId = createCollectionStudy()
-        val setting = AndroidDataCollectionSetting(
-            modules = mapOf(
-                CollectionModuleId.USAGE_EVENTS to CollectionDefaults.moduleSetting(CollectionModuleId.USAGE_EVENTS),
-                CollectionModuleId.SENSOR_LIGHT to CollectionModuleSetting(
+        val setting = CollectionSettings(android = AndroidCollectionSection(mapOf(
+                AndroidCollectionSource.USAGE_EVENTS to AndroidSourceSetting.defaultFor(AndroidCollectionSource.USAGE_EVENTS),
+                AndroidCollectionSource.SENSOR_LIGHT to AndroidSourceSetting(
                     enabled = true,
                     sensorPolicy = AndroidSensorSetting(sensors = setOf(AndroidSensorType.light)),
                 ),
-            ),
-        )
+            )), ios = IosCollectionSection())
         studyApi.updateStudySettings(studyId, StudySettingType.DataCollection, setting)
 
         val read = studyApi.getStudySetting(studyId, StudySettingType.DataCollection)
-        Assert.assertTrue("DataCollection must read back as AndroidDataCollectionSetting", read is AndroidDataCollectionSetting)
-        val dc = read as AndroidDataCollectionSetting
-        Assert.assertTrue(dc.modules.getValue(CollectionModuleId.SENSOR_LIGHT).enabled)
+        Assert.assertTrue("DataCollection must read back as CollectionSettings", read is CollectionSettings)
+        val dc = read as CollectionSettings
+        Assert.assertTrue(dc.android.sources.getValue(AndroidCollectionSource.SENSOR_LIGHT).enabled)
         Assert.assertEquals(
             setOf(AndroidSensorType.light),
-            dc.modules.getValue(CollectionModuleId.SENSOR_LIGHT).sensorPolicy?.sensors,
+            dc.android.sources.getValue(AndroidCollectionSource.SENSOR_LIGHT).sensorPolicy?.sensors,
         )
     }
 
@@ -617,33 +614,29 @@ class StudyTests : ChronicleServerTests() {
         val sensorSetting = SurveySettings(appUsageThresholdInSeconds = 42)
         studyApi.updateStudySettings(studyId, StudySettingType.Survey, sensorSetting)
 
-        // Establish a DataCollection setting, then toggle modules with a second write so the
-        // audit summary exercises the module-granular (not first-time) path.
+        // Establish a DataCollection setting that differs from the defaults (battery on, accelerometer off), then
+        // toggle both with a second write so the audit summary exercises the source-granular (not first-time) path.
         studyApi.updateStudySettings(
             studyId,
             StudySettingType.DataCollection,
-            AndroidDataCollectionSetting(
-                modules = mapOf(
-                    CollectionModuleId.BATTERY_TELEMETRY to CollectionModuleSetting(enabled = true),
-                    CollectionModuleId.SENSOR_ACCELEROMETER to CollectionModuleSetting(enabled = false),
-                ),
-            ),
+            CollectionSettings(android = AndroidCollectionSection(mapOf(
+                    AndroidCollectionSource.BATTERY to AndroidSourceSetting(enabled = false),
+                    AndroidCollectionSource.SENSOR_ACCELEROMETER to AndroidSourceSetting(enabled = true),
+                )), ios = IosCollectionSection()),
         )
         studyApi.updateStudySettings(
             studyId,
             StudySettingType.DataCollection,
-            AndroidDataCollectionSetting(
-                modules = mapOf(
-                    CollectionModuleId.BATTERY_TELEMETRY to CollectionModuleSetting(enabled = false),
-                    CollectionModuleId.SENSOR_ACCELEROMETER to CollectionModuleSetting(enabled = true),
-                ),
-            ),
+            CollectionSettings(android = AndroidCollectionSection(mapOf(
+                    AndroidCollectionSource.BATTERY to AndroidSourceSetting(enabled = true),
+                    AndroidCollectionSource.SENSOR_ACCELEROMETER to AndroidSourceSetting(enabled = false),
+                )), ios = IosCollectionSection()),
         )
 
-        // (a) The per-module toggles read back.
-        val readDc = studyApi.getStudySetting(studyId, StudySettingType.DataCollection) as AndroidDataCollectionSetting
-        Assert.assertFalse(readDc.modules.getValue(CollectionModuleId.BATTERY_TELEMETRY).enabled)
-        Assert.assertTrue(readDc.modules.getValue(CollectionModuleId.SENSOR_ACCELEROMETER).enabled)
+        // (a) The per-source toggles read back.
+        val readDc = studyApi.getStudySetting(studyId, StudySettingType.DataCollection) as CollectionSettings
+        Assert.assertTrue(readDc.android.effectiveSettings(AndroidCollectionSource.BATTERY).enabled)
+        Assert.assertFalse(readDc.android.effectiveSettings(AndroidCollectionSource.SENSOR_ACCELEROMETER).enabled)
 
         // (b) The AndroidSensor setting survived the DataCollection writes (no clobber).
         Assert.assertEquals(sensorSetting, studyApi.getStudySetting(studyId, StudySettingType.Survey))
@@ -665,7 +658,7 @@ class StudyTests : ChronicleServerTests() {
         Assert.assertTrue(
             "A DataCollection audit entry must carry a module-granular summary, got: $dataCollectionSummaries",
             dataCollectionSummaries.any {
-                it.contains("disabled 'battery_telemetry'") && it.contains("enabled 'sensor_accelerometer'")
+                it.contains("enabled 'android_battery'") && it.contains("disabled 'android_sensor_accelerometer'")
             },
         )
     }
@@ -680,51 +673,50 @@ class StudyTests : ChronicleServerTests() {
         val studyId = createSensorCollectionStudy()
 
         val read = studyApi.getStudySetting(studyId, StudySettingType.DataCollection)
-        Assert.assertTrue(read is AndroidDataCollectionSetting)
+        Assert.assertTrue(read is CollectionSettings)
         Assert.assertTrue(
             "missing setting must not enable any sensor module",
-            SensorCollectionModules.sensorModuleIds.none { (read as AndroidDataCollectionSetting).modules.getValue(it).enabled },
+            AndroidCollectionSource.activeSources.filter { it.sensorType != null }
+                .none { (read as CollectionSettings).android.effectiveSettings(it).enabled },
         )
     }
 
     @Test
-    fun testDataCollectionSettingReadIsMobilePublicLikeAndroidSensor() {
-        // Authz contract: the generalized DataCollection
-        // read is mobile-public — it routes through ensureValidStudy, exactly like
-        // AndroidSensor, NOT through ensureReadAccess. The DTO carries no secrets, so
-        // a non-owning client may read it just as a mobile client reads AndroidSensor.
-        // The read is still study-scoped: getStudySettings keys strictly on studyId.
+    fun testDataCollectionSettingIsTheResearchersAndDevicesReadTheirPlatformProjection() {
+        // The full DataCollection setting is study configuration: only a researcher with read access gets it. A device
+        // (or anyone) reads its own platform's projection, study-scoped and with nothing but collection settings.
         val studyId = createCollectionStudy()
-        val setting = AndroidDataCollectionSetting(
-            modules = mapOf(
-                CollectionModuleId.USAGE_EVENTS to CollectionDefaults.moduleSetting(CollectionModuleId.USAGE_EVENTS, enabled = false),
-            ),
-        )
+        val setting = CollectionSettings(android = AndroidCollectionSection(mapOf(
+                AndroidCollectionSource.USAGE_EVENTS to AndroidSourceSetting.defaultFor(AndroidCollectionSource.USAGE_EVENTS).withEnabled(false),
+            )), ios = IosCollectionSection())
         chronicleClient.studyApi.updateStudySettings(studyId, StudySettingType.DataCollection, setting)
 
-        // A different client reads the same study's DataCollection setting and gets
-        // exactly the study-scoped value — mirrors getAndroidSensorSettings reachability.
-        val readByOther = chronicleClient2.studyApi.getStudySetting(studyId, StudySettingType.DataCollection)
-        Assert.assertTrue(readByOther is AndroidDataCollectionSetting)
+        val owner = chronicleClient.studyApi.getStudySetting(studyId, StudySettingType.DataCollection) as CollectionSettings
         Assert.assertEquals(
-            setting.copy(modules = setting.effectiveModules(CollectionModuleId.activeModules), settingsVersion = 2),
-            (readByOther as AndroidDataCollectionSetting).withoutConsentEpochs(),
+            setting.copy(android = AndroidCollectionSection(setting.android.effectiveSources()),
+                ios = IosCollectionSection(setting.ios.effectiveSources()), settingsVersion = 2),
+            owner.withoutConsentEpochs(),
         )
+        val refused = Assert.assertThrows(RhizomeRetrofitCallException::class.java) {
+            chronicleClient2.studyApi.getStudySetting(studyId, StudySettingType.DataCollection)
+        }
+        Assert.assertEquals(403, refused.code)
+        Assert.assertEquals(owner.androidProjection(), chronicleClient2.studyApi.getAndroidCollectionSettings(studyId))
+        Assert.assertEquals(owner.iosProjection(), chronicleClient2.studyApi.getIosCollectionSettings(studyId))
     }
 
     @Test
     fun testPublicSettingReadForUnknownStudyIsNotFound() {
         // Public setting reads must not reveal which study IDs exist, and must not hand a device
-        // made-up defaults: an unknown study is 404 for every mobile-public setting type. The app
+        // made-up defaults: an unknown study is 404 for each platform's collection settings. The app
         // keeps its last settings and retries on this error; it never treats it as "all off".
         val unknownStudyId = UUID.randomUUID()
-        listOf(
-            StudySettingType.DataCollection,
-        ).forEach { type ->
-            val error = Assert.assertThrows(RhizomeRetrofitCallException::class.java) {
-                chronicleClient.studyApi.getStudySetting(unknownStudyId, type)
-            }
-            Assert.assertEquals("$type", 404, error.code)
+        mapOf<String, () -> Any>(
+            "android" to { chronicleClient2.studyApi.getAndroidCollectionSettings(unknownStudyId) },
+            "ios" to { chronicleClient2.studyApi.getIosCollectionSettings(unknownStudyId) },
+        ).forEach { (platform, read) ->
+            val error = Assert.assertThrows(RhizomeRetrofitCallException::class.java) { read() }
+            Assert.assertEquals(platform, 404, error.code)
         }
     }
 

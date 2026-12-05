@@ -163,6 +163,8 @@ import com.openlattice.chronicle.storage.PostgresColumns.Companion.EVIDENCE_ACCE
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.EVIDENCE_API_KEY_ID
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.COLLECTION_TRIGGER
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.DECISION_SEQ
+import com.openlattice.chronicle.storage.PostgresColumns.Companion.COLLECTION_PLATFORM
+import com.openlattice.chronicle.storage.PostgresColumns.Companion.COLLECTION_BUILD
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.SOURCE_IP
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.SETTING_KEY
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.BEFORE_VALUE
@@ -416,7 +418,9 @@ public class ChroniclePostgresTables private constructor() {
                     EVIDENCE_ACCESS_CODE_ID,
                     EVIDENCE_API_KEY_ID,
                     COLLECTION_TRIGGER,
-                    DECISION_SEQ
+                    DECISION_SEQ,
+                    COLLECTION_PLATFORM,
+                    COLLECTION_BUILD,
                 )
                 .primaryKey(AUDIT_ENTRY_ID)
 

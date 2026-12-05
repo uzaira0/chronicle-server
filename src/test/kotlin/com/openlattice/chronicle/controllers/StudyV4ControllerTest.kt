@@ -1,10 +1,13 @@
 package com.openlattice.chronicle.controllers
 
+import com.openlattice.chronicle.collection.CollectionPlatform
 import com.openlattice.chronicle.android.AndroidDeviceSensorAvailability
 import com.openlattice.chronicle.android.AndroidSensorSample
 import com.openlattice.chronicle.android.UploadReceipt
 import com.openlattice.chronicle.android.ChronicleData
+import com.openlattice.chronicle.collection.AndroidCollectionAcknowledgment
 import com.openlattice.chronicle.collection.BatterySample
+import com.openlattice.chronicle.collection.IosCollectionAcknowledgment
 import com.openlattice.chronicle.collection.AndroidUploadDiagnosticEvent
 import com.openlattice.chronicle.sources.SourceDevice
 import com.openlattice.chronicle.study.EnrollmentPreviewResponse
@@ -67,13 +70,20 @@ class StudyV4ControllerTest {
     
 
     @Test
-    fun collectionAcknowledgmentHasOneHandlerForBothPlatforms() {
-        val handler = StudyV4Controller::class.java.methods.single { it.name == "reportCollectionAcknowledgmentV4" }
+    fun eachPlatformsCollectionAcknowledgmentHasItsOwnHandlerAndBody() {
         val participantPath = STUDY_ID_PATH + PARTICIPANT_PATH + PARTICIPANT_ID_PATH
-        assertEquals(
-            setOf(ANDROID_PATH, IOS_PATH).map { participantPath + it + COLLECTION_ACK_PATH }.toSet(),
-            handler.getAnnotation(PostMapping::class.java).path.toSet(),
+        val expected = mapOf(
+            "reportCollectionAcknowledgmentV4" to (ANDROID_PATH to AndroidCollectionAcknowledgment::class.java),
+            "reportCollectionAcknowledgmentIosV4" to (IOS_PATH to IosCollectionAcknowledgment::class.java),
         )
+        val handlers = StudyV4Controller::class.java.methods
+            .filter { it.getAnnotation(PostMapping::class.java)?.path?.any { path -> path.endsWith(COLLECTION_ACK_PATH) } == true }
+        assertEquals(expected.keys, handlers.map { it.name }.toSet())
+        for (handler in handlers) {
+            val (platformPath, body) = expected.getValue(handler.name)
+            assertEquals(listOf(participantPath + platformPath + COLLECTION_ACK_PATH), handler.getAnnotation(PostMapping::class.java).path.toList())
+            assertEquals(handler.name, 1, handler.parameterTypes.count { it == body })
+        }
     }
 
     @Test
@@ -154,13 +164,13 @@ class StudyV4ControllerTest {
     fun enrollmentPreviewForwardsTheScopedOneTimeCode() {
         val enrollmentCode = "c".repeat(64)
         val expected = Mockito.mock(EnrollmentPreviewResponse::class.java)
-        Mockito.`when`(studyController.getEnrollmentPreviewV4(studyId, participantId, enrollmentCode))
+        Mockito.`when`(studyController.getEnrollmentPreviewV4(studyId, participantId, enrollmentCode, CollectionPlatform.ios))
             .thenReturn(expected)
 
-        val result = controller.getEnrollmentPreviewV4(studyId, participantId, enrollmentCode)
+        val result = controller.getEnrollmentPreviewV4(studyId, participantId, enrollmentCode, CollectionPlatform.ios)
 
         assertSame("preview must return the authoritative delegate response unchanged", expected, result)
-        verify(studyController).getEnrollmentPreviewV4(studyId, participantId, enrollmentCode)
+        verify(studyController).getEnrollmentPreviewV4(studyId, participantId, enrollmentCode, CollectionPlatform.ios)
         verifyNoMoreInteractions(studyController)
     }
 
@@ -175,19 +185,6 @@ class StudyV4ControllerTest {
 
         assertEquals(receipt, result)
         verify(studyController).uploadAndroidUsageEventDataV4(studyId, participantId, randomDeviceId, data, 2, 7L)
-        verifyNoMoreInteractions(studyController)
-    }
-
-    @Test
-    fun uploadAndroidSensorDataV4DelegatesToAndroidSensorUpload() {
-        val data = listOf(Mockito.mock(AndroidSensorSample::class.java))
-        Mockito.`when`(studyController.uploadAndroidSensorDataV4(studyId, participantId, randomDeviceId, data))
-            .thenReturn(22)
-
-        val result = controller.uploadAndroidSensorDataV4(studyId, participantId, randomDeviceId, data)
-
-        assertEquals(22, result)
-        verify(studyController).uploadAndroidSensorDataV4(studyId, participantId, randomDeviceId, data)
         verifyNoMoreInteractions(studyController)
     }
 

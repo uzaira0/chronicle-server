@@ -19,6 +19,7 @@ import java.time.ZoneOffset
  */
 class DataDownloadServiceTimestampTest {
 
+    private val usageColumns = com.openlattice.chronicle.storage.PostgresEventTables.CHRONICLE_USAGE_EVENTS.columns.toList()
     private val sampleTimestamp = PostgresColumnDefinition("sample_timestamp", PostgresDatatype.TIMESTAMPTZ)
 
     @Test
@@ -26,7 +27,7 @@ class DataDownloadServiceTimestampTest {
         val rs = Mockito.mock(ResultSet::class.java)
         val id = "00000000-0000-4000-8000-000000000001"
         Mockito.`when`(rs.getString(PostgresEventColumns.CLIENT_EVENT_ID.name)).thenReturn(id)
-        val row = DataDownloadService.usageEventRow(rs)
+        val row = DataDownloadService.usageEventRow(rs, usageColumns)
         assertEquals(id, row[PostgresEventColumns.CLIENT_EVENT_ID.name])
         org.junit.Assert.assertTrue(row.containsKey(PostgresEventColumns.ACTIVITY_CLASS.name))
         assertNull(row[PostgresEventColumns.ACTIVITY_CLASS.name])
@@ -47,7 +48,7 @@ class DataDownloadServiceTimestampTest {
         assertEquals(ZoneId.of("America/Santiago"), zone)
         // America/Santiago is on standard time (-04:00) on 2026-09-03.
         assertEquals("2026-09-03T18:59:34-04:00", rendered.toString())
-        assertEquals(rendered, DataDownloadService.usageEventRow(rs)[PostgresEventColumns.TIMESTAMP.name])
+        assertEquals(rendered, DataDownloadService.usageEventRow(rs, usageColumns)[PostgresEventColumns.TIMESTAMP.name])
     }
 
     @Test

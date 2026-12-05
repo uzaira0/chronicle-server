@@ -1,6 +1,6 @@
 package com.openlattice.chronicle.contract
 
-import com.openlattice.chronicle.collection.CollectionDefaults
+import com.openlattice.chronicle.collection.CollectionSettings
 import com.fasterxml.jackson.databind.node.ObjectNode
 import com.geekbeast.mappers.mappers.ObjectMappers
 import com.openlattice.chronicle.android.AndroidDeviceSensorAvailability
@@ -62,7 +62,7 @@ class WebGoldenSerializationTest {
                 startedAt = OffsetDateTime.parse("2024-02-01T00:00:00Z"), endedAt = OffsetDateTime.parse("2025-02-01T00:00:00Z"),
                 lat = 37.4275, lon = -122.1697, group = "neuroscience", version = "1.0", contact = "researcher@university.edu",
                 organizationIds = setOf(UUID.fromString("33333333-3333-4333-8333-333333333333")),
-                settings = StudySettings(mapOf(StudySettingType.DataCollection to CollectionDefaults.androidDataCollectionSetting())),
+                settings = StudySettings(mapOf(StudySettingType.DataCollection to CollectionSettings.defaults())),
                 modules = mapOf(
                     StudyFeature.CHRONICLE_DATA_COLLECTION to emptyMap<String, Any>(),
                     StudyFeature.TIME_USE_DIARY to emptyMap<String, Any>(),

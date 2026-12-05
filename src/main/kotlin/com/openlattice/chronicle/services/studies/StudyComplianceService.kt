@@ -7,13 +7,15 @@ import com.hazelcast.core.HazelcastInstance
 import com.hazelcast.query.Predicates
 import com.openlattice.chronicle.auditing.AuditingComponent
 import com.openlattice.chronicle.auditing.AuditingManager
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.CollectionPrivacyClass
+import com.openlattice.chronicle.collection.CollectionSettings
+import com.openlattice.chronicle.collection.CollectionSource
+import com.openlattice.chronicle.collection.IosCollectionSource
 import com.openlattice.chronicle.collection.collectionSettingsForFeatures
 import com.openlattice.chronicle.data.ParticipationStatus
 import com.openlattice.chronicle.hazelcast.HazelcastMap
 import com.openlattice.chronicle.notifications.StudyNotificationSettings
-import com.openlattice.chronicle.services.download.DataDownloadService
 import com.openlattice.chronicle.services.upload.UploadType
 import com.openlattice.chronicle.sources.SourceDeviceType
 import com.openlattice.chronicle.storage.ChroniclePostgresTables
@@ -25,7 +27,6 @@ import com.openlattice.chronicle.storage.PostgresEventTables
 import com.openlattice.chronicle.storage.StorageResolver
 import com.openlattice.chronicle.storage.StreamingReadTransaction
 import com.openlattice.chronicle.study.ComplianceViolation
-import com.openlattice.chronicle.study.ParticipantDataType
 import com.openlattice.chronicle.study.Study
 import com.openlattice.chronicle.study.StudyComplianceManager
 import com.openlattice.chronicle.study.StudyDuration
@@ -98,23 +99,25 @@ public open class StudyComplianceService(
         private data class ResearchStore(val table: String, val acceptedRows: String = "true")
 
         /**
-         * Every storage stage whose rows show that a phone's research data reached the server. Each records the
-         * server's receipt in `uploaded_at`. An accepted Android usage or sensor upload waits in the buffer until
-         * the mover materializes it; rows the sensor mover quarantined carry another type and do not count.
-         * Availability reports and diagnostics are not research data.
+         * Every storage stage whose rows show that a phone's research data reached the server: the tables of the
+         * platform's sources (from the generated source catalog). Each records the server's receipt in `uploaded_at`.
+         * An accepted Android usage or sensor upload waits in the buffer until the mover materializes it; rows the
+         * sensor mover quarantined carry another type and do not count. Availability reports and diagnostics are not
+         * research data.
          */
         private val RESEARCH_STORES: Map<SourceDeviceType, List<ResearchStore>> = mapOf(
-            SourceDeviceType.Android to listOf(
-                PostgresEventTables.CHRONICLE_USAGE_EVENTS.name,
-                ChroniclePostgresTables.ANDROID_SENSOR_DATA.name,
-            ).plus(DataDownloadService.COLLECTION_EXPORTS
-                .filterKeys { it != ParticipantDataType.SensorAvailability && it != ParticipantDataType.IOSScreenTime }
-                .values.map { it.table.name })
-                .map { ResearchStore(it) } + ResearchStore(ChroniclePostgresTables.UPLOAD_BUFFER.name,
-                "${PostgresColumns.UPLOAD_TYPE.name} IN (${UploadType.entries
-                    .filter { it.countsAsResearchReceipt }.joinToString { "'${it.name}'" }})"),
-            SourceDeviceType.Ios to listOf(ResearchStore(ChroniclePostgresTables.IOS_SCREEN_TIME_USAGE.name)),
+            SourceDeviceType.Android to researchTables(AndroidCollectionSource.activeSources).map { ResearchStore(it) } +
+                ResearchStore(ChroniclePostgresTables.UPLOAD_BUFFER.name,
+                    "${PostgresColumns.UPLOAD_TYPE.name} IN (${UploadType.entries
+                        .filter { it.countsAsResearchReceipt }.joinToString { "'${it.name}'" }})"),
+            SourceDeviceType.Ios to researchTables(IosCollectionSource.activeSources).map { ResearchStore(it) },
         )
+
+        private fun researchTables(sources: Collection<CollectionSource>): List<String> = sources
+            .filter { it.privacyClass != CollectionPrivacyClass.OPERATIONAL_DIAGNOSTICS &&
+                it.privacyClass != CollectionPrivacyClass.DEVICE_CAPABILITY }
+            .mapNotNull { it.table }
+            .distinct()
 
         private val ANDROID_APP_USAGE_STORES = listOf(
             ResearchStore(PostgresEventTables.CHRONICLE_USAGE_EVENTS.name, "app_package_name <> 'android'"),
@@ -202,8 +205,8 @@ public open class StudyComplianceService(
     ): Map<UUID, Map<String, List<ComplianceViolation>>> {
         val ready = activeParticipants.filter { it.graceElapsed }.groupBy { it.platform }
         val (androidUsage, androidOther) = ready[SourceDeviceType.Android].orEmpty().partition { source ->
-            val collection = settings.getValue(source.studyId)[StudySettingType.DataCollection] as? AndroidDataCollectionSetting
-            CollectionModuleId.USAGE_EVENTS in collection?.effectiveRequiredModuleIds().orEmpty()
+            val collection = settings.getValue(source.studyId)[StudySettingType.DataCollection] as? CollectionSettings
+            AndroidCollectionSource.USAGE_EVENTS in collection?.android?.effectiveRequiredSources().orEmpty()
         }
         val missing = missingReceipts(ready[SourceDeviceType.Ios].orEmpty(), settings) +
             missingReceipts(androidUsage, settings, androidAppUsageOnly = true) +

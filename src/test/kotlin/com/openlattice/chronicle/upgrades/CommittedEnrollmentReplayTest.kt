@@ -1,8 +1,11 @@
 package com.openlattice.chronicle.upgrades
 
+import com.openlattice.chronicle.collection.CollectionPlatform
+import com.openlattice.chronicle.collection.IosCollectionSection
+import com.openlattice.chronicle.collection.AndroidCollectionSection
+import com.openlattice.chronicle.collection.CollectionSettings
 import com.openlattice.chronicle.contract.seedCandidate
 
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
 import com.openlattice.chronicle.data.ParticipationStatus
 import com.openlattice.chronicle.storage.rls.RLSRequestContext
 import com.openlattice.chronicle.participantaccess.ParticipantFormKind
@@ -54,7 +57,8 @@ class CommittedEnrollmentReplayTest {
         val manifestService = EnrollmentManifestService(studyService, accessService, publicOrigin)
         val settings = StudySettings(mapOf(
             StudySettingType.ParticipantPolicy to TestDataFactory.participantPolicy(),
-            StudySettingType.DataCollection to AndroidDataCollectionSetting(settingsVersion = 7),
+            StudySettingType.DataCollection to CollectionSettings(android = AndroidCollectionSection(emptyMap()), ios = IosCollectionSection(),
+                settingsVersion = 7),
         ))
         val attemptId = UUID.randomUUID().toString()
         val sourceDevice = TestDataFactory.androidDevice()
@@ -78,7 +82,7 @@ class CommittedEnrollmentReplayTest {
                 OffsetDateTime.ofInstant(clock.instant(), ZoneOffset.UTC).plusHours(1),
                 ParticipantAccessCodeIssuerType.RESEARCHER, issuer,
             ).accessCode
-            val digest = manifestService.getPreview(studyId, participantId, code).manifestDigest
+            val digest = manifestService.getPreview(studyId, participantId, code, CollectionPlatform.android).manifestDigest
             assertEquals(EnrollmentAuthorization.AUTHORIZED, authorize(manifestService, code, digest))
             storageResolver.getPlatformStorage().connection.use { connection ->
                 executeSingleUpdate(connection, "UPDATE studies SET title = ? WHERE study_id = ?") {
@@ -92,7 +96,7 @@ class CommittedEnrollmentReplayTest {
             ).accessCode
             assertEquals("first consumption must still validate the current manifest",
                 EnrollmentAuthorization.STUDY_CHANGED, authorize(manifestService, freshCode, digest))
-            val currentDigest = manifestService.getPreview(studyId, participantId, freshCode).manifestDigest
+            val currentDigest = manifestService.getPreview(studyId, participantId, freshCode, CollectionPlatform.android).manifestDigest
             assertNotEquals(digest, currentDigest)
             assertEquals("committed retry must outlive both a title change and the invitation expiry",
                 EnrollmentAuthorization.AUTHORIZED, authorize(serviceAfter(Duration.ofHours(2)), code, digest))
@@ -129,12 +133,13 @@ class CommittedEnrollmentReplayTest {
             studyId, participantId, ParticipantFormKind.ENROLLMENT, null, null, null,
             ParticipantAccessCodeIssuerType.RESEARCHER, "enrollment-resent-test",
         ).accessCode
-        fun digest(code: String) = manifestService.getPreview(studyId, participantId, code).manifestDigest
+        fun digest(code: String) = manifestService.getPreview(studyId, participantId, code, CollectionPlatform.android).manifestDigest
         fun authorize(code: String, digest: String) = manifestService.authorizeEnrollmentAttempt(studyId, participantId,
             code, digest, attemptId, sourceDevice.randomDeviceId, sourceDevice, proposedKey)
         studyFixture.insertStudySettings(studyId, "Pilot study", StudySettings(mapOf(
             StudySettingType.ParticipantPolicy to TestDataFactory.participantPolicy(),
-            StudySettingType.DataCollection to AndroidDataCollectionSetting(settingsVersion = 1),
+            StudySettingType.DataCollection to CollectionSettings(android = AndroidCollectionSection(emptyMap()), ios = IosCollectionSection(),
+                settingsVersion = 1),
         )), collectionEnabled = true)
         try {
             insertEnrolledParticipant(studyId, participantId)
@@ -178,7 +183,8 @@ class CommittedEnrollmentReplayTest {
                 sourceDevice, proposedKey)
         studyFixture.insertStudySettings(studyId, "Used invitation", StudySettings(mapOf(
             StudySettingType.ParticipantPolicy to TestDataFactory.participantPolicy(),
-            StudySettingType.DataCollection to AndroidDataCollectionSetting(settingsVersion = 1),
+            StudySettingType.DataCollection to CollectionSettings(android = AndroidCollectionSection(emptyMap()), ios = IosCollectionSection(),
+                settingsVersion = 1),
         )), collectionEnabled = true)
         try {
             insertEnrolledParticipant(studyId, participantId)
@@ -186,7 +192,7 @@ class CommittedEnrollmentReplayTest {
                 studyId, participantId, ParticipantFormKind.ENROLLMENT, null, null, null,
                 ParticipantAccessCodeIssuerType.RESEARCHER, "enrollment-used-test",
             ).accessCode
-            val digest = manifestService.getPreview(studyId, participantId, code).manifestDigest
+            val digest = manifestService.getPreview(studyId, participantId, code, CollectionPlatform.android).manifestDigest
             assertEquals(EnrollmentAuthorization.AUTHORIZED, authorize(manifestService, code, digest, firstAttempt))
 
             assertEquals(EnrollmentAuthorization.CODE_ALREADY_USED, authorize(manifestService, code, digest, UUID.randomUUID().toString()))

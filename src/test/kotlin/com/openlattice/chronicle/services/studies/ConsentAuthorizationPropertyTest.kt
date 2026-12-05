@@ -1,10 +1,13 @@
 package com.openlattice.chronicle.services.studies
 
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
-import com.openlattice.chronicle.collection.CollectionAcknowledgment
+import com.openlattice.chronicle.collection.AndroidFlavour
+import com.openlattice.chronicle.collection.AndroidCollectionAcknowledgment
+import com.openlattice.chronicle.collection.IosCollectionSection
+import com.openlattice.chronicle.collection.AndroidCollectionSection
+import com.openlattice.chronicle.collection.CollectionSettings
+import com.openlattice.chronicle.collection.AndroidSourceSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.CollectionCadence
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
 import com.openlattice.chronicle.collection.ConsentTrigger
 import org.junit.AfterClass
 import org.junit.Assert.assertEquals
@@ -24,23 +27,23 @@ class ConsentAuthorizationPropertyTest {
     companion object {
         private lateinit var db: ConsentGatePostgres
         private const val PARTICIPANT_ID = ConsentGatePostgres.PARTICIPANT_ID
-        private val gated = listOf(CollectionModuleId.USAGE_EVENTS, CollectionModuleId.IN_APP_ACTIVITY_CLASS,
-            CollectionModuleId.BATTERY_TELEMETRY)
+        private val gated = listOf(AndroidCollectionSource.USAGE_EVENTS, AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS,
+            AndroidCollectionSource.BATTERY)
 
         @BeforeClass @JvmStatic fun setUp() { db = ConsentGatePostgres("chronicle_consent_property") }
         @AfterClass @JvmStatic fun tearDown() { if (Companion::db.isInitialized) db.close() }
     }
 
-    private data class Capture(val modules: Set<CollectionModuleId>, val version: Int, val seq: Long,
-                               val expected: Set<CollectionModuleId>)
+    private data class Capture(val modules: Set<AndroidCollectionSource>, val version: Int, val seq: Long,
+                               val expected: Set<AndroidCollectionSource>)
 
-    private class Server(val revisions: MutableList<Map<CollectionModuleId, CollectionModuleSetting>>)
+    private class Server(val revisions: MutableList<Map<AndroidCollectionSource, AndroidSourceSetting>>)
 
     /** The phone: the revision it last applied, its decision counter and its standing acceptances. */
     /** One enrolled phone: its study, random device id and API key. */
     private data class Device(val studyId: UUID, val id: UUID, val key: UUID)
 
-    private class PhoneModel(var applied: Int, var seq: Long, val accepted: MutableSet<CollectionModuleId>)
+    private class PhoneModel(var applied: Int, var seq: Long, val accepted: MutableSet<AndroidCollectionSource>)
 
     @Test
     fun everyCaptureIsAuthorizedExactlyForTheModulesAcceptedAtCapture() {
@@ -49,8 +52,9 @@ class ConsentAuthorizationPropertyTest {
     }
 
     private fun sequence(random: Random, run: Int) {
-        val initial = gated.associateWith { CollectionModuleSetting(enabled = true) } +
-            (CollectionModuleId.UPLOAD_TELEMETRY to CollectionModuleSetting(enabled = true))
+        // Each source with its option defaults (the battery's 900 s cadence), as a study stores an enabled source.
+        val initial = gated.associateWith { AndroidSourceSetting.defaultFor(it).withEnabled(true) } +
+            (AndroidCollectionSource.UPLOAD_DIAGNOSTICS to AndroidSourceSetting(enabled = true))
         val studyId = db.newStudy(required = false, settingsVersion = 1, collection = setting(initial, 1))
         val device = UUID.randomUUID()
         val key = UUID.randomUUID()
@@ -69,7 +73,7 @@ class ConsentAuthorizationPropertyTest {
         }
         captures.forEach { capture ->
             val request = CollectionUploadRequest(studyId, PARTICIPANT_ID, device, capture.version, capture.seq)
-            val authorized = db.service.withCollectionUploadRecheck(request, capture.modules, allowPartial = true) { it.acceptedModules }
+            val authorized = db.service.withCollectionUploadRecheck(request, capture.modules, allowPartial = true) { it.acceptedSources }
             assertEquals("run $run: $capture", capture.expected, authorized)
         }
     }
@@ -89,9 +93,9 @@ class ConsentAuthorizationPropertyTest {
     private fun revise(studyId: UUID, server: Server, random: Random) {
         val latest = server.revisions.last()
         val module = gated.random(random)
-        val next = if (module == CollectionModuleId.BATTERY_TELEMETRY && random.nextBoolean()) {
+        val next = if (module == AndroidCollectionSource.BATTERY && random.nextBoolean()) {
             latest + (module to latest.getValue(module).copy(collectionCadence = CollectionCadence(
-                if (latest.getValue(module).collectionCadence.intervalSeconds == 900L) 1800 else 900)))
+                if (checkNotNull(latest.getValue(module).collectionCadence).intervalSeconds == 900L) 1800 else 900)))
         } else latest + (module to latest.getValue(module).copy(enabled = !latest.getValue(module).enabled))
         server.revisions += next
         db.postgres.createConnection("").use { connection ->
@@ -113,8 +117,8 @@ class ConsentAuthorizationPropertyTest {
     private fun capture(server: Server, phone: PhoneModel, random: Random): Capture {
         val policy = server.revisions[phone.applied - 1]
         val collecting = gated.filterTo(linkedSetOf()) { it in phone.accepted && policy.getValue(it).enabled }
-        val modules = if (random.nextBoolean()) setOf(CollectionModuleId.BATTERY_TELEMETRY)
-            else setOf(CollectionModuleId.USAGE_EVENTS, CollectionModuleId.IN_APP_ACTIVITY_CLASS)
+        val modules = if (random.nextBoolean()) setOf(AndroidCollectionSource.BATTERY)
+            else setOf(AndroidCollectionSource.USAGE_EVENTS, AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS)
         return Capture(modules, phone.applied, phone.seq, modules.intersect(collecting))
     }
 
@@ -122,17 +126,17 @@ class ConsentAuthorizationPropertyTest {
      * Records the phone's decision at its applied version and current sequence. Each decision carries a phone wall
      * time anywhere within a day of the server: it must decide nothing.
      */
-    private fun record(device: Device, accepted: Set<CollectionModuleId>,
-                       declined: Set<CollectionModuleId>, phone: PhoneModel, trigger: ConsentTrigger, random: Random) {
+    private fun record(device: Device, accepted: Set<AndroidCollectionSource>,
+                       declined: Set<AndroidCollectionSource>, phone: PhoneModel, trigger: ConsentTrigger, random: Random) {
         if (accepted.isEmpty() && declined.isEmpty()) return
         db.postgres.createConnection("").use { connection ->
-            db.seedDecision(connection, device.studyId, device.id, device.key, CollectionAcknowledgment(
-                acknowledgedModules = accepted, declinedModules = declined,
+            db.seedDecision(connection, device.studyId, device.id, device.key, AndroidCollectionAcknowledgment(flavour = AndroidFlavour.research, 
+                acknowledgedSources = accepted, declinedSources = declined,
                 acknowledgedAt = OffsetDateTime.now().plusSeconds(random.nextLong(-86_400, 86_400)),
                 trigger = trigger, settingsVersion = phone.applied, decisionSeq = phone.seq))
         }
     }
 
-    private fun setting(modules: Map<CollectionModuleId, CollectionModuleSetting>, version: Int) =
-        AndroidDataCollectionSetting(modules = modules, settingsVersion = version)
+    private fun setting(modules: Map<AndroidCollectionSource, AndroidSourceSetting>, version: Int) =
+        CollectionSettings(android = AndroidCollectionSection(modules), ios = IosCollectionSection(), settingsVersion = version)
 }

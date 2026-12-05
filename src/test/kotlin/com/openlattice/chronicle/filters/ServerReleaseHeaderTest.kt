@@ -1,14 +1,15 @@
 package com.openlattice.chronicle.filters
 
+import com.openlattice.chronicle.collection.AndroidCollectionSection
+import com.openlattice.chronicle.collection.AndroidSourceSetting
+import com.openlattice.chronicle.collection.CollectionSettings
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.geekbeast.mappers.mappers.ObjectMappers
 import com.openlattice.chronicle.ChronicleServerTests
 import com.openlattice.chronicle.UsageEnrollmentFixtures.UsageEnrollmentFixture
 import com.openlattice.chronicle.UsageEnrollmentFixtures.acknowledgeUsageFixture
 import com.openlattice.chronicle.UsageEnrollmentFixtures.beginUsageEnrollmentFixture
 import com.openlattice.chronicle.UsageEnrollmentFixtures.prepareUsageFixture
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
-import com.openlattice.chronicle.collection.CollectionDefaults
-import com.openlattice.chronicle.collection.CollectionModuleId
 import com.openlattice.chronicle.data.ParticipationStatus
 import com.openlattice.chronicle.generated.ChronicleHeaders
 import com.openlattice.chronicle.generated.UploadLimits
@@ -38,9 +39,10 @@ class ServerReleaseHeaderTest : ChronicleServerTests() {
         val studyId = clientUser1.studyApi.createStudy(Study(title = "Server release header", contact = "tests@openlattice.com"))
         prepareUsageFixture(clientUser1, studyId)
         // Battery samples of a study that does not collect them are discarded, never compared with a stored row.
-        val settings = clientUser1.studyApi.getStudySetting(studyId, StudySettingType.DataCollection) as AndroidDataCollectionSetting
-        clientUser1.studyApi.updateStudySettings(studyId, StudySettingType.DataCollection, settings.copy(modules = settings.modules +
-            (CollectionModuleId.BATTERY_TELEMETRY to CollectionDefaults.moduleSetting(CollectionModuleId.BATTERY_TELEMETRY, enabled = true))))
+        val settings = clientUser1.studyApi.getStudySetting(studyId, StudySettingType.DataCollection) as CollectionSettings
+        clientUser1.studyApi.updateStudySettings(studyId, StudySettingType.DataCollection,
+            settings.copy(android = AndroidCollectionSection(settings.android.sources +
+            (AndroidCollectionSource.BATTERY to AndroidSourceSetting.defaultFor(AndroidCollectionSource.BATTERY).withEnabled(true)))))
         val participant = TestDataFactory.participant(ParticipationStatus.ENROLLED)
         clientUser1.studyApi.registerParticipant(studyId, participant)
         return beginUsageEnrollmentFixture(studyId, participant.participantId, TestDataFactory.androidDevice())

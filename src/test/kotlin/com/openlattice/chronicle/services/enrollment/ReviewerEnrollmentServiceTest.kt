@@ -1,5 +1,6 @@
 package com.openlattice.chronicle.services.enrollment
 
+import com.openlattice.chronicle.collection.CollectionPlatform
 import com.openlattice.chronicle.storage.rls.RLSRequestContext
 import com.openlattice.chronicle.audit.AuditService
 import com.openlattice.chronicle.data.ParticipationStatus
@@ -82,8 +83,8 @@ class ReviewerEnrollmentServiceTest {
             accessCode(firstCode),
             accessCode(secondCode),
         )
-        whenever(manifestService.getPreview(studyId, participantId, firstCode)).thenReturn(firstPreview)
-        whenever(manifestService.getPreview(studyId, participantId, secondCode)).thenReturn(secondPreview)
+        whenever(manifestService.getPreview(studyId, participantId, firstCode, CollectionPlatform.android)).thenReturn(firstPreview)
+        whenever(manifestService.getPreview(studyId, participantId, secondCode, CollectionPlatform.android)).thenReturn(secondPreview)
         val service = service()
 
         val first = service.mint()

@@ -1,5 +1,6 @@
 package com.openlattice.chronicle.services.enrollment
 
+import com.openlattice.chronicle.collection.CollectionPlatform
 import com.openlattice.chronicle.storage.rls.RLSConnectionContext
 import com.openlattice.chronicle.storage.rls.RLSRequestContext
 import com.openlattice.chronicle.auditing.AuditEventType
@@ -88,10 +89,12 @@ public open class ReviewerEnrollmentService(
                 issuerType = ParticipantAccessCodeIssuerType.RESEARCHER,
                 issuedBy = ISSUED_BY,
             )
+            // The reviewer route serves the Play Console review of the Android app.
             val preview = enrollmentManifestService.getPreview(
                 configuredScope.studyId,
                 configuredScope.participantId,
                 invitation.accessCode,
+                CollectionPlatform.android,
             )
             audit(configuredScope.studyId, success = true, status = HttpStatus.OK, outcome = "invitation_minted")
             ReviewerEnrollmentBootstrapResponse(invitation.accessCode, preview)

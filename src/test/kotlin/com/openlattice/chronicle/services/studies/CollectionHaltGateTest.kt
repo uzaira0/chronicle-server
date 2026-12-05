@@ -1,28 +1,39 @@
 package com.openlattice.chronicle.services.studies
 
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
+import com.openlattice.chronicle.collection.IosCollectionSection
+import com.openlattice.chronicle.collection.AndroidCollectionSection
+import com.openlattice.chronicle.collection.CollectionSettings
+import com.openlattice.chronicle.collection.AndroidSourceSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.CollectionCadence
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
 import com.openlattice.chronicle.storage.RecordedCollectionDecision
-import com.openlattice.chronicle.storage.current
+import com.openlattice.chronicle.storage.CollectionDecisionHistory
+import com.openlattice.chronicle.collection.CollectionPlatform
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CollectionHaltGateTest {
-    private val moduleId = CollectionModuleId.BATTERY_TELEMETRY
+    private val moduleId = AndroidCollectionSource.BATTERY
+
+    private companion object {
+        val ANDROID = setOf(CollectionPlatform.android)
+    }
+
+    /** Each source's decision in force at [seq], read by the repository's own history type. */
+    private fun List<RecordedCollectionDecision>.current(seq: Long? = null) =
+        CollectionDecisionHistory(CollectionPlatform.android, this).current(seq)
 
     @Test
     fun `uploaded optional module must be enabled and accepted at its current policy`() {
         val settings = setting(version = 1, enabled = true, required = false)
         listOf(emptyMap(), mapOf(moduleId to declined(version = 1))).forEach { decisions ->
-            assertTrue(collectionIsHalted(settings, listOf(settings), decisions, setOf(moduleId)))
+            assertTrue(collectionIsHalted(settings, listOf(settings), ANDROID, decisions, setOf(moduleId)))
         }
-        assertFalse(collectionIsHalted(settings, listOf(settings), mapOf(moduleId to accepted(version = 1)), setOf(moduleId)))
+        assertFalse(collectionIsHalted(settings, listOf(settings), ANDROID, mapOf(moduleId to accepted(version = 1)), setOf(moduleId)))
         val disabled = setting(version = 2, enabled = false, required = false)
-        assertTrue(collectionIsHalted(disabled, listOf(settings, disabled), mapOf(moduleId to accepted(version = 1)), setOf(moduleId)))
+        assertTrue(collectionIsHalted(disabled, listOf(settings, disabled), ANDROID, mapOf(moduleId to accepted(version = 1)), setOf(moduleId)))
     }
 
     @Test
@@ -34,6 +45,7 @@ class CollectionHaltGateTest {
                     setting(version = 1, enabled = true, required = false),
                     setting(version = 2, enabled = true, required = true),
                 ),
+                platforms = ANDROID,
                 decisions = emptyMap(),
             ),
         )
@@ -48,6 +60,7 @@ class CollectionHaltGateTest {
                     setting(version = 1, enabled = true, required = false),
                     setting(version = 2, enabled = true, required = true),
                 ),
+                platforms = ANDROID,
                 decisions = mapOf(moduleId to accepted(version = 1)),
             ),
         )
@@ -62,6 +75,7 @@ class CollectionHaltGateTest {
                     setting(version = 1, enabled = true, required = false),
                     setting(version = 2, enabled = true, required = true),
                 ),
+                platforms = ANDROID,
                 decisions = mapOf(moduleId to accepted(version = 2)),
             ),
         )
@@ -76,6 +90,7 @@ class CollectionHaltGateTest {
                     setting(version = 1, enabled = true, required = true),
                     setting(version = 2, enabled = true, required = true),
                 ),
+                platforms = ANDROID,
                 decisions = mapOf(moduleId to declined(version = 2)),
             ),
         )
@@ -91,8 +106,9 @@ class CollectionHaltGateTest {
                     setting(version = 2, enabled = false, required = false),
                     setting(version = 3, enabled = true, required = true),
                 ),
+                platforms = ANDROID,
                 decisions = mapOf(moduleId to accepted(version = 1)),
-                uploadModules = setOf(moduleId),
+                uploadSources = setOf(moduleId),
             ),
         )
     }
@@ -107,6 +123,7 @@ class CollectionHaltGateTest {
                     setting(version = 2, enabled = false, required = false),
                     setting(version = 3, enabled = true, required = true),
                 ),
+                platforms = ANDROID,
                 decisions = mapOf(moduleId to accepted(version = 3)),
             ),
         )
@@ -127,6 +144,7 @@ class CollectionHaltGateTest {
                     setting(version = 2, enabled = true, required = true, unrelatedEnabled = true),
                     setting(version = 3, enabled = true, required = true, unrelatedEnabled = false),
                 ),
+                platforms = ANDROID,
                 decisions = mapOf(moduleId to accepted(version = 1)),
             ),
         )
@@ -156,8 +174,9 @@ class CollectionHaltGateTest {
                         collectionIntervalSeconds = 60,
                     ),
                 ),
+                platforms = ANDROID,
                 decisions = mapOf(moduleId to accepted(version = 1)),
-                uploadModules = setOf(moduleId),
+                uploadSources = setOf(moduleId),
             ),
         )
     }
@@ -170,16 +189,16 @@ class CollectionHaltGateTest {
             setting(version = 2, enabled = true, required = true, unrelatedEnabled = true),
             setting(version = 2, enabled = true, required = true, unrelatedEnabled = false),
         )) {
-            assertTrue("$edit", collectionIsHalted(edit, listOf(declinedAt, edit), mapOf(moduleId to declined(version = 1))))
-            assertFalse("$edit", collectionIsHalted(edit, listOf(declinedAt, edit), mapOf(moduleId to accepted(version = 2))))
+            assertTrue("$edit", collectionIsHalted(edit, listOf(declinedAt, edit), ANDROID, mapOf(moduleId to declined(version = 1))))
+            assertFalse("$edit", collectionIsHalted(edit, listOf(declinedAt, edit), ANDROID, mapOf(moduleId to accepted(version = 2))))
         }
         val disabled = setting(version = 2, enabled = false, required = false)
-        assertFalse(collectionIsHalted(disabled, listOf(declinedAt, disabled), mapOf(moduleId to declined(version = 1))))
+        assertFalse(collectionIsHalted(disabled, listOf(declinedAt, disabled), ANDROID, mapOf(moduleId to declined(version = 1))))
     }
 
     @Test
     fun `unavailable required sensor is an explicit valid exemption`() {
-        val sensor = CollectionModuleId.SENSOR_ACCELEROMETER
+        val sensor = AndroidCollectionSource.SENSOR_ACCELEROMETER
         val current = setting(
             version = 2,
             moduleId = sensor,
@@ -193,6 +212,7 @@ class CollectionHaltGateTest {
                     setting(version = 1, moduleId = sensor, enabled = true, required = true),
                     current,
                 ),
+                platforms = ANDROID,
                 decisions = mapOf(sensor to unavailable(version = 1)),
             ),
         )
@@ -204,8 +224,9 @@ class CollectionHaltGateTest {
             collectionIsHalted(
                 latestSettings = setting(version = 1, enabled = true, required = true),
                 issuedRevisions = listOf(setting(version = 1, enabled = true, required = true)),
+                platforms = ANDROID,
                 decisions = mapOf(moduleId to unavailable(version = 1)),
-                uploadModules = setOf(moduleId),
+                uploadSources = setOf(moduleId),
             ),
         )
     }
@@ -219,8 +240,9 @@ class CollectionHaltGateTest {
                     setting(version = 1, enabled = true, required = true),
                     setting(version = 3, enabled = true, required = true),
                 ),
+                platforms = ANDROID,
                 decisions = mapOf(moduleId to accepted(version = 1)),
-                uploadModules = setOf(moduleId),
+                uploadSources = setOf(moduleId),
             ),
         )
     }
@@ -231,6 +253,7 @@ class CollectionHaltGateTest {
             collectionIsHalted(
                 latestSettings = setting(version = 3, enabled = true, required = true),
                 issuedRevisions = listOf(setting(version = 3, enabled = true, required = true)),
+                platforms = ANDROID,
                 decisions = mapOf(moduleId to accepted(version = 3)),
             ),
         )
@@ -242,8 +265,9 @@ class CollectionHaltGateTest {
             collectionIsHalted(
                 latestSettings = setting(version = 3, enabled = true, required = true),
                 issuedRevisions = listOf(setting(version = 2, enabled = true, required = true)),
+                platforms = ANDROID,
                 decisions = mapOf(moduleId to accepted(version = 3)),
-                uploadModules = setOf(moduleId),
+                uploadSources = setOf(moduleId),
             ),
         )
     }
@@ -254,7 +278,7 @@ class CollectionHaltGateTest {
             setting(version = 1, enabled = true, required = false),
             setting(version = 1, enabled = false, required = true),
         ).forEach { current ->
-            assertFalse(collectionIsHalted(current, listOf(current), emptyMap()))
+            assertFalse(collectionIsHalted(current, listOf(current), ANDROID, emptyMap()))
         }
     }
 
@@ -263,11 +287,11 @@ class CollectionHaltGateTest {
         val enabled = setting(version = 1, enabled = true, required = false)
         val disabled = setting(version = 2, enabled = false, required = false)
         val history = listOf(RecordedCollectionDecision(moduleId, accepted(1), seq = 1))
-        val beforeDisable = collectionUploadAuthorization(enabled, listOf(enabled, disabled), history.current(1), setOf(moduleId))
-        val afterDisable = collectionUploadAuthorization(disabled, listOf(enabled, disabled), history.current(1), setOf(moduleId))
-        assertEquals(setOf(moduleId), beforeDisable.acceptedModules)
-        assertEquals(setOf(moduleId), afterDisable.discardedModules)
-        assertTrue(afterDisable.acceptedModules.isEmpty())
+        val beforeDisable = collectionUploadAuthorization(enabled, listOf(enabled, disabled), ANDROID, history.current(1), setOf(moduleId))
+        val afterDisable = collectionUploadAuthorization(disabled, listOf(enabled, disabled), ANDROID, history.current(1), setOf(moduleId))
+        assertEquals(setOf(moduleId), beforeDisable.acceptedSources)
+        assertEquals(setOf(moduleId), afterDisable.discardedSources)
+        assertTrue(afterDisable.acceptedSources.isEmpty())
     }
 
     @Test
@@ -277,7 +301,7 @@ class CollectionHaltGateTest {
         val history = listOf(RecordedCollectionDecision(moduleId, accepted(1), seq = 1))
         listOf(old, edited).forEach { captured ->
             assertEquals(setOf(moduleId),
-                collectionUploadAuthorization(captured, listOf(old, edited), history.current(1), setOf(moduleId)).acceptedModules)
+                collectionUploadAuthorization(captured, listOf(old, edited), ANDROID, history.current(1), setOf(moduleId)).acceptedSources)
         }
     }
 
@@ -290,38 +314,38 @@ class CollectionHaltGateTest {
             RecordedCollectionDecision(moduleId, accepted(1), seq = 3),
         )
         val accepted = (1L..3L).map { seq ->
-            collectionUploadAuthorization(settings, listOf(settings), history.current(seq), setOf(moduleId)).acceptedModules
+            collectionUploadAuthorization(settings, listOf(settings), ANDROID, history.current(seq), setOf(moduleId)).acceptedSources
         }
         assertEquals(listOf(setOf(moduleId), emptySet(), setOf(moduleId)), accepted)
     }
 
     @Test
     fun `never consented disabled fields are discarded and consented usage is accepted`() {
-        val usage = CollectionModuleId.USAGE_EVENTS
-        val fields = setOf(CollectionModuleId.IN_APP_ACTIVITY_CLASS, CollectionModuleId.USER_IDENTIFICATION)
-        val lifecycle = CollectionModuleId.DEVICE_LIFECYCLE
-        val settings = AndroidDataCollectionSetting(modules = mapOf(usage to CollectionModuleSetting(enabled = true),
-            lifecycle to CollectionModuleSetting(enabled = false)) +
-            fields.associateWith { CollectionModuleSetting(enabled = false) }, settingsVersion = 1)
+        val usage = AndroidCollectionSource.USAGE_EVENTS
+        val fields = setOf(AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS, AndroidCollectionSource.USER_IDENTIFICATION)
+        val lifecycle = AndroidCollectionSource.DEVICE_LIFECYCLE
+        val settings = CollectionSettings(android = AndroidCollectionSection(mapOf(usage to AndroidSourceSetting(enabled = true),
+            lifecycle to AndroidSourceSetting(enabled = false)) +
+            fields.associateWith { AndroidSourceSetting(enabled = false) }), ios = IosCollectionSection(), settingsVersion = 1)
         val history = listOf(RecordedCollectionDecision(usage, accepted(1), seq = 1))
-        val authorization = collectionUploadAuthorization(settings, listOf(settings), history.current(), fields + usage + lifecycle)
-        assertEquals(setOf(usage), authorization.acceptedModules)
-        assertEquals(fields + lifecycle, authorization.discardedModules)
+        val authorization = collectionUploadAuthorization(settings, listOf(settings), ANDROID, history.current(), fields + usage + lifecycle)
+        assertEquals(setOf(usage), authorization.acceptedSources)
+        assertEquals(fields + lifecycle, authorization.discardedSources)
     }
 
     @Test
     fun `a required decline in force at capture discards every module of the batch`() {
-        val settings = AndroidDataCollectionSetting(modules = mapOf(
-            moduleId to CollectionModuleSetting(enabled = true, required = true),
-            CollectionModuleId.USAGE_EVENTS to CollectionModuleSetting(enabled = true)), settingsVersion = 1)
+        val settings = CollectionSettings(android = AndroidCollectionSection(mapOf(
+            moduleId to AndroidSourceSetting(enabled = true, required = true),
+            AndroidCollectionSource.USAGE_EVENTS to AndroidSourceSetting(enabled = true))), ios = IosCollectionSection(), settingsVersion = 1)
         val history = listOf(
             RecordedCollectionDecision(moduleId, accepted(1), seq = 1),
-            RecordedCollectionDecision(CollectionModuleId.USAGE_EVENTS, accepted(1), seq = 1),
+            RecordedCollectionDecision(AndroidCollectionSource.USAGE_EVENTS, accepted(1), seq = 1),
             RecordedCollectionDecision(moduleId, declined(1), seq = 2),
         )
-        val modules = setOf(moduleId, CollectionModuleId.USAGE_EVENTS)
-        assertEquals(modules, collectionUploadAuthorization(settings, listOf(settings), history.current(1), modules).acceptedModules)
-        assertEquals(modules, collectionUploadAuthorization(settings, listOf(settings), history.current(2), modules).discardedModules)
+        val modules = setOf(moduleId, AndroidCollectionSource.USAGE_EVENTS)
+        assertEquals(modules, collectionUploadAuthorization(settings, listOf(settings), ANDROID, history.current(1), modules).acceptedSources)
+        assertEquals(modules, collectionUploadAuthorization(settings, listOf(settings), ANDROID, history.current(2), modules).discardedSources)
     }
 
     private fun accepted(version: Int) = IssuedCollectionDecision(
@@ -341,22 +365,22 @@ class CollectionHaltGateTest {
 
     private fun setting(
         version: Int,
-        moduleId: CollectionModuleId = this.moduleId,
+        moduleId: AndroidCollectionSource = this.moduleId,
         enabled: Boolean,
         required: Boolean,
         unrelatedEnabled: Boolean? = null,
         collectionIntervalSeconds: Long = 900,
-    ): AndroidDataCollectionSetting {
+    ): CollectionSettings {
         val modules = linkedMapOf(
-            moduleId to CollectionModuleSetting(
+            moduleId to AndroidSourceSetting(
                 enabled = enabled,
                 required = required,
                 collectionCadence = CollectionCadence(collectionIntervalSeconds),
             )
         )
         if (unrelatedEnabled != null) {
-            modules[CollectionModuleId.USAGE_EVENTS] = CollectionModuleSetting(enabled = unrelatedEnabled)
+            modules[AndroidCollectionSource.USAGE_EVENTS] = AndroidSourceSetting(enabled = unrelatedEnabled)
         }
-        return AndroidDataCollectionSetting(modules = modules, settingsVersion = version)
+        return CollectionSettings(android = AndroidCollectionSection(modules), ios = IosCollectionSection(), settingsVersion = version)
     }
 }

@@ -2,7 +2,7 @@ package com.openlattice.chronicle.services.upload
 
 import com.geekbeast.util.StopWatch
 import com.openlattice.chronicle.collection.AndroidInteractionEvent
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.InteractionEventType
 import com.openlattice.chronicle.collection.InteractionPolicy
 import com.openlattice.chronicle.services.studies.CollectionSettingsRepository
@@ -89,7 +89,8 @@ public open class InteractionEventsUploadService(
                 val settings = checkNotNull(CollectionSettingsRepository(connection).latest(studyId)) {
                     "Interaction capture settings are unavailable"
                 }
-                val policy = settings.modules[CollectionModuleId.INTERACTION_EVENTS]?.interactionPolicy ?: InteractionPolicy.DEFAULT
+                val policy = settings.effectiveSettings(AndroidCollectionSource.ACCESSIBILITY_INTERACTION).interactionPolicy
+                    ?: InteractionPolicy.DEFAULT
                 val permitted = retained.map { applyCapturePolicy(it, policy) }
                 connection.prepareStatement(INSERT_INTERACTION_EVENTS_SQL).use { ps ->
                     permitted.forEach { event -> bindEvent(ps, studyId, participantId, event) }

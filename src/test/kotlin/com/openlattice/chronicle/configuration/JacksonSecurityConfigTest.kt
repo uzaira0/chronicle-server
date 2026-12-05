@@ -1,5 +1,6 @@
 package com.openlattice.chronicle.configuration
 
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.fasterxml.jackson.databind.exc.InvalidTypeIdException
 import com.fasterxml.jackson.databind.exc.UnrecognizedPropertyException
 import com.fasterxml.jackson.core.StreamReadConstraints
@@ -129,16 +130,17 @@ class JacksonSecurityConfigTest {
 
     @Test
     fun `a repeated key cannot overwrite a field after the model init checked it`() {
-        val valid = com.openlattice.chronicle.collection.CollectionAcknowledgment(
-            acknowledgedModules = setOf(com.openlattice.chronicle.collection.CollectionModuleId.USAGE_EVENTS),
+        val valid = com.openlattice.chronicle.collection.AndroidCollectionAcknowledgment(
+            flavour = com.openlattice.chronicle.collection.AndroidFlavour.research,
+            acknowledgedSources = setOf(com.openlattice.chronicle.collection.AndroidCollectionSource.USAGE_EVENTS),
             acknowledgedAt = java.time.OffsetDateTime.parse("2026-08-17T12:00:00Z"),
-            unavailableModules = setOf(com.openlattice.chronicle.collection.CollectionModuleId.SENSOR_ACCELEROMETER),
+            unavailableSources = setOf(com.openlattice.chronicle.collection.AndroidCollectionSource.SENSOR_ACCELEROMETER),
         )
         val json = mapper.writeValueAsString(valid)
         assertEquals(valid, mapper.readValue(json, valid::class.java))
         // Every creator key is present, so Jackson builds the object first and would then write the repeat into
-        // the field directly, past `unavailableModules.all(isSensorModule)` in the init block.
-        val repeated = json.removeSuffix("}") + ",\"unavailableModules\":[\"battery_telemetry\"]}"
+        // the field directly, past the init block's check of what the build may report unavailable.
+        val repeated = json.removeSuffix("}") + ",\"unavailableSources\":[\"android_battery\"]}"
 
         assertThrows(com.fasterxml.jackson.core.JsonParseException::class.java) {
             mapper.readValue(repeated, valid::class.java)

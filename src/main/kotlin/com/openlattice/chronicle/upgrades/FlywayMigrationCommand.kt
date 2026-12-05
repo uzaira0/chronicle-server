@@ -47,6 +47,11 @@ public object FlywayMigrationCommand {
         val password = Files.readString(passwordPath).trimEnd('\r', '\n')
         require(password.isNotEmpty()) { "PostgreSQL migration password file is empty" }
 
+        migrate(jdbcUrl, user, password)
+    }
+
+    /** Migrates the database at [jdbcUrl] with the owner's credentials, then reconciles any restore checkpoint. */
+    internal fun migrate(jdbcUrl: String, user: String, password: String) {
         val properties = poolProperties().apply {
             setProperty("jdbcUrl", jdbcUrl)
             setProperty("username", user)

@@ -5,17 +5,21 @@ import com.openlattice.chronicle.storage.DeviceCollectionSettingsSnapshot
 import com.openlattice.chronicle.storage.DeletionStudyFence
 import com.openlattice.chronicle.storage.ParticipantCollectionGate
 import com.openlattice.chronicle.collection.ParticipantConsentState
-import com.openlattice.chronicle.storage.current
-import com.openlattice.chronicle.storage.decodeCollectionModules
+import com.openlattice.chronicle.storage.decodeCollectionSources
+import com.openlattice.chronicle.storage.encodeCollectionSources
 
-import com.geekbeast.mappers.mappers.ObjectMappers
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
-import com.openlattice.chronicle.collection.CollectionAcknowledgment
+import com.openlattice.chronicle.collection.AndroidCollectionAcknowledgment
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.DeviceCollectionCapability
+import com.openlattice.chronicle.collection.IosCollectionAcknowledgment
+import com.openlattice.chronicle.collection.IosCollectionSource
 import com.openlattice.chronicle.collection.CollectionAcknowledgmentEntry
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.CollectionPlatform
+import com.openlattice.chronicle.collection.CollectionSettings
+import com.openlattice.chronicle.collection.CollectionSource
 import com.openlattice.chronicle.collection.HealthConnectRecordType
 import com.openlattice.chronicle.collection.ConsentTrigger
-import com.openlattice.chronicle.collection.DeviceCollectionCapability
+import com.openlattice.chronicle.collection.PlatformCollectionAcknowledgment
 import com.openlattice.chronicle.services.enrollment.loadLockedStudy
 import com.openlattice.chronicle.services.participantaccess.lockDeviceEvidence
 import com.openlattice.chronicle.sources.SourceDeviceType
@@ -24,6 +28,8 @@ import com.openlattice.chronicle.storage.PostgresColumns.Companion.ACKNOWLEDGED_
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.ACKNOWLEDGED_MODULES
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.APP_VERSION
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.AUDIT_ENTRY_ID
+import com.openlattice.chronicle.storage.PostgresColumns.Companion.COLLECTION_BUILD
+import com.openlattice.chronicle.storage.PostgresColumns.Companion.COLLECTION_PLATFORM
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.COLLECTION_TRIGGER
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.DECISION_SEQ
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.DECLINED_MODULES
@@ -61,15 +67,16 @@ public data class CollectionAcknowledgmentAuthority(
     val enrollmentManifestDigest: String,
     val enrollmentSettingsVersion: Int,
     val enrollmentDisclosureVersion: String,
-    val enrollmentEnabledModules: Set<CollectionModuleId>,
-    val enrollmentRequiredModules: Set<CollectionModuleId>,
+    val enrollmentEnabledSources: Set<CollectionSource>,
+    val enrollmentRequiredSources: Set<CollectionSource>,
     val latestSettingsVersion: Int,
     val immutableDisclosureVersion: String,
     val decisionSettingsVersion: Int,
-    val decisionEnabledModules: Set<CollectionModuleId>,
-    val decisionRequiredModules: Set<CollectionModuleId>,
-    /** The enrolled device's platform; it decides which modules the device may report unavailable. */
-    val deviceType: SourceDeviceType,
+    /** Enabled sources of both platforms at the cited revision; a decision names only its own platform's. */
+    val decisionEnabledSources: Set<CollectionSource>,
+    val decisionRequiredSources: Set<CollectionSource>,
+    /** The enrolled device's platform, null when enrollment recorded no device; a decision names only its sources. */
+    val devicePlatform: CollectionPlatform?,
 )
 
 /** Raised when the atomic recheck finds collection halted after the cheap upload gate passed. */
@@ -128,18 +135,19 @@ public open class ParticipantCollectionAcknowledgmentService(
     internal companion object {
         private val logger = LoggerFactory.getLogger(ParticipantCollectionAcknowledgmentService::class.java)
 
-        private val ACK_COLUMNS = listOf(
+        internal val ACK_COLUMNS = listOf(
             AUDIT_ENTRY_ID, STUDY_ID, PARTICIPANT_ID, SOURCE_RANDOM_DEVICE_ID,
             ACKNOWLEDGED_MODULES, ACKNOWLEDGED_AT, RECORDED_AT, APP_VERSION,
             SETTINGS_VERSION, DECLINED_MODULES, UNAVAILABLE_MODULES,
             COLLECTION_TRIGGER, DISCLOSURE_VERSION, MANIFEST_DIGEST, DECISION_SEQ,
+            COLLECTION_PLATFORM, COLLECTION_BUILD,
         ).joinToString(", ") { it.name }
 
         private val INSERT_ACK_SQL = """
             INSERT INTO ${PARTICIPANT_COLLECTION_ACKNOWLEDGMENT.name} (
                 $ACK_COLUMNS,
                 ${EVIDENCE_ACCESS_CODE_ID.name}, ${EVIDENCE_API_KEY_ID.name}
-            ) VALUES (?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?, ?, ?, ?, ?, ?, ?, ?)
         """.trimIndent()
 
         private val SELECT_ACK_BY_SEQ_SQL = """
@@ -161,7 +169,7 @@ public open class ParticipantCollectionAcknowledgmentService(
         """.trimIndent()
     }
 
-    public fun collectionSettingsForDevice(studyId: UUID): AndroidDataCollectionSetting? =
+    public fun collectionSettingsForDevice(studyId: UUID): CollectionSettings? =
         storageResolver.getPlatformStorage().connection.use { connection ->
             RLSConnectionCustomizer.withAdminContext(connection) { CollectionSettingsRepository(connection).forDevice(studyId) }
         }
@@ -188,7 +196,7 @@ public open class ParticipantCollectionAcknowledgmentService(
         participantId: String,
         sourceRandomDeviceId: String,
         apiKeyId: UUID,
-        acknowledgment: CollectionAcknowledgment,
+        acknowledgment: PlatformCollectionAcknowledgment,
     ): CollectionAcknowledgmentEntry {
         val requestedSettingsVersion = requireAuthoritativeEvidence(acknowledgment)
         val context = AcknowledgmentPersistenceContext(
@@ -200,19 +208,20 @@ public open class ParticipantCollectionAcknowledgmentService(
         )
         val result = persistAcknowledgment(context, acknowledgment, requestedSettingsVersion)
         logger.info(
-            "Recorded collection decision {} for study {} with {} accepted, {} declined, {} unavailable",
+            "Recorded {} collection decision {} for study {} with {} accepted, {} declined, {} unavailable",
+            acknowledgment.platform,
             LogSanitizer.stableFingerprint(result.id.toString(), prefix = "acknowledgment"),
             LogSanitizer.stableFingerprint(studyId.toString(), prefix = "study"),
-            acknowledgment.acknowledgedModules.size,
-            acknowledgment.declinedModules.size,
-            acknowledgment.unavailableModules.size,
+            acknowledgment.acknowledgedSources.size,
+            acknowledgment.declinedSources.size,
+            acknowledgment.unavailableSources.size,
         )
         return result
     }
 
     /**
      * Returns whether this enrollment generation has explicitly declined a currently required
-     * module. The same
+     * source. The same
      * per-device advisory lock used by acknowledgment persistence gives the upload gate a
      * deterministic ordering point.
      */
@@ -221,7 +230,7 @@ public open class ParticipantCollectionAcknowledgmentService(
         participantId: String,
         randomDeviceId: UUID,
     ): Boolean = withLockedDeviceEvidence(studyId, randomDeviceId) { connection ->
-        currentlyConsentedModules(connection, studyId, participantId, randomDeviceId, emptySet()) == null
+        currentlyConsentedSources(connection, studyId, participantId, randomDeviceId, emptySet()) == null
     }
 
     /**
@@ -229,9 +238,10 @@ public open class ParticipantCollectionAcknowledgmentService(
      * is judged by the settings revision ([settingsVersion]) and the decision sequence
      * ([decisionSeq]) the phone stamped at capture, never by a time. A batch without them is judged at the latest
      * revision by every recorded decision. A standing required decline, an unissued revision or an unavailable
-     * participant refuses the whole write ([CollectionHaltedException], 403); otherwise each module is accepted or
+     * participant refuses the whole write ([CollectionHaltedException], 403); otherwise each source is accepted or
      * discarded, nothing is held. Clock disagreement refuses the request for retry without calling [write].
-     * With [allowPartial] false the write is refused unless every module is accepted.
+     * With [allowPartial] false the write is refused unless every source is accepted. Every upload names its own
+     * sources in [uploadSources]; a source of another platform than the device decided on is never accepted.
      *
      * [isCollectionHalted] is a cheap fast-fail that commits and releases its lock before the caller writes. This
      * opens one transaction, takes the per-device advisory lock that [persistAcknowledgment] also takes, evaluates the
@@ -239,7 +249,7 @@ public open class ParticipantCollectionAcknowledgmentService(
      * `UPDATE studies`, which blocks on the `FOR SHARE` row lock taken while reading the latest settings.
      */
     public open fun <T> withCollectionUploadRecheck(
-        request: CollectionUploadRequest, uploadModules: Set<CollectionModuleId>, allowPartial: Boolean,
+        request: CollectionUploadRequest, uploadSources: Set<CollectionSource>, allowPartial: Boolean,
         allowQueuedCaptures: Boolean = true,
         write: (CollectionUploadAuthorization) -> T,
     ): T = withCollectionWrite(request.studyId, request.randomDeviceId) { connection ->
@@ -255,15 +265,17 @@ public open class ParticipantCollectionAcknowledgmentService(
             val captured = if (request.settingsVersion == null) latest
                 else revisions.singleOrNull { it.settingsVersion == request.settingsVersion } ?: throw halted()
             val history = CollectionDecisionRepository(connection).history(studyId, participantId, randomDeviceId)
-            if ((allowPartial && history.isEmpty()) || collectionIsHalted(latest, revisions, history.current())) throw halted()
-            collectionUploadAuthorization(captured, revisions, history.current(request.decisionSeq), uploadModules)
+            if ((allowPartial && history.isEmpty()) ||
+                collectionIsHalted(latest, revisions, history.platforms, history.current())) throw halted()
+            collectionUploadAuthorization(captured, revisions, history.platforms, history.current(request.decisionSeq),
+                uploadSources)
         }
-        if (!allowPartial && !authorization.acceptedModules.containsAll(uploadModules)) throw halted()
+        if (!allowPartial && !authorization.acceptedSources.containsAll(uploadSources)) throw halted()
         write(authorization)
     }
 
     public open fun <T> withHealthUploadRecheck(request: CollectionUploadRequest, write: (AuthorizedHealthScope) -> T): T =
-        withCollectionUploadRecheck(request, setOf(CollectionModuleId.HEALTH_CONNECT), allowPartial = false) { authorization ->
+        withCollectionUploadRecheck(request, setOf(AndroidCollectionSource.HEALTH_CONNECT), allowPartial = false) { authorization ->
             write(AuthorizedHealthScope(request.studyId, request.participantId, request.randomDeviceId, authorization.healthConnectRecordTypes))
         }
 
@@ -283,7 +295,7 @@ public open class ParticipantCollectionAcknowledgmentService(
     @Suppress("TooGenericExceptionCaught")
     private fun persistAcknowledgment(
         context: AcknowledgmentPersistenceContext,
-        acknowledgment: CollectionAcknowledgment,
+        acknowledgment: PlatformCollectionAcknowledgment,
         requestedSettingsVersion: Int,
     ): CollectionAcknowledgmentEntry = withLockedDeviceEvidence(context.studyId, context.randomDeviceId) { connection ->
         val authority = authorityLoader(
@@ -295,7 +307,7 @@ public open class ParticipantCollectionAcknowledgmentService(
             requestedSettingsVersion,
         )
         validateAcknowledgment(acknowledgment, authority)
-        // The phone's decision sequence identifies a retried acknowledgment; an iOS client sends none and gets the next.
+        // The phone's decision sequence identifies a retried acknowledgment; a client that sends none gets the next.
         val existing = acknowledgment.decisionSeq?.let { loadAcknowledgmentBySeq(connection, authority.apiKeyId, it) }
             ?: if (acknowledgment.trigger == ConsentTrigger.ENROLLMENT) {
                 enrollmentReplayLoader(connection, authority.accessCodeId, authority.apiKeyId)
@@ -306,9 +318,10 @@ public open class ParticipantCollectionAcknowledgmentService(
             validateExactReplay(existing, context.studyId, context.participantId, context.sourceRandomDeviceId, acknowledgment)
             existing
         } else {
-            val recorded = acknowledgment.copy(decisionSeq = acknowledgment.decisionSeq ?: nextDecisionSeq(connection, authority.apiKeyId))
-            insertAcknowledgment(connection, context, recorded, authority)
-            acknowledgmentEntry(context, recorded)
+            val decisionSeq = acknowledgment.decisionSeq ?: nextDecisionSeq(connection, authority.apiKeyId)
+            insertAcknowledgment(connection, context, acknowledgment, decisionSeq, authority)
+            CollectionAcknowledgmentEntry.from(acknowledgment, context.studyId, context.participantId,
+                context.sourceRandomDeviceId, context.recordedAt, context.entryId, decisionSeq)
         }
     }
 
@@ -347,7 +360,8 @@ public open class ParticipantCollectionAcknowledgmentService(
     private fun insertAcknowledgment(
         connection: Connection,
         context: AcknowledgmentPersistenceContext,
-        acknowledgment: CollectionAcknowledgment,
+        acknowledgment: PlatformCollectionAcknowledgment,
+        decisionSeq: Long,
         authority: CollectionAcknowledgmentAuthority,
     ) {
         connection.prepareStatement(INSERT_ACK_SQL).use { statement ->
@@ -355,19 +369,21 @@ public open class ParticipantCollectionAcknowledgmentService(
             statement.setObject(2, context.studyId)
             statement.setString(3, context.participantId)
             statement.setString(4, context.sourceRandomDeviceId)
-            statement.setString(5, encodeModules(acknowledgment.acknowledgedModules))
+            statement.setString(5, encodeCollectionSources(acknowledgment.acknowledgedSources))
             statement.setObject(6, acknowledgment.acknowledgedAt)
             statement.setObject(7, context.recordedAt)
             statement.setString(8, acknowledgment.appVersion)
             statement.setInt(9, checkNotNull(acknowledgment.settingsVersion))
-            statement.setString(10, encodeModules(acknowledgment.declinedModules))
-            statement.setString(11, encodeModules(acknowledgment.unavailableModules))
+            statement.setString(10, encodeCollectionSources(acknowledgment.declinedSources))
+            statement.setString(11, encodeCollectionSources(acknowledgment.unavailableSources))
             statement.setString(12, acknowledgment.trigger.name)
             statement.setString(13, acknowledgment.disclosureVersion)
             statement.setString(14, acknowledgment.manifestDigest)
-            statement.setLong(15, checkNotNull(acknowledgment.decisionSeq))
-            statement.setObject(16, authority.accessCodeId)
-            statement.setObject(17, authority.apiKeyId)
+            statement.setLong(15, decisionSeq)
+            statement.setString(16, acknowledgment.platform.name)
+            statement.setString(17, acknowledgment.buildName)
+            statement.setObject(18, authority.accessCodeId)
+            statement.setObject(19, authority.apiKeyId)
             check(statement.executeUpdate() == 1) { "Collection acknowledgment was not persisted" }
         }
     }
@@ -384,53 +400,38 @@ public open class ParticipantCollectionAcknowledgmentService(
                 statement.executeQuery().use { rows -> buildList { while (rows.next()) add(acknowledgmentEntry(rows)) } }
             }
             val consent = history.groupBy(CollectionAcknowledgmentEntry::participantId).mapValues { (participant, entries) ->
-                entries.groupBy(CollectionAcknowledgmentEntry::sourceRandomDeviceId).mapValues { (sourceDevice, _) ->
+                entries.groupBy(CollectionAcknowledgmentEntry::sourceRandomDeviceId).mapValues { (sourceDevice, decisions) ->
                     val randomDeviceId = RandomDeviceIdUtils.deriveRandomDeviceId(studyId, participant, sourceDevice)
-                    currentlyConsentedModules(connection, studyId, participant, randomDeviceId,
-                        CollectionModuleId.entries.toSet()).orEmpty()
+                    val platform = decisions.first().platform
+                    currentlyConsentedSources(connection, studyId, participant, randomDeviceId,
+                        CollectionSource.entries.filterTo(linkedSetOf()) { it.platform == platform }).orEmpty()
                 }
             }
-            history.map { entry -> entry.copy(currentConsentedModules =
-                consent.getValue(entry.participantId).getValue(entry.sourceRandomDeviceId)) }
+            // A device's current consent is of its own platform; an entry of another platform shows none.
+            history.map { entry -> entry.copy(currentConsentedSources =
+                consent.getValue(entry.participantId).getValue(entry.sourceRandomDeviceId)
+                    .filterTo(linkedSetOf()) { it.platform == entry.platform }) }
         }
     }
 }
 
-private fun acknowledgmentEntry(
-    context: AcknowledgmentPersistenceContext,
-    acknowledgment: CollectionAcknowledgment,
-): CollectionAcknowledgmentEntry = CollectionAcknowledgmentEntry(
-    id = context.entryId,
-    studyId = context.studyId,
-    participantId = context.participantId,
-    sourceRandomDeviceId = context.sourceRandomDeviceId,
-    acknowledgedModules = acknowledgment.acknowledgedModules,
-    acknowledgedAt = acknowledgment.acknowledgedAt,
-    declinedModules = acknowledgment.declinedModules,
-    unavailableModules = acknowledgment.unavailableModules,
-    trigger = acknowledgment.trigger,
-    recordedAt = context.recordedAt,
-    appVersion = acknowledgment.appVersion,
-    settingsVersion = acknowledgment.settingsVersion,
-    disclosureVersion = acknowledgment.disclosureVersion,
-    manifestDigest = acknowledgment.manifestDigest,
-    decisionSeq = acknowledgment.decisionSeq,
-)
-
-/** The modules the device's current decisions accept at the latest revision; null when collection is halted or closed. */
-private fun currentlyConsentedModules(
+/** The sources the device's current decisions accept at the latest revision; null when collection is halted or closed. */
+private fun currentlyConsentedSources(
     connection: Connection,
     studyId: UUID,
     participantId: String,
     randomDeviceId: UUID,
-    uploadModules: Set<CollectionModuleId>,
-): Set<CollectionModuleId>? {
+    uploadSources: Set<CollectionSource>,
+): Set<CollectionSource>? {
     if (!ParticipantCollectionGate(connection).isActive(studyId, participantId, checkConsent = false)) return null
-    val decisions = CollectionDecisionRepository(connection).history(studyId, participantId, randomDeviceId).current()
+    val history = CollectionDecisionRepository(connection).history(studyId, participantId, randomDeviceId)
+    val decisions = history.current()
     val latest = CollectionSettingsRepository(connection).latest(studyId) ?: return null
     val revisions = CollectionSettingsRepository(connection).through(studyId, latest.settingsVersion)
-    if (collectionIsHalted(latest, revisions, decisions)) return null
-    return uploadModules.filterTo(linkedSetOf()) { !collectionIsHalted(latest, revisions, decisions, setOf(it)) }
+    if (collectionIsHalted(latest, revisions, history.platforms, decisions)) return null
+    return uploadSources.filterTo(linkedSetOf()) {
+        !collectionIsHalted(latest, revisions, history.platforms, decisions, setOf(it))
+    }
 }
 
 /** Who is uploading, and the settings version and decision sequence the phone stamped on the rows at capture. */
@@ -443,42 +444,44 @@ public data class CollectionUploadRequest(
 )
 
 public data class CollectionUploadAuthorization(
-    val acceptedModules: Set<CollectionModuleId>,
-    val discardedModules: Set<CollectionModuleId>,
+    val acceptedSources: Set<CollectionSource>,
+    val discardedSources: Set<CollectionSource>,
     val settingsVersion: Int,
     val healthConnectRecordTypes: Set<HealthConnectRecordType>,
 )
 
 /**
- * Each module of a batch captured at revision [captured] under [decisions] (those in force at the batch's decision
+ * Each source of a batch captured at revision [captured] under [decisions] (those in force at the batch's decision
  * sequence) is accepted where those decisions accept it at that revision, and discarded otherwise. A required decline
- * in force at capture discards every module.
+ * of the device's [platforms] in force at capture discards every source.
  */
 internal fun collectionUploadAuthorization(
-    captured: AndroidDataCollectionSetting,
-    revisions: List<AndroidDataCollectionSetting>,
-    decisions: Map<CollectionModuleId, IssuedCollectionDecision>,
-    modules: Set<CollectionModuleId>,
+    captured: CollectionSettings,
+    revisions: List<CollectionSettings>,
+    platforms: Set<CollectionPlatform>,
+    decisions: Map<out CollectionSource, IssuedCollectionDecision>,
+    sources: Set<CollectionSource>,
 ): CollectionUploadAuthorization {
     val ledger = revisions.filter { it.settingsVersion <= captured.settingsVersion }
-    val accepted = if (collectionIsHalted(captured, ledger, decisions)) emptySet()
-        else modules.filterTo(linkedSetOf()) { !collectionIsHalted(captured, ledger, decisions, setOf(it)) }
-    val healthRecords = if (CollectionModuleId.HEALTH_CONNECT in accepted) {
-        captured.effectiveModules()[CollectionModuleId.HEALTH_CONNECT]?.healthConnectRecordTypes.orEmpty()
+    val accepted = if (collectionIsHalted(captured, ledger, platforms, decisions)) emptySet()
+        else sources.filterTo(linkedSetOf()) { !collectionIsHalted(captured, ledger, platforms, decisions, setOf(it)) }
+    val healthRecords = if (AndroidCollectionSource.HEALTH_CONNECT in accepted) {
+        captured.effectiveSettings(AndroidCollectionSource.HEALTH_CONNECT).healthConnectRecordTypes.orEmpty()
     } else emptySet()
-    return CollectionUploadAuthorization(accepted, modules - accepted, captured.settingsVersion, healthRecords)
+    return CollectionUploadAuthorization(accepted, sources - accepted, captured.settingsVersion, healthRecords)
 }
 
 /** Evidence adapter; all decision validity and halt rules live in chronicle-models. */
 internal fun collectionIsHalted(
-    latestSettings: AndroidDataCollectionSetting,
-    issuedRevisions: List<AndroidDataCollectionSetting>,
-    decisions: Map<CollectionModuleId, IssuedCollectionDecision>,
-    uploadModules: Set<CollectionModuleId> = emptySet(),
-): Boolean = com.openlattice.chronicle.collection.collectionIsHalted(
-    latestSettings, issuedRevisions, decisions, uploadModules)
+    latestSettings: CollectionSettings,
+    issuedRevisions: List<CollectionSettings>,
+    platforms: Set<CollectionPlatform>,
+    decisions: Map<out CollectionSource, IssuedCollectionDecision>,
+    uploadSources: Set<CollectionSource> = emptySet(),
+): Boolean = uploadSources.any { it.platform !in platforms } || com.openlattice.chronicle.collection.collectionIsHalted(
+    latestSettings, issuedRevisions, platforms, decisions, uploadSources)
 
-private fun requireAuthoritativeEvidence(acknowledgment: CollectionAcknowledgment): Int {
+private fun requireAuthoritativeEvidence(acknowledgment: PlatformCollectionAcknowledgment): Int {
     val settingsVersion = acknowledgment.settingsVersion
         ?: throw CollectionAcknowledgmentRejectedException("settingsVersion must cite authoritative server state")
     acknowledgment.disclosureVersion
@@ -493,30 +496,44 @@ private fun validateExactReplay(
     studyId: UUID,
     participantId: String,
     sourceRandomDeviceId: String,
-    acknowledgment: CollectionAcknowledgment,
+    acknowledgment: PlatformCollectionAcknowledgment,
 ) {
     requireAcceptable(
-        existing.studyId == studyId &&
-            existing.participantId == participantId &&
-            existing.sourceRandomDeviceId == sourceRandomDeviceId &&
-            existing.acknowledgedModules == acknowledgment.acknowledgedModules &&
-            // timestamptz rounds to microseconds; a retry carries the phone's full-precision stamp.
-            Duration.between(existing.acknowledgedAt, acknowledgment.acknowledgedAt).abs() < Duration.ofNanos(1_000) &&
-            existing.declinedModules == acknowledgment.declinedModules &&
-            existing.unavailableModules == acknowledgment.unavailableModules &&
-            existing.trigger == acknowledgment.trigger &&
-            existing.appVersion == acknowledgment.appVersion &&
-            existing.settingsVersion == acknowledgment.settingsVersion &&
-            existing.disclosureVersion == acknowledgment.disclosureVersion &&
-            existing.manifestDigest == acknowledgment.manifestDigest &&
-            (acknowledgment.decisionSeq == null || existing.decisionSeq == acknowledgment.decisionSeq)
+        existing.recordedFor(studyId, participantId, sourceRandomDeviceId, acknowledgment) &&
+            existing.recordsSameDecisionAs(acknowledgment),
     ) {
         "Collection acknowledgment already exists with different evidence"
     }
 }
 
+/** The stored acknowledgment was recorded for the same study, participant, phone, platform and build. */
+private fun CollectionAcknowledgmentEntry.recordedFor(
+    studyId: UUID,
+    participantId: String,
+    sourceRandomDeviceId: String,
+    acknowledgment: PlatformCollectionAcknowledgment,
+): Boolean = this.studyId == studyId &&
+    this.participantId == participantId &&
+    this.sourceRandomDeviceId == sourceRandomDeviceId &&
+    platform == acknowledgment.platform &&
+    build == acknowledgment.buildName
+
+/** The stored acknowledgment carries the same decision and the same evidence for it. */
+private fun CollectionAcknowledgmentEntry.recordsSameDecisionAs(acknowledgment: PlatformCollectionAcknowledgment): Boolean =
+    acknowledgedSources == acknowledgment.acknowledgedSources &&
+        // timestamptz rounds to microseconds; a retry carries the phone's full-precision stamp.
+        Duration.between(acknowledgedAt, acknowledgment.acknowledgedAt).abs() < Duration.ofNanos(1_000) &&
+        declinedSources == acknowledgment.declinedSources &&
+        unavailableSources == acknowledgment.unavailableSources &&
+        trigger == acknowledgment.trigger &&
+        appVersion == acknowledgment.appVersion &&
+        settingsVersion == acknowledgment.settingsVersion &&
+        disclosureVersion == acknowledgment.disclosureVersion &&
+        manifestDigest == acknowledgment.manifestDigest &&
+        (acknowledgment.decisionSeq == null || decisionSeq == acknowledgment.decisionSeq)
+
 private fun validateAcknowledgment(
-    acknowledgment: CollectionAcknowledgment,
+    acknowledgment: PlatformCollectionAcknowledgment,
     authority: CollectionAcknowledgmentAuthority,
 ) {
     val settingsVersion = requireAuthoritativeEvidence(acknowledgment)
@@ -525,13 +542,11 @@ private fun validateAcknowledgment(
     requireAcceptable(secureAsciiEquals(manifestDigest, authority.enrollmentManifestDigest)) {
         "manifestDigest does not match the enrollment receipt"
     }
-    // An iPhone cannot collect a study's Android-only modules and an Android phone can lack only hardware sensors.
-    val notCollectable = acknowledgment.unavailableModules.filterNot {
-        DeviceCollectionCapability.mayBeUnavailable(authority.deviceType, it)
+    requireAcceptable(authority.devicePlatform == null || authority.devicePlatform == acknowledgment.platform) {
+        "A ${authority.devicePlatform?.name} device cannot report ${acknowledgment.platform.name} collection decisions"
     }
-    requireAcceptable(notCollectable.isEmpty()) {
-        "A module may be unavailable only when this device cannot collect it: ${notCollectable.map { it.id }.sorted()}"
-    }
+    // The model's constructor refuses these too, but a repeated JSON key can set a field after the constructor ran.
+    acknowledgment.buildCapabilityError()?.let { error -> requireAcceptable(false) { error } }
     if (acknowledgment.trigger == ConsentTrigger.ENROLLMENT) {
         validateEnrollmentAcknowledgment(acknowledgment, authority, settingsVersion, disclosureVersion)
     } else {
@@ -540,7 +555,7 @@ private fun validateAcknowledgment(
 }
 
 private fun validateEnrollmentAcknowledgment(
-    acknowledgment: CollectionAcknowledgment,
+    acknowledgment: PlatformCollectionAcknowledgment,
     authority: CollectionAcknowledgmentAuthority,
     settingsVersion: Int,
     disclosureVersion: String,
@@ -551,18 +566,18 @@ private fun validateEnrollmentAcknowledgment(
     requireAcceptable(disclosureVersion == authority.enrollmentDisclosureVersion) {
         "disclosureVersion does not match the enrollment receipt"
     }
-    val partition = acknowledgment.decisionModules()
-    requireAcceptable(partition == authority.enrollmentEnabledModules) {
-        "Enrollment decision must partition the authoritative enabled module set"
+    val partition = acknowledgment.decisionSources()
+    requireAcceptable(partition == authority.enrollmentEnabledSources) {
+        "Enrollment decision must partition the authoritative enabled source set"
     }
-    val requiredAvailable = authority.enrollmentRequiredModules - acknowledgment.unavailableModules
-    requireAcceptable(acknowledgment.acknowledgedModules.containsAll(requiredAvailable)) {
-        "Every available required module must be accepted at enrollment"
+    val requiredAvailable = authority.enrollmentRequiredSources - acknowledgment.unavailableSources
+    requireAcceptable(acknowledgment.acknowledgedSources.containsAll(requiredAvailable)) {
+        "Every available required source must be accepted at enrollment"
     }
 }
 
 private fun validatePostEnrollmentAcknowledgment(
-    acknowledgment: CollectionAcknowledgment,
+    acknowledgment: PlatformCollectionAcknowledgment,
     authority: CollectionAcknowledgmentAuthority,
     settingsVersion: Int,
     disclosureVersion: String,
@@ -580,22 +595,48 @@ private fun validatePostEnrollmentAcknowledgment(
     requireAcceptable(disclosureVersion == authority.immutableDisclosureVersion) {
         "disclosureVersion does not match the immutable participant disclosure"
     }
-    requireAcceptable(authority.decisionEnabledModules.containsAll(acknowledgment.decisionModules())) {
-        "Decision contains a module that was not enabled by the cited settings revision"
+    requireAcceptable(authority.decisionEnabledSources.containsAll(acknowledgment.decisionSources())) {
+        "Decision contains a source that was not enabled by the cited settings revision"
     }
-    val declinedRequired = acknowledgment.declinedModules.intersect(authority.decisionRequiredModules)
+    val declinedRequired = acknowledgment.declinedSources.intersect(authority.decisionRequiredSources)
     if (declinedRequired.isNotEmpty()) {
         requireAcceptable(
             acknowledgment.trigger == ConsentTrigger.SETTINGS_CHANGE ||
                 acknowledgment.trigger == ConsentTrigger.WITHDRAWAL,
         ) {
-            "Required modules may be declined only through the collection-halt or withdrawal flow"
+            "Required sources may be declined only through the collection-halt or withdrawal flow"
         }
     }
 }
 
-private fun CollectionAcknowledgment.decisionModules(): Set<CollectionModuleId> =
-    acknowledgedModules + declinedModules + unavailableModules
+private fun PlatformCollectionAcknowledgment.decisionSources(): Set<CollectionSource> =
+    acknowledgedSources + declinedSources + unavailableSources
+
+/** The first decision the reporting build cannot make: a source it never collects, or one it always collects called unavailable. */
+private fun PlatformCollectionAcknowledgment.buildCapabilityError(): String? {
+    fun collects(source: CollectionSource): Boolean = when (this) {
+        is AndroidCollectionAcknowledgment -> source is AndroidCollectionSource && DeviceCollectionCapability.collects(flavour, source)
+        is IosCollectionAcknowledgment -> source is IosCollectionSource && DeviceCollectionCapability.collects(build, source)
+    }
+    fun mayBeUnavailable(source: CollectionSource): Boolean = when (this) {
+        is AndroidCollectionAcknowledgment ->
+            source is AndroidCollectionSource && DeviceCollectionCapability.mayBeUnavailable(flavour, source)
+        is IosCollectionAcknowledgment -> source is IosCollectionSource && DeviceCollectionCapability.mayBeUnavailable(build, source)
+    }
+    (acknowledgedSources + declinedSources).sortedBy { it.id }.firstOrNull { !collects(it) }?.let { source ->
+        return "The $buildName build does not collect ${source.id}; report it unavailable"
+    }
+    return unavailableSources.sortedBy { it.id }.firstOrNull { !mayBeUnavailable(it) }?.let { source ->
+        "The $buildName build collects ${source.id} on every device; it cannot be unavailable"
+    }
+}
+
+/** Enabled and required sources of both platforms' sections. */
+private fun CollectionSettings.enabledSources(): Set<CollectionSource> =
+    android.effectiveEnabledSources() + ios.effectiveEnabledSources()
+
+private fun CollectionSettings.requiredSources(): Set<CollectionSource> =
+    android.effectiveRequiredSources() + ios.effectiveRequiredSources()
 
 private fun loadCollectionAcknowledgmentAuthority(
     connection: Connection,
@@ -609,7 +650,7 @@ private fun loadCollectionAcknowledgmentAuthority(
     // archive keep it; withdrawal, Mark not enrolled, a processing block and a deletion refuse it).
     ParticipantCollectionGate(connection).requireCollectionAvailable(studyId, participantId)
     val study = loadLockedStudy(connection, studyId)
-    val latestSettings = collectionSettingsForFeatures(study.settings, study.modules.keys.map { it.name }.toSet()).androidDataCollection()
+    val latestSettings = collectionSettingsForFeatures(study.settings, study.modules.keys.map { it.name }.toSet()).collection()
     val immutablePolicy = (study.settings[StudySettingType.ParticipantPolicy] as? StudyParticipantPolicy)
         ?.validate()
         ?: throw IllegalArgumentException("Study participant policy is unavailable")
@@ -625,31 +666,33 @@ private fun loadCollectionAcknowledgmentAuthority(
         enrollmentManifestDigest = receipt.manifestDigest,
         enrollmentSettingsVersion = receipt.settingsVersion,
         enrollmentDisclosureVersion = receipt.disclosureVersion,
-        enrollmentEnabledModules = receipt.enabledModules,
-        enrollmentRequiredModules = receipt.requiredModules,
+        enrollmentEnabledSources = receipt.enabledSources,
+        enrollmentRequiredSources = receipt.requiredSources,
         latestSettingsVersion = latestSettings.settingsVersion,
         immutableDisclosureVersion = receipt.disclosureVersion,
         decisionSettingsVersion = decisionSettings.settingsVersion,
-        decisionEnabledModules = decisionSettings.effectiveEnabledModuleIds(),
-        decisionRequiredModules = decisionSettings.effectiveRequiredModuleIds(),
-        deviceType = loadEnrolledDeviceType(connection, studyId, participantId, randomDeviceId),
+        decisionEnabledSources = decisionSettings.enabledSources(),
+        decisionRequiredSources = decisionSettings.requiredSources(),
+        devicePlatform = loadEnrolledDevicePlatform(connection, studyId, participantId, randomDeviceId),
     )
 }
 
-/** The platform enrollment recorded for this device; a device without a row may report nothing unavailable. */
-private fun loadEnrolledDeviceType(
+/** The platform enrollment recorded for this device; null for a device without a row. */
+private fun loadEnrolledDevicePlatform(
     connection: Connection,
     studyId: UUID,
     participantId: String,
     randomDeviceId: UUID,
-): SourceDeviceType = connection.prepareStatement(
+): CollectionPlatform? = connection.prepareStatement(
     "SELECT device_type FROM devices WHERE study_id = ? AND random_device_id = ? AND participant_id = ?",
 ).use { statement ->
     statement.setObject(1, studyId)
     statement.setObject(2, randomDeviceId)
     statement.setString(3, participantId)
     statement.executeQuery().use { rows ->
-        if (rows.next()) SourceDeviceType.valueOf(rows.getString("device_type")) else SourceDeviceType.None
+        if (!rows.next()) return@use null
+        val type = SourceDeviceType.valueOf(rows.getString("device_type"))
+        CollectionPlatform.entries.firstOrNull { it.sourceDeviceType == type }
     }
 }
 
@@ -659,8 +702,8 @@ private data class EnrollmentEvidenceReceipt(
     val manifestDigest: String,
     val settingsVersion: Int,
     val disclosureVersion: String,
-    val enabledModules: Set<CollectionModuleId>,
-    val requiredModules: Set<CollectionModuleId>,
+    val enabledSources: Set<CollectionSource>,
+    val requiredSources: Set<CollectionSource>,
 )
 
 private fun loadEnrollmentEvidenceReceipt(
@@ -701,8 +744,8 @@ private fun loadEnrollmentEvidenceReceipt(
                 settingsVersion = nullableInt(resultSet, "enrollment_settings_version")
                     ?: throw IllegalArgumentException("Enrollment receipt predates consent evidence binding"),
                 disclosureVersion = requireNotNull(resultSet.getString("enrollment_disclosure_version")),
-                enabledModules = decodeCollectionModules(requireNotNull(resultSet.getString("enrollment_enabled_modules"))),
-                requiredModules = decodeCollectionModules(requireNotNull(resultSet.getString("enrollment_required_modules"))),
+                enabledSources = decodeCollectionSources(requireNotNull(resultSet.getString("enrollment_enabled_modules"))),
+                requiredSources = decodeCollectionSources(requireNotNull(resultSet.getString("enrollment_required_modules"))),
             )
             require(!resultSet.next()) { "Authenticated key has ambiguous enrollment evidence receipts" }
             receipt
@@ -715,9 +758,6 @@ private fun nullableInt(resultSet: ResultSet, column: String): Int? {
     return if (resultSet.wasNull()) null else value
 }
 
-private fun encodeModules(modules: Set<CollectionModuleId>): String =
-    ObjectMappers.getJsonMapper().writeValueAsString(modules.map { it.id }.sorted())
-
 private fun secureAsciiEquals(first: String, second: String): Boolean = MessageDigest.isEqual(
     first.toByteArray(StandardCharsets.US_ASCII),
     second.toByteArray(StandardCharsets.US_ASCII),
@@ -727,15 +767,18 @@ private fun acknowledgmentEntry(resultSet: ResultSet): CollectionAcknowledgmentE
     val trigger = resultSet.getString(COLLECTION_TRIGGER.name)
         ?.let { value -> runCatching { ConsentTrigger.valueOf(value) }.getOrNull() }
         ?: ConsentTrigger.ENROLLMENT
+    val platform = CollectionPlatform.valueOf(resultSet.getString(COLLECTION_PLATFORM.name))
     return CollectionAcknowledgmentEntry(
         id = resultSet.getObject(AUDIT_ENTRY_ID.name, UUID::class.java),
         studyId = resultSet.getObject(STUDY_ID.name, UUID::class.java),
         participantId = resultSet.getString(PARTICIPANT_ID.name),
         sourceRandomDeviceId = resultSet.getString(SOURCE_RANDOM_DEVICE_ID.name),
-        acknowledgedModules = decodeCollectionModules(resultSet.getString(ACKNOWLEDGED_MODULES.name)),
+        platform = platform,
+        build = resultSet.getString(COLLECTION_BUILD.name),
+        acknowledgedSources = decodeCollectionSources(resultSet.getString(ACKNOWLEDGED_MODULES.name), platform),
         acknowledgedAt = resultSet.getObject(ACKNOWLEDGED_AT.name, OffsetDateTime::class.java),
-        declinedModules = decodeCollectionModules(resultSet.getString(DECLINED_MODULES.name)),
-        unavailableModules = decodeCollectionModules(resultSet.getString(UNAVAILABLE_MODULES.name)),
+        declinedSources = decodeCollectionSources(resultSet.getString(DECLINED_MODULES.name), platform),
+        unavailableSources = decodeCollectionSources(resultSet.getString(UNAVAILABLE_MODULES.name), platform),
         trigger = trigger,
         recordedAt = resultSet.getObject(RECORDED_AT.name, OffsetDateTime::class.java),
         appVersion = resultSet.getString(APP_VERSION.name),
@@ -752,11 +795,7 @@ private fun loadEnrollmentAcknowledgment(
     apiKeyId: UUID,
 ): CollectionAcknowledgmentEntry? {
     val sql = """
-        SELECT
-            ${AUDIT_ENTRY_ID.name}, ${STUDY_ID.name}, ${PARTICIPANT_ID.name}, ${SOURCE_RANDOM_DEVICE_ID.name},
-            ${ACKNOWLEDGED_MODULES.name}, ${ACKNOWLEDGED_AT.name}, ${RECORDED_AT.name}, ${APP_VERSION.name},
-            ${SETTINGS_VERSION.name}, ${DECLINED_MODULES.name}, ${UNAVAILABLE_MODULES.name},
-            ${COLLECTION_TRIGGER.name}, ${DISCLOSURE_VERSION.name}, ${MANIFEST_DIGEST.name}, ${DECISION_SEQ.name}
+        SELECT ${ParticipantCollectionAcknowledgmentService.ACK_COLUMNS}
         FROM ${PARTICIPANT_COLLECTION_ACKNOWLEDGMENT.name}
         WHERE ${EVIDENCE_ACCESS_CODE_ID.name} = ? AND ${EVIDENCE_API_KEY_ID.name} = ?
           AND ${COLLECTION_TRIGGER.name} = 'ENROLLMENT'

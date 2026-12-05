@@ -1,14 +1,18 @@
 package com.openlattice.chronicle
 
+import com.openlattice.chronicle.collection.AndroidCollectionSection
+import com.openlattice.chronicle.collection.AndroidCollectionSettings
+import com.openlattice.chronicle.collection.CollectionPlatform
+import com.openlattice.chronicle.collection.AndroidSourceSetting
+import com.openlattice.chronicle.collection.AndroidFlavour
+import com.openlattice.chronicle.collection.AndroidCollectionAcknowledgment
+import com.openlattice.chronicle.collection.CollectionSettings
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.ChronicleServerTests.Companion.hds
 import com.openlattice.chronicle.ChronicleServerTests.Companion.testServer
 import com.openlattice.chronicle.client.ChronicleClient
 import com.openlattice.chronicle.client.Environment
 import com.openlattice.chronicle.client.RetrofitClientFactory
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
-import com.openlattice.chronicle.collection.CollectionAcknowledgment
-import com.openlattice.chronicle.collection.CollectionDefaults
-import com.openlattice.chronicle.collection.CollectionModuleId
 import com.openlattice.chronicle.participantaccess.ParticipantFormKind
 import com.openlattice.chronicle.services.apikeys.ApiKeyService
 import com.openlattice.chronicle.services.participantaccess.ParticipantAccessCodeIssuerType
@@ -101,19 +105,19 @@ object UsageEnrollmentFixtures {
         }
     }
 
-    /** Publish the disclosure and uploaded modules before registering the first participant. */
-    fun prepareUsageFixture(client: ChronicleClient, studyId: UUID) {
+    /** Publish the disclosure and uploaded modules (plus [alsoEnabled]) before registering the first participant. */
+    fun prepareUsageFixture(client: ChronicleClient, studyId: UUID, alsoEnabled: Set<AndroidCollectionSource> = emptySet()) {
         val study = client.studyApi.getStudy(studyId)
         client.studyApi.updateStudy(studyId, StudyUpdate(
             modules = study.modules + (StudyFeature.CHRONICLE_DATA_COLLECTION to emptyMap<String, Any>()),
         ))
-        val settings = client.studyApi.getStudySetting(studyId, StudySettingType.DataCollection) as AndroidDataCollectionSetting
-        val fixtureModules = setOf(CollectionModuleId.USAGE_EVENTS, CollectionModuleId.IN_APP_ACTIVITY_CLASS,
-            CollectionModuleId.USER_IDENTIFICATION, CollectionModuleId.UPLOAD_TELEMETRY)
+        val settings = client.studyApi.getStudySetting(studyId, StudySettingType.DataCollection) as CollectionSettings
+        val fixtureModules = setOf(AndroidCollectionSource.USAGE_EVENTS, AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS,
+            AndroidCollectionSource.USER_IDENTIFICATION, AndroidCollectionSource.UPLOAD_DIAGNOSTICS) + alsoEnabled
         client.studyApi.updateStudySettings(studyId, StudySettingType.DataCollection, settings.copy(
-            modules = settings.modules.mapValues { (module, _) ->
-                CollectionDefaults.moduleSetting(module, enabled = module in fixtureModules)
-            },
+            android = AndroidCollectionSection(AndroidCollectionSource.activeSources.associateWith { source ->
+                AndroidSourceSetting.defaultFor(source).withEnabled(source in fixtureModules)
+            }),
         ))
         client.studyApi.updateStudySettings(studyId, StudySettingType.ParticipantPolicy, TestDataFactory.participantPolicy())
     }
@@ -121,10 +125,10 @@ object UsageEnrollmentFixtures {
     fun usageSettingsWithoutUserIdentification(
         client: StudyApi,
         studyId: UUID,
-    ): AndroidDataCollectionSetting {
-        val current = client.getStudySetting(studyId, StudySettingType.DataCollection) as AndroidDataCollectionSetting
-        return current.copy(modules = current.modules + (CollectionModuleId.USER_IDENTIFICATION to
-            current.modules.getValue(CollectionModuleId.USER_IDENTIFICATION).copy(enabled = false)))
+    ): CollectionSettings {
+        val current = client.getStudySetting(studyId, StudySettingType.DataCollection) as CollectionSettings
+        return current.copy(android = AndroidCollectionSection(current.android.sources + (AndroidCollectionSource.USER_IDENTIFICATION to
+            current.android.sources.getValue(AndroidCollectionSource.USER_IDENTIFICATION).copy(enabled = false))))
     }
 
     /** Enroll through the public Android invitation protocol, with consent for the usage fixture. */
@@ -150,8 +154,9 @@ object UsageEnrollmentFixtures {
         ).build().create(StudyApi::class.java)
         return UsageEnrollmentFixture(
             mobileApi = mobileApi,
-            acknowledgment = CollectionAcknowledgment(
-                acknowledgedModules = preview.manifest.collectionSettings.effectiveEnabledModuleIds(),
+            acknowledgment = AndroidCollectionAcknowledgment(flavour = AndroidFlavour.research, 
+                acknowledgedSources = (preview.manifest.collectionSettings as AndroidCollectionSettings).sources
+                    .filterValues { it.enabled }.keys,
                 acknowledgedAt = OffsetDateTime.now(),
                 settingsVersion = preview.manifest.settingsVersion,
                 disclosureVersion = preview.manifest.participantPolicy.version,
@@ -176,7 +181,7 @@ object UsageEnrollmentFixtures {
                 ParticipantAccessCodeIssuerType.RESEARCHER, ISSUER,
             ).accessCode
         }
-        val preview = publicStudyApi().getEnrollmentPreviewV4(studyId, participantId, enrollmentCode)
+        val preview = publicStudyApi().getEnrollmentPreviewV4(studyId, participantId, enrollmentCode, CollectionPlatform.android)
         val rawKey = UUID.randomUUID().toString().replace("-", "")
         val proposedKey = "ck_${rawKey.take(ApiKeyService.PREFIX_LENGTH)}_$rawKey"
         val replay = UsageEnrollmentReplay(
@@ -220,7 +225,7 @@ object UsageEnrollmentFixtures {
 
     data class UsageEnrollmentFixture(
         val mobileApi: StudyApi,
-        val acknowledgment: CollectionAcknowledgment,
+        val acknowledgment: AndroidCollectionAcknowledgment,
         val replay: UsageEnrollmentReplay,
     )
 

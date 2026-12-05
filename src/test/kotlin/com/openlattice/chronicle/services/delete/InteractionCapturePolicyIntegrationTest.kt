@@ -1,10 +1,12 @@
 package com.openlattice.chronicle.services.delete
 
+import com.openlattice.chronicle.collection.IosCollectionSection
+import com.openlattice.chronicle.collection.AndroidCollectionSection
+import com.openlattice.chronicle.collection.CollectionSettings
+import com.openlattice.chronicle.collection.AndroidSourceSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.geekbeast.mappers.mappers.ObjectMappers
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
 import com.openlattice.chronicle.collection.AndroidInteractionEvent
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
 import com.openlattice.chronicle.collection.InteractionEventType
 import com.openlattice.chronicle.collection.InteractionPolicy
 import com.openlattice.chronicle.collection.InteractionPositionSource
@@ -73,9 +75,9 @@ class InteractionCapturePolicyIntegrationTest : ServerSweepTestFixture() {
     }
 
     private fun policy(study: UUID, policy: InteractionPolicy, version: Int = 2) {
-        val settings = StudySettings(mapOf(StudySettingType.DataCollection to AndroidDataCollectionSetting(modules = mapOf(
-            CollectionModuleId.INTERACTION_EVENTS to CollectionModuleSetting(enabled = true, interactionPolicy = policy)),
-            settingsVersion = version)))
+        val settings = StudySettings(mapOf(StudySettingType.DataCollection to CollectionSettings(android = AndroidCollectionSection(mapOf(
+            AndroidCollectionSource.ACCESSIBILITY_INTERACTION to AndroidSourceSetting(enabled = true,
+                interactionPolicy = policy))), ios = IosCollectionSection(), settingsVersion = version)))
         postgres.createConnection("").use { connection ->
             connection.prepareStatement("UPDATE studies SET settings = ?::jsonb WHERE study_id = ?").use {
                 it.setString(1, ObjectMappers.newJsonMapper().writeValueAsString(settings)); it.setObject(2, study); it.executeUpdate()

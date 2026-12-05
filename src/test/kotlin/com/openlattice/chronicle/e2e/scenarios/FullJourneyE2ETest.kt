@@ -57,7 +57,7 @@ class FullJourneyE2ETest : ChronicleServerTests() {
 
                 // Export: the synchronous participants-data stream the dashboard downloads.
                 val rows = adminClient.testStudyApi.getParticipantsData(
-                    theStudyId, ParticipantDataType.UsageEvents, setOf(capturedParticipantId),
+                    theStudyId, ParticipantDataType.AndroidUsageEvents, setOf(capturedParticipantId),
                     OffsetDateTime.now().minusDays(1), OffsetDateTime.now().plusDays(1), "json",
                 )
                 assertTrue("Expected at least 25 exported rows, got ${rows.size}", rows.size >= 25)

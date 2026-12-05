@@ -1,12 +1,14 @@
 package com.openlattice.chronicle.services.surveys
 
+import com.openlattice.chronicle.collection.IosCollectionSection
+import com.openlattice.chronicle.collection.AndroidCollectionSection
+import com.openlattice.chronicle.collection.CollectionSettings
+import com.openlattice.chronicle.collection.AndroidSourceSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.storage.ResolvedStorage
 
 import com.geekbeast.configuration.postgres.PostgresFlavor
 import com.geekbeast.mappers.mappers.ObjectMappers
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
 import com.geekbeast.rhizome.KotlinDelegatedStringSet
 import com.openlattice.chronicle.contract.seedEnrolledParticipant
 import com.hazelcast.core.HazelcastInstance
@@ -104,8 +106,10 @@ class AppUsageSurveyDaysDbTest : ServerSweepTestFixture() {
         sql(pool,
             "UPDATE studies SET settings = ?::jsonb, modules = jsonb_build_object(?::text, '{}'::jsonb) WHERE study_id = ?",
             ObjectMappers.newJsonMapper().writeValueAsString(StudySettings(mapOf(StudySettingType.DataCollection to
-                AndroidDataCollectionSetting(mapOf(CollectionModuleId.USER_IDENTIFICATION to CollectionModuleSetting(enabled = true)),
-                    settingsVersion = 2)))),
+                CollectionSettings(
+                    android = AndroidCollectionSection(mapOf(AndroidCollectionSource.USER_IDENTIFICATION to AndroidSourceSetting(enabled = true))),
+                    ios = IosCollectionSection(), settingsVersion = 2,
+                )))),
             StudyFeature.CHRONICLE_DATA_COLLECTION.name, study)
         sql(pool, """
             INSERT INTO api_keys (key_id, study_id, key_hash, key_prefix, scope, created_by, created_at, expires_at,

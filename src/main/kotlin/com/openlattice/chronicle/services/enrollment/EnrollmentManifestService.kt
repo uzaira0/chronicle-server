@@ -3,8 +3,11 @@ package com.openlattice.chronicle.services.enrollment
 import com.fasterxml.jackson.databind.MapperFeature
 import com.fasterxml.jackson.databind.SerializationFeature
 import com.geekbeast.mappers.mappers.ObjectMappers
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSettings
+import com.openlattice.chronicle.collection.CollectionPlatform
+import com.openlattice.chronicle.collection.CollectionSettings
+import com.openlattice.chronicle.collection.CollectionSource
+import com.openlattice.chronicle.collection.IosCollectionSettings
 import com.openlattice.chronicle.services.studies.validateClientSupportedCollectionPolicy
 import com.openlattice.chronicle.services.studies.collectionSettingsForFeatures
 import com.openlattice.chronicle.i18n.Messages
@@ -20,6 +23,8 @@ import com.openlattice.chronicle.study.EnrollmentPreviewResponse
 import com.openlattice.chronicle.study.StudyParticipantPolicy
 import com.openlattice.chronicle.study.Study
 import com.openlattice.chronicle.study.StudySettingType
+import com.openlattice.chronicle.sources.AndroidDevice
+import com.openlattice.chronicle.sources.IOSDevice
 import com.openlattice.chronicle.sources.SourceDevice
 import com.openlattice.chronicle.util.RandomDeviceIdUtils
 import org.springframework.http.HttpStatus
@@ -40,22 +45,25 @@ public open class EnrollmentManifestService(
 ) {
     private val publicOrigin: String = canonicalHttpsRootOrigin(configuredPublicOrigin)
 
+    /** The manifest an enrolling device of [platform] reviews: that platform's collection projection only. */
     public open fun getPreview(
         studyId: UUID,
         participantId: String,
         enrollmentCode: String,
+        platform: CollectionPlatform,
     ): EnrollmentPreviewResponse {
         val scope = participantFormAccessService.resolveEnrollmentAccessCode(
             enrollmentCode,
             studyId,
             participantId,
         ) ?: throw invalidEnrollmentCredential()
-        return previewFor(scope)
+        return previewFor(scope, platform)
     }
 
     /**
      * Binds a public invitation to one canonical request. Exact retries are authorized by the
      * durable receipt; any changed header, device body, disclosure, or proposed key is rejected.
+     * The enrolling device's platform ([sourceDevice]) chooses the manifest it must have reviewed.
      */
     @Suppress("LongParameterList")
     public open fun authorizeEnrollmentAttempt(
@@ -79,9 +87,10 @@ public open class EnrollmentManifestService(
             studyId,
             participantId,
         ) ?: return refusal(enrollmentCode, studyId, participantId, parsedAttempt.attemptId)
+        val platform = collectionPlatformOf(sourceDevice)
         val committedBinding = scope.committedBinding
         val acceptedEvidence = if (committedBinding == null) {
-            val acceptedPreview = previewFor(scope)
+            val acceptedPreview = previewFor(scope, platform)
             if (!secureDigestEquals(acceptedPreview.manifestDigest, acceptedManifestDigest)) {
                 return EnrollmentAuthorization.STUDY_CHANGED
             }
@@ -98,8 +107,8 @@ public open class EnrollmentManifestService(
             proposedApiKeyHash = parsedAttempt.proposedKeyHash,
             enrollmentSettingsVersion = committedBinding?.enrollmentSettingsVersion ?: acceptedEvidence?.settingsVersion,
             enrollmentDisclosureVersion = committedBinding?.enrollmentDisclosureVersion ?: acceptedEvidence?.disclosureVersion,
-            enrollmentEnabledModules = committedBinding?.enrollmentEnabledModules ?: acceptedEvidence?.enabledModules,
-            enrollmentRequiredModules = committedBinding?.enrollmentRequiredModules ?: acceptedEvidence?.requiredModules,
+            enrollmentEnabledSources = committedBinding?.enrollmentEnabledSources ?: acceptedEvidence?.enabledSources,
+            enrollmentRequiredSources = committedBinding?.enrollmentRequiredSources ?: acceptedEvidence?.requiredSources,
         )
         var studyChanged = false
         val authorized = participantFormAccessService.authorizeEnrollmentAttempt(
@@ -109,7 +118,7 @@ public open class EnrollmentManifestService(
             binding,
         ) { connection, scope ->
             if (acceptedEvidence == null) false else {
-                val lockedPreview = previewFor(scope, lockedStudyLoader(connection, scope.studyId))
+                val lockedPreview = previewFor(scope, platform, lockedStudyLoader(connection, scope.studyId))
                 (secureDigestEquals(lockedPreview.manifestDigest, acceptedManifestDigest) &&
                     consentEvidence(lockedPreview) == acceptedEvidence).also { studyChanged = !it }
             }
@@ -144,17 +153,18 @@ public open class EnrollmentManifestService(
         return ParsedEnrollmentAttempt(attemptId, proposedKeyHash)
     }
 
-    private fun previewFor(scope: EnrollmentAccessCodeScope): EnrollmentPreviewResponse =
-        previewFor(scope, studyService.getStudy(scope.studyId))
+    private fun previewFor(scope: EnrollmentAccessCodeScope, platform: CollectionPlatform): EnrollmentPreviewResponse =
+        previewFor(scope, platform, studyService.getStudy(scope.studyId))
 
-    private fun previewFor(scope: EnrollmentAccessCodeScope, study: Study): EnrollmentPreviewResponse {
+    private fun previewFor(scope: EnrollmentAccessCodeScope, platform: CollectionPlatform, study: Study): EnrollmentPreviewResponse {
         val policy = (study.settings[StudySettingType.ParticipantPolicy] as? StudyParticipantPolicy)
             ?.validate()
             ?: throw incompleteEnrollmentConfiguration("participant policy")
-        val collectionSettings = collectionSettingsForFeatures(study.settings, study.modules.keys.map { it.name }.toSet(
-            ))[StudySettingType.DataCollection] as? AndroidDataCollectionSetting
+        val studySettings = collectionSettingsForFeatures(study.settings, study.modules.keys.map { it.name }.toSet(
+            ))[StudySettingType.DataCollection] as? CollectionSettings
             ?: throw incompleteEnrollmentConfiguration("versioned DataCollection settings")
-        validateClientSupportedCollectionPolicy(collectionSettings)
+        validateClientSupportedCollectionPolicy(studySettings)
+        val collectionSettings = studySettings.projection(platform)
         val manifest = EnrollmentManifest(
             serverOrigin = publicOrigin,
             studyId = scope.studyId,
@@ -172,13 +182,21 @@ public open class EnrollmentManifestService(
     }
 
     private fun consentEvidence(preview: EnrollmentPreviewResponse): EnrollmentConsentEvidence {
-        val collectionSettings = preview.manifest.collectionSettings
+        val sources = preview.manifest.collectionSettings.sources
         return EnrollmentConsentEvidence(
             settingsVersion = preview.manifest.settingsVersion,
             disclosureVersion = preview.manifest.participantPolicy.version,
-            enabledModules = collectionSettings.effectiveEnabledModuleIds(),
-            requiredModules = collectionSettings.effectiveRequiredModuleIds(),
+            enabledSources = sources.filterValues { it.enabled }.keys.toCollection(LinkedHashSet()),
+            requiredSources = sources.filter { (source, setting) -> source.consentGated && setting.enabled && setting.required }
+                .keys.toCollection(LinkedHashSet()),
         )
+    }
+
+    /** The platform whose sources an enrolling device decides: its device class, never a header. */
+    private fun collectionPlatformOf(sourceDevice: SourceDevice): CollectionPlatform = when (sourceDevice) {
+        is AndroidDevice -> CollectionPlatform.android
+        is IOSDevice -> CollectionPlatform.ios
+        else -> throw IllegalArgumentException("${sourceDevice.javaClass.simpleName} is not a supported device")
     }
 
     private fun secureDigestEquals(first: String, second: String): Boolean = MessageDigest.isEqual(
@@ -225,8 +243,8 @@ public open class EnrollmentManifestService(
 private data class EnrollmentConsentEvidence(
     val settingsVersion: Int,
     val disclosureVersion: String,
-    val enabledModules: Set<CollectionModuleId>,
-    val requiredModules: Set<CollectionModuleId>,
+    val enabledSources: Set<CollectionSource>,
+    val requiredSources: Set<CollectionSource>,
 )
 
 private data class ParsedEnrollmentAttempt(
@@ -295,29 +313,28 @@ internal object EnrollmentManifestDigest {
     fun isDigest(value: String): Boolean = digestPattern.matches(value)
 
     /** Jackson preserves Set iteration order, so normalize only fields whose contract is explicitly set-valued. */
-    private fun canonicalizeSets(manifest: EnrollmentManifest): EnrollmentManifest {
-        val canonicalModules = manifest.collectionSettings.modules.entries
-            .sortedBy { (moduleId, _) -> moduleId.id }
-            .associate { (moduleId, moduleSetting) ->
-                val canonicalHealthTypes = moduleSetting.healthConnectRecordTypes
-                    .sortedBy { recordType -> recordType.id }
-                    .toCollection(LinkedHashSet())
-                val canonicalSensorPolicy = moduleSetting.sensorPolicy?.let { policy ->
-                    policy.copy(
-                        sensors = policy.sensors
-                            .sortedBy { sensor -> sensor.name }
-                            .toCollection(LinkedHashSet()),
+    private fun canonicalizeSets(manifest: EnrollmentManifest): EnrollmentManifest =
+        manifest.copy(collectionSettings = when (val settings = manifest.collectionSettings) {
+            is AndroidCollectionSettings -> settings.copy(sources = settings.sources.entries
+                .sortedBy { (source, _) -> source.id }
+                .associate { (source, setting) ->
+                    source to setting.copy(
+                        healthConnectRecordTypes = setting.healthConnectRecordTypes
+                            ?.sortedBy { recordType -> recordType.id }?.toCollection(LinkedHashSet()),
+                        sensorPolicy = setting.sensorPolicy?.let { policy ->
+                            policy.copy(sensors = policy.sensors.sortedBy { sensor -> sensor.name }.toCollection(LinkedHashSet()))
+                        },
                     )
-                }
-                moduleId to moduleSetting.copy(
-                    healthConnectRecordTypes = canonicalHealthTypes,
-                    sensorPolicy = canonicalSensorPolicy,
-                )
-            }
-        return manifest.copy(
-            collectionSettings = manifest.collectionSettings.copy(modules = canonicalModules),
-        )
-    }
+                })
+            is IosCollectionSettings -> settings.copy(sources = settings.sources.entries
+                .sortedBy { (source, _) -> source.id }
+                .associate { (source, setting) ->
+                    source to setting.copy(
+                        healthKitQuantityTypes = setting.healthKitQuantityTypes
+                            ?.sortedBy { type -> type.identifier }?.toCollection(LinkedHashSet()),
+                    )
+                })
+        })
 }
 
 /**

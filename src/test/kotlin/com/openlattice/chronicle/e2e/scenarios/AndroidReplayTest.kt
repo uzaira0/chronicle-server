@@ -1,12 +1,13 @@
 package com.openlattice.chronicle.e2e.scenarios
 
+import com.openlattice.chronicle.collection.AndroidCollectionSection
+import com.openlattice.chronicle.collection.CollectionSettings
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.node.ObjectNode
 import com.geekbeast.mappers.mappers.ObjectMappers
 import com.openlattice.chronicle.ChronicleServerTests
 import com.openlattice.chronicle.UsageEnrollmentFixtures
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
-import com.openlattice.chronicle.collection.CollectionModuleId
 import com.openlattice.chronicle.collection.ConsentTrigger
 import com.openlattice.chronicle.generated.ChronicleHeaders
 import com.openlattice.chronicle.services.upload.AppDataUploadService
@@ -46,9 +47,9 @@ class AndroidReplayTest : ChronicleServerTests() {
 
     /** The values the Android tests put in, which must come back out of the export. */
     private companion object {
-        val PILOT_MODULES = setOf(CollectionModuleId.USAGE_EVENTS, CollectionModuleId.IN_APP_ACTIVITY_CLASS,
-            CollectionModuleId.DEVICE_LIFECYCLE, CollectionModuleId.USER_IDENTIFICATION, CollectionModuleId.UPLOAD_TELEMETRY,
-            CollectionModuleId.SENSOR_AVAILABILITY, CollectionModuleId.BATTERY_TELEMETRY)
+        val PILOT_MODULES = setOf(AndroidCollectionSource.USAGE_EVENTS, AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS,
+            AndroidCollectionSource.DEVICE_LIFECYCLE, AndroidCollectionSource.USER_IDENTIFICATION, AndroidCollectionSource.UPLOAD_DIAGNOSTICS,
+            AndroidCollectionSource.SENSOR_AVAILABILITY, AndroidCollectionSource.BATTERY)
         const val PILOT_PARTICIPANT = "pilot-p-07"
         const val PILOT_DEVICE = "device-7"
         const val ENROLL_DEVICE = "00000000-0000-4000-8000-000000000007"
@@ -84,14 +85,14 @@ class AndroidReplayTest : ChronicleServerTests() {
         return files.sortedBy { it.name }.associate { it.name.removeSuffix(".json") to Files.readAllBytes(it) }
     }
 
-    private fun study(enabled: Set<CollectionModuleId>, disclosureVersion: String? = null): UUID {
+    private fun study(enabled: Set<AndroidCollectionSource>, disclosureVersion: String? = null): UUID {
         val studyId = researcher.studyApi.createStudy(Study(title = "android replay", contact = "test@example.org"))
         UsageEnrollmentFixtures.prepareUsageFixture(researcher, studyId)
-        val current = researcher.studyApi.getStudySetting(studyId, StudySettingType.DataCollection) as AndroidDataCollectionSetting
+        val current = researcher.studyApi.getStudySetting(studyId, StudySettingType.DataCollection) as CollectionSettings
         researcher.studyApi.updateStudySettings(studyId, StudySettingType.DataCollection, current.copy(
-            modules = current.modules.mapValues { (id, setting) ->
-                setting.copy(enabled = id in enabled, required = id == CollectionModuleId.USAGE_EVENTS)
-            },
+            android = AndroidCollectionSection(current.android.sources.mapValues { (id, setting) ->
+                setting.copy(enabled = id in enabled, required = id == AndroidCollectionSource.USAGE_EVENTS)
+            }),
         ))
         if (disclosureVersion != null) researcher.studyApi.updateStudySettings(studyId, StudySettingType.ParticipantPolicy,
             TestDataFactory.participantPolicy().copy(version = disclosureVersion))
@@ -169,9 +170,9 @@ class AndroidReplayTest : ChronicleServerTests() {
         val enroll = captured.getValue("enroll-request")
         val ack = captured.getValue("collection-ack-request")
         val ackBody = mapper.readTree(ack.path("body").asText()) as ObjectNode
-        val acknowledged = setOf(CollectionModuleId.USAGE_EVENTS, CollectionModuleId.BATTERY_TELEMETRY,
-            CollectionModuleId.UPLOAD_TELEMETRY)
-        val declined = setOf(CollectionModuleId.IN_APP_ACTIVITY_CLASS)
+        val acknowledged = setOf(AndroidCollectionSource.USAGE_EVENTS, AndroidCollectionSource.BATTERY,
+            AndroidCollectionSource.UPLOAD_DIAGNOSTICS)
+        val declined = setOf(AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS)
         val studyId = study(acknowledged + declined, DISCLOSURE_VERSION)
         // The capture's participant id is not one this server issues; a registered one takes its path segment.
         val participantId = register(studyId)
@@ -205,9 +206,9 @@ class AndroidReplayTest : ChronicleServerTests() {
             mapper.writeValueAsBytes(ackBody))
         assertEquals(reported.body(), 200, reported.statusCode())
         val stored = researcher.studyApi.getStudyCollectionAcknowledgments(studyId).single { it.participantId == participantId }
-        assertEquals(acknowledged, stored.acknowledgedModules)
-        assertEquals(declined, stored.declinedModules)
-        assertEquals(emptySet<CollectionModuleId>(), stored.unavailableModules)
+        assertEquals(acknowledged, stored.acknowledgedSources)
+        assertEquals(declined, stored.declinedSources)
+        assertEquals(emptySet<AndroidCollectionSource>(), stored.unavailableSources)
         assertEquals(ENROLL_DEVICE, stored.sourceRandomDeviceId)
         assertEquals(ConsentTrigger.ENROLLMENT, stored.trigger)
         assertEquals(Instant.parse("2026-10-30T15:00:00Z"), stored.acknowledgedAt.toInstant())
@@ -239,18 +240,18 @@ class AndroidReplayTest : ChronicleServerTests() {
         val from = Instant.parse("2026-10-29T00:00:00Z")
         val to = maxOf(Instant.parse("2026-11-01T00:00:00Z"), Instant.now().plusSeconds(86_400))
 
-        val usage = export(studyId, ParticipantDataType.UsageEvents, participantId, from, to).associateBy { it["client_event_id"] }
+        val usage = export(studyId, ParticipantDataType.AndroidUsageEvents, participantId, from, to).associateBy { it["client_event_id"] }
         assertEquals(PILOT_USAGE.keys, usage.keys)
         for ((id, expected) in PILOT_USAGE) {
             val row = usage.getValue(id)
             assertEquals(id, expected.first, row.filterKeys { it in expected.first.keys })
             assertEquals(id, expected.second, OffsetDateTime.parse(row["event_timestamp"]).toInstant())
         }
-        val battery = export(studyId, ParticipantDataType.BatteryTelemetry, participantId, from, to).single()
+        val battery = export(studyId, ParticipantDataType.AndroidBattery, participantId, from, to).single()
         assertEquals(PILOT_BATTERY_ID, battery["sample_id"])
         assertEquals(PILOT_BATTERY, battery.filterKeys { it in PILOT_BATTERY.keys })
         assertEquals(PILOT_BATTERY_AT, OffsetDateTime.parse(battery["sample_timestamp"]).toInstant())
-        val sensors = export(studyId, ParticipantDataType.SensorAvailability, participantId, from, to).single()
+        val sensors = export(studyId, ParticipantDataType.AndroidSensorAvailability, participantId, from, to).single()
         assertEquals(PILOT_SENSORS, sensors.getValue("available_sensors").removeSurrounding("{", "}").split(',').toSet())
         val display = mapOf("screen_width_pixels" to "", "screen_height_pixels" to "", "screen_density_dpi" to "",
             "screen_xdpi" to "", "screen_ydpi" to "", "display_rotation" to "", "interaction_pointer_capture_capability" to "")
@@ -273,7 +274,7 @@ class AndroidReplayTest : ChronicleServerTests() {
         ingestUsage(studyId, participantId, mobileHeaders(enrolled), bodies)
         flush()
         val times = rows.map { OffsetDateTime.parse(it.path("timestamp").asText()).toInstant() }
-        val exported = export(studyId, ParticipantDataType.UsageEvents, participantId,
+        val exported = export(studyId, ParticipantDataType.AndroidUsageEvents, participantId,
             times.min().minusSeconds(86_400), times.max().plusSeconds(86_400))
         assertEquals("one exported row per labelled package", IDENTITY_LABELS.size, exported.size)
         assertEquals(IDENTITY_LABELS, exported.associate { it.getValue("app_package_name") to it.getValue("username") })

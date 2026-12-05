@@ -1,11 +1,14 @@
 package com.openlattice.chronicle.services.studies
 
+import com.openlattice.chronicle.collection.AndroidFlavour
+import com.openlattice.chronicle.collection.AndroidCollectionAcknowledgment
+import com.openlattice.chronicle.collection.IosCollectionSection
+import com.openlattice.chronicle.collection.AndroidCollectionSection
+import com.openlattice.chronicle.collection.CollectionSettings
+import com.openlattice.chronicle.collection.AndroidSourceSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.geekbeast.mappers.mappers.ObjectMappers
 import com.openlattice.chronicle.apikey.ApiKeyScope
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
-import com.openlattice.chronicle.collection.CollectionAcknowledgment
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
 import com.openlattice.chronicle.collection.ConsentTrigger
 import com.openlattice.chronicle.controllers.MobileReminderController
 import com.openlattice.chronicle.data.ParticipationStatus
@@ -65,13 +68,10 @@ class AppUsageSurveyAdmissionTest {
         }
     }
 
-    private fun collection(sharedDevices: Boolean, settingsVersion: Int) = AndroidDataCollectionSetting(
-        modules = linkedMapOf(
-            CollectionModuleId.USER_IDENTIFICATION to CollectionModuleSetting(enabled = sharedDevices),
-            CollectionModuleId.BATTERY_TELEMETRY to CollectionModuleSetting(enabled = true, required = true),
-        ),
-        settingsVersion = settingsVersion,
-    )
+    private fun collection(sharedDevices: Boolean, settingsVersion: Int) = CollectionSettings(android = AndroidCollectionSection(linkedMapOf(
+            AndroidCollectionSource.USER_IDENTIFICATION to AndroidSourceSetting(enabled = sharedDevices),
+            AndroidCollectionSource.BATTERY to AndroidSourceSetting(enabled = true, required = true),
+        )), ios = IosCollectionSection(), settingsVersion = settingsVersion)
 
     /** An enrolled participant with a device key, so they have enrolled time to be surveyed about. */
     private fun enrolledStudy(sharedDevices: Boolean = true): Pair<UUID, UUID> {
@@ -165,8 +165,8 @@ class AppUsageSurveyAdmissionTest {
             // A standing decline of a required module (survey-lane OwnerTodo 5).
             { study, key ->
                 db.postgres.createConnection("").use {
-                    db.seedDecision(it, study, UUID.randomUUID(), key, CollectionAcknowledgment(emptySet(),
-                        OffsetDateTime.now(), setOf(CollectionModuleId.BATTERY_TELEMETRY), settingsVersion = 1,
+                    db.seedDecision(it, study, UUID.randomUUID(), key, AndroidCollectionAcknowledgment(flavour = AndroidFlavour.research, emptySet(),
+                        OffsetDateTime.now(), setOf(AndroidCollectionSource.BATTERY), settingsVersion = 1,
                         trigger = ConsentTrigger.SETTINGS_CHANGE))
                 }
             },

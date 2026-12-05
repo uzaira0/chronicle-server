@@ -1,6 +1,6 @@
 package com.openlattice.chronicle.pods.servlet
 
-import com.openlattice.chronicle.collection.CollectionDefaults
+import com.openlattice.chronicle.collection.CollectionSettings
 import com.openlattice.chronicle.EditRevisionApi
 import com.openlattice.chronicle.filters.ParticipantFormAccessFilter
 import com.geekbeast.mappers.mappers.ObjectMappers
@@ -63,7 +63,7 @@ class TrailingSlashLiveChainTest : ChronicleServerTests() {
         assertEquals(created.body(), 200, created.statusCode())
         val mapper = ObjectMappers.getJsonMapper()
         val key = mapper.readTree(created.body()).get("rawKey").asText()
-        val body = mapper.writeValueAsString(CollectionDefaults.androidDataCollectionSetting())
+        val body = mapper.writeValueAsString(CollectionSettings.defaults())
         val path = "$studyBase/$studyId/settings/type/DataCollection"
         val responses = listOf(path, "$path/").map { uri ->
             val current = send(HttpRequest.newBuilder(URI("$origin$studyBase/$studyId/settings"))

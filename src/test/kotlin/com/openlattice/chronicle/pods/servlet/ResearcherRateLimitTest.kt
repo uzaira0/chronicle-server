@@ -1,14 +1,15 @@
 package com.openlattice.chronicle.pods.servlet
 
+import com.openlattice.chronicle.collection.AndroidCollectionSection
+import com.openlattice.chronicle.collection.AndroidSourceSetting
+import com.openlattice.chronicle.collection.CollectionSettings
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.RateLimitTestClock
 import com.openlattice.chronicle.awaitSessionsBlockedBy
 import com.openlattice.chronicle.ChronicleServerTests
 import com.openlattice.chronicle.UsageEnrollmentFixtures.UsageEnrollmentFixture
 import com.openlattice.chronicle.UsageEnrollmentFixtures.enrollUsageFixture
 import com.openlattice.chronicle.UsageEnrollmentFixtures.prepareUsageFixture
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
-import com.openlattice.chronicle.collection.CollectionDefaults
-import com.openlattice.chronicle.collection.CollectionModuleId
 import com.openlattice.chronicle.data.ParticipationStatus
 import com.openlattice.chronicle.generated.ChronicleHeaders
 import com.openlattice.chronicle.services.participantaccess.lockDeviceEvidence
@@ -134,9 +135,10 @@ class ResearcherRateLimitTest : ChronicleServerTests() {
     fun twentyFivePhonesBehindOneAddressAreNotThrottledWhileUnknownKeysAre() {
         val study = clientUser1.studyApi.createStudy(Study(title = "one NAT, 25 phones", contact = "test@openlattice.com"))
         prepareUsageFixture(clientUser1, study)
-        val settings = clientUser1.studyApi.getStudySetting(study, StudySettingType.DataCollection) as AndroidDataCollectionSetting
-        clientUser1.studyApi.updateStudySettings(study, StudySettingType.DataCollection, settings.copy(modules = settings.modules +
-            (CollectionModuleId.BATTERY_TELEMETRY to CollectionDefaults.moduleSetting(CollectionModuleId.BATTERY_TELEMETRY, enabled = true))))
+        val settings = clientUser1.studyApi.getStudySetting(study, StudySettingType.DataCollection) as CollectionSettings
+        clientUser1.studyApi.updateStudySettings(study, StudySettingType.DataCollection,
+            settings.copy(android = AndroidCollectionSection(settings.android.sources +
+            (AndroidCollectionSource.BATTERY to AndroidSourceSetting.defaultFor(AndroidCollectionSource.BATTERY).withEnabled(true)))))
         val phones = (1..25).map {
             val participant = TestDataFactory.participant(ParticipationStatus.ENROLLED)
             clientUser1.studyApi.registerParticipant(study, participant)

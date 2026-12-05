@@ -1,5 +1,10 @@
 package com.openlattice.chronicle.services.delete
 
+import com.openlattice.chronicle.collection.IosCollectionSection
+import com.openlattice.chronicle.collection.AndroidCollectionSection
+import com.openlattice.chronicle.collection.CollectionSettings
+import com.openlattice.chronicle.collection.AndroidSourceSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.contract.seedEnrolledParticipant
 
 import java.util.Optional
@@ -11,9 +16,6 @@ import com.hazelcast.core.HazelcastInstance
 import com.hazelcast.map.IMap
 import com.openlattice.chronicle.auditing.AuditingManager
 import com.openlattice.chronicle.authorization.AuthorizationManager
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
 import com.openlattice.chronicle.configuration.ChronicleStorageConfiguration
 import com.openlattice.chronicle.contract.ChronicleContractTestSchema
 import com.openlattice.chronicle.controllers.TestSecurityUtils
@@ -83,9 +85,9 @@ abstract class ServerSweepTestFixture {
     }
 
     protected fun seed(studyId: UUID, participantId: String, features: Set<StudyFeature> = emptySet()) {
-        val setting = AndroidDataCollectionSetting(modules = mapOf(
-            CollectionModuleId.BATTERY_TELEMETRY to CollectionModuleSetting(enabled = true, required = false),
-        ), settingsVersion = 1)
+        val setting = CollectionSettings(android = AndroidCollectionSection(mapOf(
+            AndroidCollectionSource.BATTERY to AndroidSourceSetting(enabled = true, required = false),
+        )), ios = IosCollectionSection(), settingsVersion = 1)
         val settings = ObjectMappers.newJsonMapper().writeValueAsString(StudySettings(
             mapOf(StudySettingType.DataCollection to setting),
         ))

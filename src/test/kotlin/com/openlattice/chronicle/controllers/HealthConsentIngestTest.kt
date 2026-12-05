@@ -1,17 +1,18 @@
 package com.openlattice.chronicle.controllers
 
+import com.openlattice.chronicle.collection.AndroidCollectionSection
+import com.openlattice.chronicle.collection.CollectionSettings
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.geekbeast.retrofit.RhizomeRetrofitCallException
 import com.openlattice.chronicle.ChronicleServerTests
 import com.openlattice.chronicle.UsageEnrollmentFixtures
 import com.openlattice.chronicle.client.Environment
 import com.openlattice.chronicle.client.RetrofitClientFactory
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
 import com.openlattice.chronicle.collection.AndroidHealthMetricEvent
-import com.openlattice.chronicle.collection.CollectionModuleId
 import com.openlattice.chronicle.collection.CollectionUploadEvidence
 import com.openlattice.chronicle.collection.HealthConnectRecordType
 import com.openlattice.chronicle.collection.HealthMetricType
-import com.openlattice.chronicle.configuration.MobileApiSignatureFilter.Companion.RANDOM_DEVICE_ID_HEADER
+import com.openlattice.chronicle.configuration.MobileApiRequestFilter.Companion.RANDOM_DEVICE_ID_HEADER
 import com.openlattice.chronicle.participantaccess.CreateParticipantFormAccessCodeRequest
 import com.openlattice.chronicle.participantaccess.ParticipantFormAccessCodeResponse
 import com.openlattice.chronicle.participantaccess.ParticipantFormKind
@@ -50,10 +51,10 @@ class HealthConsentIngestTest : ChronicleServerTests() {
         val api = clientUser1.studyApi
         val study = api.createStudy(Study(title = "Health family consent", contact = "test@example.org"))
         UsageEnrollmentFixtures.prepareUsageFixture(clientUser1, study)
-        val current = api.getStudySetting(study, StudySettingType.DataCollection) as AndroidDataCollectionSetting
-        api.updateStudySettings(study, StudySettingType.DataCollection, current.copy(modules = current.modules +
-            (CollectionModuleId.HEALTH_CONNECT to current.modules.getValue(CollectionModuleId.HEALTH_CONNECT).copy(
-                enabled = true, healthConnectRecordTypes = setOf(HealthConnectRecordType.STEPS)))))
+        val current = api.getStudySetting(study, StudySettingType.DataCollection) as CollectionSettings
+        api.updateStudySettings(study, StudySettingType.DataCollection, current.copy(android = AndroidCollectionSection(current.android.sources +
+            (AndroidCollectionSource.HEALTH_CONNECT to current.android.sources.getValue(AndroidCollectionSource.HEALTH_CONNECT).copy(
+                enabled = true, healthConnectRecordTypes = setOf(HealthConnectRecordType.STEPS))))))
         val participant = TestDataFactory.participant()
         api.registerParticipant(study, participant)
         val device = TestDataFactory.androidDevice()

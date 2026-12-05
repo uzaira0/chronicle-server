@@ -52,7 +52,7 @@ class ParticipantErasureTest {
             "connectivity_state_events", "app_network_usage", "device_settings",
             "app_usage_survey", "questionnaire_submissions", "time_use_diary_submissions",
             "participant_stats", "upload_buffer",
-        )
+        ) + com.openlattice.chronicle.storage.IosSourceTables.BY_SOURCE.values.map { it.name }
     }
 
     private lateinit var hds: HikariDataSource

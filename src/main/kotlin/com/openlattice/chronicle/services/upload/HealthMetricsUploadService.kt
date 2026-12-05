@@ -45,15 +45,10 @@ public open class HealthMetricsUploadService(
         """.trimIndent()
     }
 
+    /** Health Connect rows observed before the erasure cutoff refuse the whole batch, so the phone never drops one. */
     public fun upload(
         scope: AuthorizedHealthScope,
         data: List<AndroidHealthMetricEvent>,
-    ): Int = upload(scope, data, rejectAndroidRows = true)
-
-    internal fun upload(
-        scope: AuthorizedHealthScope,
-        data: List<AndroidHealthMetricEvent>,
-        rejectAndroidRows: Boolean,
     ): Int {
         scope.requirePermitted(data)
         val studyId = scope.studyId
@@ -75,9 +70,9 @@ public open class HealthMetricsUploadService(
                     batchInsert(ps, studyId, participantId, retained)
                 }
             }
-            if (rejectAndroidRows) ParticipantPurgeCutoff.withFullyPermittedBatch(
+            ParticipantPurgeCutoff.withFullyPermittedBatch(
                 storage, studyId, participantId, data, firstObservation, "health_metrics", write,
-            ) else ParticipantPurgeCutoff.withPermittedBatch(storage, studyId, participantId, data, firstObservation, write)
+            )
         }
 
         return data.size

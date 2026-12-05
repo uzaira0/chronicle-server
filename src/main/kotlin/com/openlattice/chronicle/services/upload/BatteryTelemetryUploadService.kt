@@ -1,18 +1,14 @@
 package com.openlattice.chronicle.services.upload
 
-import com.geekbeast.util.StopWatch
 import com.openlattice.chronicle.android.RejectedUploadRow
 import com.openlattice.chronicle.android.UploadRowRejectionReason
 import com.openlattice.chronicle.collection.BatterySample
-import com.openlattice.chronicle.collection.IosBatterySample
 import com.openlattice.chronicle.mapstores.stats.ParticipantStatsMapstore
 import com.openlattice.chronicle.postgres.bindCollectionEvent
 import com.openlattice.chronicle.sources.SourceDeviceType
 import com.openlattice.chronicle.storage.ChroniclePostgresTables
 import com.openlattice.chronicle.storage.StorageResolver
 import com.openlattice.chronicle.storage.ParticipantPurgeCutoff
-import org.slf4j.LoggerFactory
-import org.slf4j.event.Level
 import java.sql.Connection
 import java.sql.ResultSet
 import java.time.OffsetDateTime
@@ -20,8 +16,8 @@ import java.time.temporal.ChronoUnit
 import java.util.UUID
 
 /**
- * Persists [BatterySample] telemetry uploaded by the Android `battery_telemetry`
- * collection module into the per-row [ChroniclePostgresTables.BATTERY_TELEMETRY] table,
+ * Persists [BatterySample] telemetry uploaded by the android_battery
+ * collection source into the per-row [ChroniclePostgresTables.BATTERY_TELEMETRY] table,
  * scoped to a study + participant.
  *
  * Each sample becomes one row. [BatterySample.id] is the per-sample de-duplication key,
@@ -33,7 +29,6 @@ public open class BatteryTelemetryUploadService(
 ) {
 
     internal companion object {
-        private val logger = LoggerFactory.getLogger(BatteryTelemetryUploadService::class.java)
 
         // Matches the BATTERY_TELEMETRY PostgresTableDefinition column order.
         private val INSERT_BATTERY_TELEMETRY_SQL = """
@@ -53,18 +48,6 @@ public open class BatteryTelemetryUploadService(
                    plug_type, health, temperature_deci_c, voltage_millivolts, producer_version
             FROM ${ChroniclePostgresTables.BATTERY_TELEMETRY.name}
             WHERE study_id = ? AND participant_id = ? AND sample_id = ANY(?)
-        """.trimIndent()
-
-        // iOS samples carry no plug type, health, temperature, or voltage (stored as
-        // NULL — see IosBatterySample), and add the iOS-only low_power_mode flag.
-        private val INSERT_IOS_BATTERY_TELEMETRY_SQL = """
-            INSERT INTO ${ChroniclePostgresTables.BATTERY_TELEMETRY.name} (
-                study_id, participant_id, sample_id, sample_timestamp, timezone,
-                level_percent, charging_state, low_power_mode, uploaded_at,
-                random_device_id, device_type, producer_version
-            )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, now(), ?, ?, ?)
-            ON CONFLICT (study_id, participant_id, sample_id) DO NOTHING
         """.trimIndent()
     }
 
@@ -195,48 +178,5 @@ public open class BatteryTelemetryUploadService(
                 ),
             )
         }
-    }
-
-    /**
-     * Writes the entire admitted iOS batch to the same table. The count includes retries of previously submitted sample IDs.
-     */
-    // reason: nesting is the StopWatch.use/connection.use/prepareStatement.use/forEach batched-insert idiom
-    @Suppress("NestedBlockDepth")
-    public fun uploadIos(
-        studyId: UUID,
-        participantId: String,
-        randomDeviceId: UUID,
-        data: List<IosBatterySample>,
-    ): Int {
-        if (data.isEmpty()) {
-            return 0
-        }
-        requireUploadBatchSize(data.size)
-
-        StopWatch(
-            log = "Writing ${data.size} iOS battery telemetry samples ",
-            level = Level.INFO,
-            logger = logger,
-        ).use {
-            ParticipantPurgeCutoff.withFullyPermittedBatch(
-                storageResolver.getPlatformStorage(), studyId, participantId, data, { it.timestamp }, "ios_battery",
-            ) { connection, retained ->
-                connection.prepareStatement(INSERT_IOS_BATTERY_TELEMETRY_SQL).use { ps ->
-                    retained.forEach { sample ->
-                        ps.bindCollectionEvent(studyId, participantId, sample.id, sample.timestamp, sample.timezone)
-                        ps.setInt(6, sample.levelPercent)
-                        ps.setString(7, sample.chargingState.name)
-                        ps.setObject(8, sample.lowPowerMode)
-                        ps.setObject(9, randomDeviceId)
-                        ps.setString(10, SourceDeviceType.Ios.name)
-                        ps.setString(11, sample.producerVersion)
-                        ps.addBatch()
-                    }
-                    ps.executeBatch()
-                }
-            }
-        }
-
-        return data.size
     }
 }

@@ -1,5 +1,12 @@
 package com.openlattice.chronicle.controllers
 
+import com.openlattice.chronicle.collection.AndroidFlavour
+import com.openlattice.chronicle.collection.AndroidCollectionAcknowledgment
+import com.openlattice.chronicle.collection.IosCollectionSection
+import com.openlattice.chronicle.collection.AndroidCollectionSection
+import com.openlattice.chronicle.collection.CollectionSettings
+import com.openlattice.chronicle.collection.AndroidSourceSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.ScopedLogCapture
 import com.openlattice.chronicle.services.studies.StudySettingsRevisionMismatchException
 import com.openlattice.chronicle.services.studies.checkLockedStudyRevision
@@ -15,7 +22,6 @@ import com.openlattice.chronicle.services.upload.stubOpenCollection
 import com.openlattice.chronicle.services.upload.stubUploadReceiptTime
 import com.openlattice.chronicle.storage.ParticipantCollectionGate
 
-import com.openlattice.chronicle.collection.SensorCollectionModules
 import com.geekbeast.controllers.exceptions.ForbiddenException
 import com.hazelcast.core.HazelcastInstance
 import com.hazelcast.map.IMap
@@ -31,19 +37,27 @@ import com.openlattice.chronicle.audit.AuditService
 import com.openlattice.chronicle.authorization.AclKey
 import com.openlattice.chronicle.authorization.SecurableObjectType
 import com.openlattice.chronicle.util.PaginationDefaults
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
 import com.openlattice.chronicle.collection.BatteryChargingState
 import com.openlattice.chronicle.collection.BatteryHealth
 import com.openlattice.chronicle.collection.BatteryPlugType
 import com.openlattice.chronicle.collection.BatterySample
-import com.openlattice.chronicle.collection.IosBatterySample
-import com.openlattice.chronicle.collection.CollectionAcknowledgment
+import com.openlattice.chronicle.collection.IosBatteryEvent
+import com.openlattice.chronicle.collection.IosBatteryState
+import com.openlattice.chronicle.collection.IosObservation
+import com.openlattice.chronicle.services.upload.IosBatteryUploadService
+import com.openlattice.chronicle.services.upload.IosMotionActivityUploadService
+import com.openlattice.chronicle.services.upload.IosNetworkPathUploadService
+import com.openlattice.chronicle.services.upload.IosPedometerUploadService
+import com.openlattice.chronicle.services.upload.IosScreenStateUploadService
+import com.openlattice.chronicle.services.upload.IosSoundClassificationUploadService
+import com.openlattice.chronicle.services.upload.IosSourceUploadService
+import com.openlattice.chronicle.services.upload.IosSourceUploadServices
+import com.openlattice.chronicle.services.upload.IosUserIdentificationUploadService
+import com.openlattice.chronicle.storage.IosSourceTable
+import com.openlattice.chronicle.storage.IosSourceTables
 import com.openlattice.chronicle.collection.CollectionAcknowledgmentEntry
-import com.openlattice.chronicle.collection.CollectionDefaults
 import com.openlattice.chronicle.collection.collectionSettingsForFeatures
 import com.openlattice.chronicle.collection.CollectionCadence
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
 import com.openlattice.chronicle.candidates.Candidate
 import com.openlattice.chronicle.data.HardStop
 import com.openlattice.chronicle.data.MobileParticipationStatus
@@ -221,6 +235,16 @@ class StudyControllerTest {
     private val appNetworkUsageUploadService = Mockito.mock(AppNetworkUsageUploadService::class.java)
     private val deviceSettingsUploadService = Mockito.mock(DeviceSettingsUploadService::class.java)
     private val uploadDiagnosticsUploadService = Mockito.mock(UploadDiagnosticsUploadService::class.java)
+    private val iosBatteryUploadService = iosServiceMock<IosBatteryUploadService>(IosSourceTables.BATTERY)
+    private val iosSourceUploadServices = IosSourceUploadServices(
+        iosServiceMock<IosScreenStateUploadService>(IosSourceTables.SCREEN_STATE),
+        iosServiceMock<IosMotionActivityUploadService>(IosSourceTables.MOTION_ACTIVITY),
+        iosServiceMock<IosPedometerUploadService>(IosSourceTables.PEDOMETER),
+        iosBatteryUploadService,
+        iosServiceMock<IosNetworkPathUploadService>(IosSourceTables.NETWORK_PATH),
+        iosServiceMock<IosSoundClassificationUploadService>(IosSourceTables.SOUND_CLASSIFICATION),
+        iosServiceMock<IosUserIdentificationUploadService>(IosSourceTables.USER_IDENTIFICATION),
+    )
     private val appDataUploadService = Mockito.mock(AppDataUploadService::class.java)
     private val downloadService = Mockito.mock(DataDownloadService::class.java)
     private val enrollmentManager = Mockito.mock(EnrollmentManager::class.java)
@@ -249,7 +273,7 @@ class StudyControllerTest {
 
         Mockito.doAnswer { invocation ->
             val request = invocation.getArgument<CollectionUploadRequest>(0)
-            participantCollectionAcknowledgmentService.withCollectionUploadRecheck(request, setOf(CollectionModuleId.HEALTH_CONNECT),
+            participantCollectionAcknowledgmentService.withCollectionUploadRecheck(request, setOf(AndroidCollectionSource.HEALTH_CONNECT),
                 allowPartial = false) {
                 invocation.getArgument<(AuthorizedHealthScope) -> Any?>(1).invoke(AuthorizedHealthScope(
                     request.studyId, request.participantId, request.randomDeviceId, HealthConnectRecordType.entries.toSet()))
@@ -265,7 +289,7 @@ class StudyControllerTest {
             notificationActivityUploadService,
             sleepEventsUploadService, activityRecognitionEventsUploadService, healthMetricsUploadService,
             connectivityStateEventsUploadService, appNetworkUsageUploadService, deviceSettingsUploadService,
-            uploadDiagnosticsUploadService,
+            uploadDiagnosticsUploadService, iosSourceUploadServices,
             appDataUploadService, downloadService,
             enrollmentManager, authorizationManager, auditingManager,
             auditService, studySettingsAuditService,
@@ -289,7 +313,7 @@ class StudyControllerTest {
      * Device-data writes run inside the atomic upload recheck. The real service opens a transaction; here it runs the
      * write with [authorize]'s answer for the batch's modules, so these tests still exercise the upload path.
      */
-    private fun stubUploadAuthorization(authorize: (Set<CollectionModuleId>) -> CollectionUploadAuthorization) {
+    private fun stubUploadAuthorization(authorize: (Set<AndroidCollectionSource>) -> CollectionUploadAuthorization) {
         Mockito.doAnswer { invocation ->
             invocation.getArgument<(CollectionUploadAuthorization) -> Any?>(4).invoke(authorize(invocation.getArgument(1)))
         }.`when`(participantCollectionAcknowledgmentService).withCollectionUploadRecheck<Any?>(
@@ -297,7 +321,11 @@ class StudyControllerTest {
         )
     }
 
-    private fun stubConsentedUploadModules(modules: Set<CollectionModuleId>) =
+    /** A mocked iOS source service that still names its own table, as the services holder and the controller read it. */
+    private inline fun <reified S : IosSourceUploadService<*>> iosServiceMock(table: IosSourceTable): S =
+        Mockito.mock(S::class.java).also { Mockito.`when`(it.table).thenReturn(table) }
+
+    private fun stubConsentedUploadModules(modules: Set<AndroidCollectionSource>) =
         stubUploadAuthorization { requested -> CollectionUploadAuthorization(requested.intersect(modules), requested - modules, 1, emptySet()) }
 
     @Test
@@ -305,7 +333,7 @@ class StudyControllerTest {
         val studyId = UUID.randomUUID()
         Mockito.`when`(authorizationManager.checkIfHasPermissions(kAny(), kAny(), kAny())).thenReturn(false)
         assertThrows(ForbiddenException::class.java) {
-            controller.uploadAndroidSensorDataV4(studyId, "participant-1", "device-1", emptyList())
+            controller.uploadAndroidSensorDataReceiptV4(studyId, "participant-1", "device-1", emptyList(), null, null)
         }
         Mockito.verifyNoInteractions(androidSensorDataUploadService)
     }
@@ -322,7 +350,7 @@ class StudyControllerTest {
             scope = ApiKeyScope.WRITE, authorities = emptyList(),
         ))
         val error = assertThrows(ResponseStatusException::class.java) {
-            controller.uploadAndroidSensorDataV4(studyId, participantId, "device-2", emptyList())
+            controller.uploadAndroidSensorDataReceiptV4(studyId, participantId, "device-2", emptyList(), null, null)
         }
         assertEquals(HttpStatus.FORBIDDEN, error.statusCode)
         Mockito.verifyNoInteractions(androidSensorDataUploadService)
@@ -343,10 +371,10 @@ class StudyControllerTest {
         val participantId = "participant-1"
         val sourceRandomDeviceId = "device-1"
         val randomDeviceId = RandomDeviceIdUtils.deriveRandomDeviceId(studyId, participantId, sourceRandomDeviceId)
-        val module = CollectionModuleId.INTERACTION_EVENTS
-        val settings = AndroidDataCollectionSetting(
-            modules = linkedMapOf(module to com.openlattice.chronicle.collection.CollectionModuleSetting(enabled = true)),
-            settingsVersion = 1,
+        val module = AndroidCollectionSource.ACCESSIBILITY_INTERACTION
+        val settings = CollectionSettings(
+            android = AndroidCollectionSection(linkedMapOf(module to com.openlattice.chronicle.collection.AndroidSourceSetting(enabled = true))),
+            ios = IosCollectionSection(), settingsVersion = 1,
         )
         val decisions = mapOf(module to com.openlattice.chronicle.services.studies.IssuedCollectionDecision(
             com.openlattice.chronicle.services.studies.IssuedCollectionDecisionState.DECLINED, 1,
@@ -355,7 +383,8 @@ class StudyControllerTest {
         Mockito.`when`(enrollmentManager.getDeviceParticipationStatus(studyId, participantId)).thenReturn(ParticipationStatus.ENROLLED)
         Mockito.`when`(enrollmentManager.isKnownDatasource(studyId, participantId, randomDeviceId)).thenReturn(true)
         stubUploadAuthorization { modules ->
-            if (com.openlattice.chronicle.services.studies.collectionIsHalted(settings, listOf(settings), decisions, modules)) {
+            if (com.openlattice.chronicle.services.studies.collectionIsHalted(settings, listOf(settings),
+                setOf(com.openlattice.chronicle.collection.CollectionPlatform.android), decisions, modules)) {
                 throw com.openlattice.chronicle.services.studies.CollectionHaltedException(studyId, participantId, randomDeviceId)
             }
             CollectionUploadAuthorization(modules, emptySet(), 1, emptySet())
@@ -396,14 +425,11 @@ class StudyControllerTest {
     @Test
     fun testCreateStudyStampsCallerDataCollectionRevisionBeforePersistenceAndAudit() {
         val studyId = UUID.randomUUID()
-        val submittedSetting = AndroidDataCollectionSetting(
-            modules = mapOf(
-                CollectionModuleId.BATTERY_TELEMETRY to CollectionModuleSetting(enabled = true),
-            ),
-            settingsVersion = 999,
-        )
+        val submittedSetting = CollectionSettings(android = AndroidCollectionSection(mapOf(
+                AndroidCollectionSource.BATTERY to AndroidSourceSetting(enabled = true),
+            )), ios = IosCollectionSection(), settingsVersion = 999)
         val expectedSetting = submittedSetting.copy(
-            settingsVersion = AndroidDataCollectionSetting.INITIAL_SETTINGS_VERSION,
+            settingsVersion = CollectionSettings.INITIAL_SETTINGS_VERSION,
         )
         val submittedStudy = Study(
             title = "server-stamped study",
@@ -483,14 +509,12 @@ class StudyControllerTest {
             contact = "research@example.org",
             settings = StudySettings(
                 mapOf(
-                    StudySettingType.DataCollection to AndroidDataCollectionSetting(
-                        modules = mapOf(
-                            CollectionModuleId.USAGE_EVENTS to CollectionModuleSetting(
+                    StudySettingType.DataCollection to CollectionSettings(android = AndroidCollectionSection(mapOf(
+                            AndroidCollectionSource.USAGE_EVENTS to AndroidSourceSetting(
                                 enabled = true,
                                 collectionCadence = CollectionCadence(intervalSeconds = 60),
                             ),
-                        ),
-                    ),
+                        )), ios = IosCollectionSection()),
                 ),
             ),
         )
@@ -499,7 +523,7 @@ class StudyControllerTest {
             controller.createStudy(submittedStudy)
         }
 
-        assertTrue(error.message.orEmpty().contains("usage_events.collectionCadence is not supported"))
+        assertTrue(error.message.orEmpty().contains("android section, android_usage_events: collectionCadence is not a setting of this source"))
         verify(studyService, never()).createStudy(kAny<Study>(), kAny<(Connection, UUID) -> Unit>())
     }
 
@@ -848,7 +872,7 @@ class StudyControllerTest {
         verify(webhookService).withDataSubmission(
             kEq(studyId),
             kEq(participantId),
-            kEq(ParticipantDataType.UsageEvents),
+            kEq(ParticipantDataType.AndroidUsageEvents),
             kAny(),
         )
     }
@@ -866,7 +890,7 @@ class StudyControllerTest {
         Mockito.`when`(enrollmentManager.getDeviceParticipationStatus(studyId, participantId)).thenReturn(ParticipationStatus.ENROLLED)
         val device = RandomDeviceIdUtils.deriveRandomDeviceId(studyId, participantId, sourceRandomDeviceId)
         Mockito.`when`(enrollmentManager.isKnownDatasource(studyId, participantId, device)).thenReturn(true)
-        stubConsentedUploadModules(setOf(CollectionModuleId.USAGE_EVENTS))
+        stubConsentedUploadModules(setOf(AndroidCollectionSource.USAGE_EVENTS))
         val submitted = setOf(withActivity.clientEventId!!, withUser.clientEventId!!, plain.clientEventId!!)
         Mockito.`when`(appDataUploadService.uploadAndroidUsageEvents(kAny(), kAnyString(), kAny(), kAnyList(), kAny()))
             .thenReturn(submitted)
@@ -881,26 +905,6 @@ class StudyControllerTest {
             kEq(studyId), kEq(participantId), kEq(device),
             kEq(listOf(withActivity.copy(activityClass = null), withUser.copy(user = ""), plain)), kAny(),
         )
-    }
-
-    @Test
-    fun testMixedSensorUploadReturnsRetryableCollectionHaltBeforeStoringAnyRows() {
-        val studyId = UUID.randomUUID()
-        val participantId = "participant-1"
-        val sourceRandomDeviceId = "device-1"
-        val randomDeviceId = RandomDeviceIdUtils.deriveRandomDeviceId(studyId, participantId, sourceRandomDeviceId)
-        val light = AndroidSensorSample(UUID.randomUUID(), AndroidSensorType.light, OffsetDateTime.now(), "UTC")
-        val accelerometer = light.copy(id = UUID.randomUUID(), sensor = AndroidSensorType.accelerometer)
-        Mockito.`when`(enrollmentManager.getDeviceParticipationStatus(studyId, participantId)).thenReturn(ParticipationStatus.ENROLLED)
-        Mockito.`when`(enrollmentManager.isKnownDatasource(studyId, participantId, randomDeviceId)).thenReturn(true)
-        stubConsentedUploadModules(setOf(CollectionModuleId.SENSOR_LIGHT))
-        Mockito.`when`(androidSensorDataUploadService.upload(kAny(), kAnyString(), kAny(), kAnyList())).thenReturn(1)
-
-        val error = assertThrows(org.springframework.web.server.ResponseStatusException::class.java) {
-            controller.uploadAndroidSensorDataV4(studyId, participantId, sourceRandomDeviceId, listOf(light, accelerometer))
-        }
-        assertEquals(HttpStatus.FORBIDDEN, error.statusCode)
-        verify(androidSensorDataUploadService, never()).upload(kAny(), kAnyString(), kAny(), kAnyList())
     }
 
     @Test
@@ -931,12 +935,12 @@ class StudyControllerTest {
             .thenReturn(ParticipationStatus.NOT_ENROLLED)
 
         val error = assertThrows(ResponseStatusException::class.java) {
-            controller.uploadAndroidSensorDataV4(studyId, participantId, "device-1", emptyList())
+            controller.uploadAndroidSensorDataReceiptV4(studyId, participantId, "device-1", emptyList(), null, null)
         }
 
         assertEquals(HttpStatus.FORBIDDEN, error.statusCode)
         assertEquals("Participant or data source is not enrolled", error.reason)
-        verify(androidSensorDataUploadService, never()).upload(kAny(), kAnyString(), kAny(), kAnyList())
+        verify(androidSensorDataUploadService, never()).uploadWithExactReceipt(kAny(), kAnyString(), kAny(), kAnyList())
     }
 
     @Test
@@ -950,12 +954,12 @@ class StudyControllerTest {
             .thenReturn(ParticipationStatus.NOT_ENROLLED)
 
         val error = assertThrows(ResponseStatusException::class.java) {
-            controller.uploadAndroidSensorDataV4(studyId, participantId, "device-1", emptyList())
+            controller.uploadAndroidSensorDataReceiptV4(studyId, participantId, "device-1", emptyList(), null, null)
         }
 
         assertEquals(HttpStatus.FORBIDDEN, error.statusCode)
         assertEquals("Participant or data source is not enrolled", error.reason)
-        verify(androidSensorDataUploadService, never()).upload(kAny(), kAnyString(), kAny(), kAnyList())
+        verify(androidSensorDataUploadService, never()).uploadWithExactReceipt(kAny(), kAnyString(), kAny(), kAnyList())
     }
 
     @Test
@@ -969,12 +973,12 @@ class StudyControllerTest {
         Mockito.`when`(enrollmentManager.isKnownDatasource(studyId, participantId, randomDeviceId)).thenReturn(false)
 
         val error = assertThrows(ResponseStatusException::class.java) {
-            controller.uploadAndroidSensorDataV4(studyId, participantId, sourceRandomDeviceId, emptyList())
+            controller.uploadAndroidSensorDataReceiptV4(studyId, participantId, sourceRandomDeviceId, emptyList(), null, null)
         }
 
         assertEquals(HttpStatus.FORBIDDEN, error.statusCode)
         assertEquals("Participant or data source is not enrolled", error.reason)
-        verify(androidSensorDataUploadService, never()).upload(kAny(), kAnyString(), kAny(), kAnyList())
+        verify(androidSensorDataUploadService, never()).uploadWithExactReceipt(kAny(), kAnyString(), kAny(), kAnyList())
     }
 
     @Test
@@ -1037,6 +1041,15 @@ class StudyControllerTest {
             kAny(), kAny(), Mockito.anyBoolean(), Mockito.anyBoolean(), kAny(),
         )
 
+        // The sensor receipt reads the erasure cutoff itself before its service stores the rows; nothing was erased.
+        val noErasure = Mockito.mock(java.sql.PreparedStatement::class.java)
+        Mockito.`when`(connection.prepareStatement(com.openlattice.chronicle.storage.ParticipantPurgeCutoff.LOAD_QUERY))
+            .thenReturn(noErasure)
+        Mockito.`when`(noErasure.executeQuery()).thenReturn(Mockito.mock(java.sql.ResultSet::class.java))
+        val dataSource = Mockito.mock(com.zaxxer.hikari.HikariDataSource::class.java)
+        Mockito.`when`(storageResolver.getPlatformStorage()).thenReturn(dataSource)
+        Mockito.`when`(dataSource.connection).thenReturn(connection)
+
         val queuedStatuses = listOf(ParticipationStatus.PAUSED, ParticipationStatus.COLLECTION_COMPLETED)
         for (status in queuedStatuses) {
             Mockito.`when`(enrollmentManager.getDeviceParticipationStatus(studyId, participantId)).thenReturn(status)
@@ -1054,9 +1067,6 @@ class StudyControllerTest {
             }
         }
 
-        val dataSource = Mockito.mock(com.zaxxer.hikari.HikariDataSource::class.java)
-        Mockito.`when`(storageResolver.getPlatformStorage()).thenReturn(dataSource)
-        Mockito.`when`(dataSource.connection).thenReturn(connection)
         Mockito.`when`(statement.connection).thenReturn(connection)
         stubUploadReceiptTime(connection)
         for (status in queuedStatuses) {
@@ -1081,7 +1091,7 @@ class StudyControllerTest {
         }
         verify(batteryTelemetryUploadService, Mockito.times(8))
             .uploadWithExactReceipt(kEq(studyId), kEq(participantId), kEq(randomDeviceId), kAnyList())
-        verify(batteryTelemetryUploadService, Mockito.times(8)).uploadIos(kEq(studyId), kEq(participantId), kEq(randomDeviceId), kAnyList())
+        verify(iosBatteryUploadService, Mockito.times(8)).upload(kEq(studyId), kEq(participantId), kEq(randomDeviceId), kAnyList())
         verify(statement, Mockito.never()).executeUpdate()
     }
 
@@ -1154,12 +1164,12 @@ class StudyControllerTest {
         ).thenReturn(true)
 
         val error = assertThrows(ResponseStatusException::class.java) {
-            controller.uploadAndroidSensorDataV4(studyId, participantId, sourceRandomDeviceId, emptyList())
+            controller.uploadInteractionEventsV4(studyId, participantId, sourceRandomDeviceId, emptyList())
         }
 
         assertEquals(HttpStatus.FORBIDDEN, error.statusCode)
         assertEquals("Collection is halted pending required consent", error.reason)
-        verify(androidSensorDataUploadService, never()).upload(kAny(), kAnyString(), kAny(), kAnyList())
+        Mockito.verifyNoInteractions(interactionEventsUploadService)
     }
 
     @Test
@@ -1176,7 +1186,7 @@ class StudyControllerTest {
 
         try {
             assertThrows(ResponseStatusException::class.java) {
-                controller.uploadAndroidSensorDataV4(studyId, participantId, sourceRandomDeviceId, emptyList())
+                controller.uploadAndroidSensorDataReceiptV4(studyId, participantId, sourceRandomDeviceId, emptyList(), null, null)
             }
         } finally {
             capture.close()
@@ -1306,7 +1316,9 @@ class StudyControllerTest {
             studyId = studyId,
             participantId = "p-1",
             sourceRandomDeviceId = "dev-1",
-            acknowledgedModules = setOf(CollectionModuleId.SENSOR_ACCELEROMETER),
+            platform = com.openlattice.chronicle.collection.CollectionPlatform.android,
+            build = AndroidFlavour.research.name,
+            acknowledgedSources = setOf(AndroidCollectionSource.SENSOR_ACCELEROMETER),
             acknowledgedAt = OffsetDateTime.now(),
         )
         Mockito.`when`(participantCollectionAcknowledgmentService.getAcknowledgments(kAny(), kAnyInt(), kAnyInt()))
@@ -1314,7 +1326,7 @@ class StudyControllerTest {
 
         val result = controller.getStudyCollectionAcknowledgments(studyId, 50, 0)
         assertEquals(1, result.size)
-        assertEquals(setOf(CollectionModuleId.SENSOR_ACCELEROMETER), result[0].acknowledgedModules)
+        assertEquals(setOf(AndroidCollectionSource.SENSOR_ACCELEROMETER), result[0].acknowledgedSources)
         verify(participantCollectionAcknowledgmentService).getAcknowledgments(kAny(), kAnyInt(), kAnyInt())
         val event = audit.events.single()
         assertEquals(AuditEventType.PARTICIPANT_DATA_ACCESS, event.eventType)
@@ -1337,8 +1349,8 @@ class StudyControllerTest {
         Mockito.`when`(
             participantCollectionAcknowledgmentService.isCollectionHalted(studyId, participantId, randomDeviceId),
         ).thenReturn(true)
-        val ack = CollectionAcknowledgment(
-            acknowledgedModules = setOf(CollectionModuleId.SENSOR_ACCELEROMETER),
+        val ack = AndroidCollectionAcknowledgment(flavour = AndroidFlavour.research, 
+            acknowledgedSources = setOf(AndroidCollectionSource.SENSOR_ACCELEROMETER),
             acknowledgedAt = OffsetDateTime.now(),
             appVersion = "1.0",
             settingsVersion = 7,
@@ -1361,7 +1373,7 @@ class StudyControllerTest {
         ).thenReturn(
             CollectionAcknowledgmentEntry(
                 studyId = studyId, participantId = participantId, sourceRandomDeviceId = sourceRandomDeviceId,
-                acknowledgedModules = ack.acknowledgedModules, acknowledgedAt = ack.acknowledgedAt,
+                platform = ack.platform, build = ack.buildName, acknowledgedSources = ack.acknowledgedSources, acknowledgedAt = ack.acknowledgedAt,
             )
         )
 
@@ -1379,8 +1391,8 @@ class StudyControllerTest {
         Mockito.`when`(studyService.getStudyId(studyId)).thenReturn(studyId)
         Mockito.`when`(enrollmentManager.getDeviceParticipationStatus(studyId, participantId))
             .thenReturn(ParticipationStatus.NOT_ENROLLED)
-        val ack = CollectionAcknowledgment(
-            acknowledgedModules = setOf(CollectionModuleId.SENSOR_ACCELEROMETER),
+        val ack = AndroidCollectionAcknowledgment(flavour = AndroidFlavour.research, 
+            acknowledgedSources = setOf(AndroidCollectionSource.SENSOR_ACCELEROMETER),
             acknowledgedAt = OffsetDateTime.now(),
         )
 
@@ -1405,8 +1417,8 @@ class StudyControllerTest {
         Mockito.`when`(enrollmentManager.getDeviceParticipationStatus(studyId, participantId))
             .thenReturn(ParticipationStatus.ENROLLED)
         Mockito.`when`(enrollmentManager.isKnownDatasource(studyId, participantId, randomDeviceId)).thenReturn(false)
-        val ack = CollectionAcknowledgment(
-            acknowledgedModules = setOf(CollectionModuleId.SENSOR_ACCELEROMETER),
+        val ack = AndroidCollectionAcknowledgment(flavour = AndroidFlavour.research, 
+            acknowledgedSources = setOf(AndroidCollectionSource.SENSOR_ACCELEROMETER),
             acknowledgedAt = OffsetDateTime.now(),
         )
 
@@ -1459,7 +1471,7 @@ class StudyControllerTest {
 
         assertEquals(1, result)
         verify(screenTimeUsageUploadService).upload(kEq(studyId), kEq(participantId), kEq(randomDeviceId), kEq(envelope))
-        verify(webhookService).withDataSubmission(kEq(studyId), kEq(participantId), kEq(ParticipantDataType.IOSScreenTime), kAny())
+        verify(webhookService).withDataSubmission(kEq(studyId), kEq(participantId), kEq(ParticipantDataType.IosScreenTime), kAny())
     }
 
     @Test
@@ -1573,35 +1585,34 @@ class StudyControllerTest {
 
     @Test
     fun testGetStudySettingReturnsStoredDataCollectionSetting() {
-        // New setting storage round-trip: a stored AndroidDataCollectionSetting is
+        // New setting storage round-trip: a stored CollectionSettings is
         // returned verbatim from the existing typed endpoint — no new route.
         val studyId = UUID.randomUUID()
-        val stored = CollectionDefaults.androidDataCollectionSetting()
+        val stored = CollectionSettings.defaults()
         val snapshot = DeviceCollectionSettingsSnapshot(stored, 1)
         Mockito.`when`(participantCollectionAcknowledgmentService.collectionSettingsSnapshotForDevice(studyId))
             .thenReturn(snapshot)
-        val result = controller.getStudySetting(studyId, StudySettingType.DataCollection)
-        assertTrue(result is AndroidDataCollectionSetting)
-        assertEquals(stored, result)
+        assertEquals(stored.androidProjection(), controller.getAndroidCollectionSettings(studyId))
+        assertEquals(stored.iosProjection(), controller.getIosCollectionSettings(studyId))
         verify(studyService, never()).getStudy(studyId)
     }
 
     @Test
     fun testFeatureOffPublicCollectionReadStopsEveryCollectionModule() {
         val studyId = UUID.randomUUID()
-        val versioned = CollectionDefaults.androidDataCollectionSetting()
+        val versioned = CollectionSettings.defaults()
         val projected = listOf(StudySettings(mapOf(StudySettingType.DataCollection to versioned)), StudySettings(emptyMap()))
             .map { settings ->
-                val materialized = StudySettings(settings + (StudySettingType.DataCollection to settings.androidDataCollection()))
-                collectionSettingsForFeatures(materialized, emptySet()).androidDataCollection()
+                val materialized = StudySettings(settings + (StudySettingType.DataCollection to settings.collection()))
+                collectionSettingsForFeatures(materialized, emptySet()).collection()
             }
         val first = DeviceCollectionSettingsSnapshot(projected[0], 1)
         val second = DeviceCollectionSettingsSnapshot(projected[1], 2)
         Mockito.`when`(participantCollectionAcknowledgmentService.collectionSettingsSnapshotForDevice(studyId))
             .thenReturn(first, second)
         repeat(2) {
-            val read = controller.getStudySetting(studyId, StudySettingType.DataCollection) as AndroidDataCollectionSetting
-            assertEquals(setOf(CollectionModuleId.UPLOAD_TELEMETRY), read.effectiveEnabledModuleIds())
+            val read = controller.getAndroidCollectionSettings(studyId)
+            assertEquals(setOf(AndroidCollectionSource.UPLOAD_DIAGNOSTICS), read.sources.filterValues { it.enabled }.keys)
         }
     }
 
@@ -1609,10 +1620,10 @@ class StudyControllerTest {
     fun testPublicStudySettingRejectsUnknownStudyBeforeReadingSettings() {
         val studyId = UUID.randomUUID()
 
-        val error = assertThrows(ResponseStatusException::class.java) {
-            controller.getStudySetting(studyId, StudySettingType.DataCollection)
+        for (read in listOf({ controller.getAndroidCollectionSettings(studyId) }, { controller.getIosCollectionSettings(studyId) })) {
+            val error = assertThrows(ResponseStatusException::class.java) { read() }
+            assertEquals(HttpStatus.NOT_FOUND, error.statusCode)
         }
-        assertEquals(HttpStatus.NOT_FOUND, error.statusCode)
         verify(studyService, never()).getStudySettings(studyId)
         verify(studyService, never()).getStudy(studyId)
     }
@@ -1679,15 +1690,13 @@ class StudyControllerTest {
         // old -> new fallback, empty legacy: no DataCollection, no AndroidSensor at all
         // -> safe default, no per-sensor module enabled (no privacy-sensitive module enabled).
         val studyId = UUID.randomUUID()
-        val snapshot = DeviceCollectionSettingsSnapshot(StudySettings(emptyMap()).androidDataCollection(), 0)
+        val snapshot = DeviceCollectionSettingsSnapshot(StudySettings(emptyMap()).collection(), 0)
         Mockito.`when`(participantCollectionAcknowledgmentService.collectionSettingsSnapshotForDevice(studyId))
             .thenReturn(snapshot)
-        val result = controller.getStudySetting(studyId, StudySettingType.DataCollection)
-        assertTrue(result is AndroidDataCollectionSetting)
-        val setting = result as AndroidDataCollectionSetting
+        val setting = controller.getAndroidCollectionSettings(studyId)
         assertTrue(
-            "missing setting must not enable any sensor module",
-            SensorCollectionModules.sensorModuleIds.none { setting.modules.getValue(it).enabled },
+            "missing setting must not enable any sensor source",
+            AndroidCollectionSource.activeSources.filter { it.sensorType != null }.none { setting.sources.getValue(it).enabled },
         )
     }
 
@@ -1715,7 +1724,8 @@ class StudyControllerTest {
             )
         )
         val iosBatteryData = batteryData.map {
-            IosBatterySample(it.id, it.timestamp, it.timezone, it.levelPercent, it.chargingState)
+            IosBatteryEvent(UUID.fromString(it.id), it.timestamp, it.timezone, level = it.levelPercent / 100.0,
+                state = IosBatteryState.unplugged, lowPowerMode = false, observedBy = IosObservation.notification)
         }
         val screenTimeEnvelope = ScreenTimeUsageEnvelope(
             randomDeviceId = sourceRandomDeviceId,
@@ -1743,8 +1753,8 @@ class StudyControllerTest {
                 )
             )
         )
-        val acknowledgment = CollectionAcknowledgment(
-            acknowledgedModules = setOf(CollectionModuleId.SENSOR_ACCELEROMETER),
+        val acknowledgment = AndroidCollectionAcknowledgment(flavour = AndroidFlavour.research, 
+            acknowledgedSources = setOf(AndroidCollectionSource.SENSOR_ACCELEROMETER),
             acknowledgedAt = timestamp,
         )
 
@@ -1756,9 +1766,9 @@ class StudyControllerTest {
                 controller.uploadAndroidUsageEventDataV4(studyId, participantId, sourceRandomDeviceId, androidUsageData)
             },
             "Android sensors" to {
-                controller.uploadAndroidSensorDataV4(studyId, participantId, sourceRandomDeviceId,
+                controller.uploadAndroidSensorDataReceiptV4(studyId, participantId, sourceRandomDeviceId,
                     if (capturedAt == null) emptyList() else listOf(AndroidSensorSample(UUID.randomUUID(), AndroidSensorType.light, timestamp,
-                        "UTC")))
+                        "UTC")), null, null)
             },
             "Android sensor availability" to {
                 controller.reportAndroidSensorAvailability(
@@ -1772,7 +1782,7 @@ class StudyControllerTest {
                 controller.uploadBatteryTelemetryV4(studyId, participantId, sourceRandomDeviceId, batteryData)
             },
             "iOS battery" to {
-                controller.uploadIosBatteryTelemetry(studyId, participantId, sourceRandomDeviceId, iosBatteryData)
+                controller.uploadIosBatteryV4(studyId, participantId, sourceRandomDeviceId, iosBatteryData, null, null)
             },
             "interaction events" to {
                 controller.uploadInteractionEventsV4(studyId, participantId, sourceRandomDeviceId, mobileCapturedEvents(capturedAt))
@@ -1843,6 +1853,8 @@ class StudyControllerTest {
             storageResolver,
             webhookService,
         )
+        // The controller reads which source an iOS service writes; it must store nothing.
+        verify(iosBatteryUploadService, never()).upload(kAny(), kAnyString(), kAny(), kAnyList())
         if (allowCollectionRecheck) {
             verify(participantCollectionAcknowledgmentService, never()).recordAcknowledgment(kAny(), kAnyString(), kAnyString(), kAny(), kAny())
         } else {
@@ -1872,11 +1884,12 @@ class StudyControllerTest {
         val sourceRandomDeviceId = "device-1"
         val randomDeviceId = RandomDeviceIdUtils.deriveRandomDeviceId(studyId, participantId, sourceRandomDeviceId)
         val sample = (TestDataFactory.chronicleUsageEvents(studyId, participantId, count = 1).single() as ChronicleUsageEvent)
-            .copy(appPackageName = "android", interactionType = "Battery Low", activityClass = "battery:low", user = "")
+            .copy(appPackageName = "android", interactionType = "Battery Low", activityClass = "battery:low", user = "",
+                eventType = com.openlattice.chronicle.android.ChronicleUsageEventType.BATTERY_LOW.value)
         Mockito.`when`(studyService.getStudyId(studyId)).thenReturn(studyId)
         Mockito.`when`(enrollmentManager.getDeviceParticipationStatus(studyId, participantId)).thenReturn(ParticipationStatus.ENROLLED)
         Mockito.`when`(enrollmentManager.isKnownDatasource(studyId, participantId, randomDeviceId)).thenReturn(true)
-        stubConsentedUploadModules(setOf(CollectionModuleId.DEVICE_LIFECYCLE))
+        stubConsentedUploadModules(setOf(AndroidCollectionSource.DEVICE_LIFECYCLE))
         Mockito.`when`(appDataUploadService.uploadAndroidUsageEvents(kAny(), kAnyString(), kAny(), kAnyList(), kAny()))
             .thenReturn(setOf(sample.clientEventId!!))
 
@@ -1885,7 +1898,7 @@ class StudyControllerTest {
         verify(appDataUploadService).uploadAndroidUsageEvents(kEq(studyId), kEq(participantId), kEq(randomDeviceId), kEq(listOf(sample)), kAny())
         verify(participantCollectionAcknowledgmentService).withCollectionUploadRecheck<Any?>(
             kEq(CollectionUploadRequest(studyId, participantId, randomDeviceId, null, null)),
-            kEq(setOf(CollectionModuleId.DEVICE_LIFECYCLE)), kEq(true), kEq(true), kAny(),
+            kEq(setOf(AndroidCollectionSource.DEVICE_LIFECYCLE)), kEq(true), kEq(true), kAny(),
         )
     }
 
@@ -2017,7 +2030,7 @@ class StudyControllerTest {
     fun exportInAFormatThatIsNotOfferedIsRefusedBeforeReadingData() {
         val error = assertThrows(IllegalStateException::class.java) {
             controller.getParticipantsData(UUID.randomUUID(), com.openlattice.chronicle.controllers.SynchronousExportRequest(
-                ParticipantDataType.UsageEvents, setOf("participant-1"), responseType = com.openlattice.chronicle.data.FileType.yaml,
+                ParticipantDataType.AndroidUsageEvents, setOf("participant-1"), responseType = com.openlattice.chronicle.data.FileType.yaml,
             ), MockHttpServletResponse())
         }
         assertEquals("Requested file type must be json or CSV.", error.message)
@@ -2060,7 +2073,7 @@ class StudyControllerTest {
         Mockito.doThrow(com.openlattice.chronicle.services.studies.CollectionHaltedException(studyId, participant, device))
             .`when`(participantCollectionAcknowledgmentService).withCollectionUploadRecheck<Any?>(
                 kEq(CollectionUploadRequest(studyId, participant, device, null, null)),
-                kEq(setOf(CollectionModuleId.SENSOR_AVAILABILITY)), kEq(false), kEq(false), kAny(),
+                kEq(setOf(AndroidCollectionSource.SENSOR_AVAILABILITY)), kEq(false), kEq(false), kAny(),
             )
         val error = assertThrows(org.springframework.web.server.ResponseStatusException::class.java) {
             controller.reportAndroidSensorAvailability(studyId, participant, source,
@@ -2083,7 +2096,8 @@ class StudyControllerTest {
         Mockito.`when`(enrollmentManager.isKnownDatasource(study, participant, device)).thenReturn(true)
         Mockito.doAnswer { invocation ->
             invocation.getArgument<(CollectionUploadAuthorization) -> Any?>(4).invoke(CollectionUploadAuthorization(
-                setOf(CollectionModuleId.SENSOR_ACCELEROMETER), setOf(CollectionModuleId.SENSOR_GYROSCOPE, CollectionModuleId.SENSOR_LIGHT),
+                setOf(AndroidCollectionSource.SENSOR_ACCELEROMETER), setOf(AndroidCollectionSource.SENSOR_GYROSCOPE,
+                    AndroidCollectionSource.SENSOR_LIGHT),
                 2, emptySet()))
         }.`when`(participantCollectionAcknowledgmentService).withCollectionUploadRecheck<Any?>(
             kEq(CollectionUploadRequest(study, participant, device, null, null)), kAny(),

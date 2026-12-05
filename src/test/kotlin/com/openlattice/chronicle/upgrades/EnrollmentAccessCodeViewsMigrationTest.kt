@@ -115,10 +115,10 @@ class EnrollmentAccessCodeViewsMigrationTest {
     private fun acknowledge(connection: Connection, studyId: UUID, codeId: UUID, trigger: ConsentTrigger) {
         connection.prepareStatement("""
             INSERT INTO participant_collection_acknowledgment
-                (id, study_id, participant_id, source_random_device_id, acknowledged_modules, acknowledged_at,
+                (id, platform, build, study_id, participant_id, source_random_device_id, acknowledged_modules, acknowledged_at,
                  settings_version, disclosure_version, manifest_digest, evidence_access_code_id,
                  evidence_api_key_id, collection_trigger, decision_seq)
-            VALUES (?, ?, 'view-subject', 'view-device', '[]', now(), 1, 'v1', ?, ?, ?, ?, 1)
+            VALUES (?, 'android', 'research', ?, 'view-subject', 'view-device', '[]', now(), 1, 'v1', ?, ?, ?, ?, 1)
         """.trimIndent()).use {
             it.setObject(1, UUID.randomUUID())
             it.setObject(2, studyId)

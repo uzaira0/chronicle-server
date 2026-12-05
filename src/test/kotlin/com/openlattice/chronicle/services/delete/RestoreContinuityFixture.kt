@@ -1,5 +1,6 @@
 package com.openlattice.chronicle.services.delete
 
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.contract.seedCandidate
 
 import com.codahale.metrics.MetricRegistry
@@ -20,6 +21,7 @@ internal class RestoreContinuityFixture {
     companion object {
         lateinit var postgres: PostgreSQLContainer<*>
         lateinit var storageResolver: StorageResolver
+        private var dataSourceManager: DataSourceManager? = null
 
         fun start() {
             postgres = ChronicleContractTestSchema.prodPostgresContainer("chronicle_restore_continuity")
@@ -27,18 +29,24 @@ internal class RestoreContinuityFixture {
             ChronicleContractTestSchema.waitForQueryReady(postgres)
             ChronicleContractTestSchema.applyFrameworkSchemaAndMigrations(postgres)
 
-            val dataSourceManager = DataSourceManager(
+            val manager = DataSourceManager(
                 ChronicleContractTestSchema.storageConfigurations(postgres, maximumPoolSize = 4),
                 HealthCheckRegistry(), MetricRegistry(),
             )
-            storageResolver = StorageResolver(dataSourceManager, ChronicleStorageConfiguration())
+            dataSourceManager = manager
+            storageResolver = StorageResolver(manager, ChronicleStorageConfiguration())
         }
 
         fun bootstrapConnection(): Connection =
             storageResolver.getBootstrapStorage().connection
 
         fun stop() {
-            postgres.stop()
+            try {
+                dataSourceManager?.close()
+            } finally {
+                dataSourceManager = null
+                if (::postgres.isInitialized) postgres.stop()
+            }
         }
     }
 
@@ -190,12 +198,12 @@ internal class RestoreContinuityFixture {
     }
 
     fun seedCollectionAcknowledgment(connection: Connection, id: UUID = UUID.randomUUID(), declined: Boolean = true) {
-        val module = "[\"${com.openlattice.chronicle.collection.CollectionModuleId.BATTERY_TELEMETRY.id}\"]"
+        val module = "[\"${com.openlattice.chronicle.collection.AndroidCollectionSource.BATTERY.id}\"]"
         connection.prepareStatement("""
-            INSERT INTO participant_collection_acknowledgment (id, study_id, participant_id, source_random_device_id,
+            INSERT INTO participant_collection_acknowledgment (id, platform, build, study_id, participant_id, source_random_device_id,
                 acknowledged_modules, declined_modules, acknowledged_at, recorded_at, settings_version,
                 evidence_access_code_id, evidence_api_key_id, decision_seq)
-            VALUES (?, ?, ?, ?, ?::jsonb, ?::jsonb, now(), now() + ? * interval '1 second', 1, ?, ?,
+            VALUES (?, 'android', 'research', ?, ?, ?, ?::jsonb, ?::jsonb, now(), now() + ? * interval '1 second', 1, ?, ?,
                 (SELECT COALESCE(max(decision_seq), 0) + 1 FROM participant_collection_acknowledgment WHERE evidence_api_key_id = ?))
         """.trimIndent()).use {
             it.setObject(1, id); it.setObject(2, studyId); it.setString(3, participantId)

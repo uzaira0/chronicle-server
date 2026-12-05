@@ -32,7 +32,7 @@ class SecurityRouteAuthorizationTest : ChronicleServerTests() {
             "OPTIONS" to listOf("/datastore/private", "/chronicle/private"),
             "GET" to listOf(
                 "/chronicle/v4/study/s/participant/p/enrollment-preview",
-                "/chronicle/v3/study/s/settings/type/DataCollection",
+                "/chronicle/v3/study/s/settings/collection/android", "/chronicle/v3/study/s/settings/collection/ios",
                 "/chronicle/v3/time-use-diary/s/participant/p", "/chronicle/v3/time-use-diary/s/settings",
                 "/chronicle/v3/survey/s/participant/p/app-usage", "/chronicle/v3/survey/s/app-usage-frequency",
                 "/chronicle/v3/survey/s/participant/p/app-usage/days",
@@ -59,7 +59,8 @@ class SecurityRouteAuthorizationTest : ChronicleServerTests() {
         assertDecisions("GET", "/datastore/private", anonymousAllowed = false, authenticatedAllowed = false)
         assertDecisions("POST", "/datastore/private", anonymousAllowed = false, authenticatedAllowed = false)
         for (path in listOf("/chronicle/v3/studies", "/chronicle/v3/study/s/settings",
-            "/chronicle/v3/study/s/settings/type/Private", "/chronicle/internal/health/private")) {
+            "/chronicle/v3/study/s/settings/type/Private", "/chronicle/v3/study/s/settings/type/DataCollection",
+            "/chronicle/internal/health/private")) {
             assertDecisions("GET", path, anonymousAllowed = false)
         }
         assertDecisions("POST", "/chronicle/v3/study/s/settings/type/DataCollection", anonymousAllowed = false)

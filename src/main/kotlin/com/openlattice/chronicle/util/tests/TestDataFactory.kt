@@ -16,7 +16,7 @@ import com.openlattice.chronicle.authorization.Role
 import com.openlattice.chronicle.authorization.SecurableObjectType
 import com.openlattice.chronicle.authorization.SecurablePrincipal
 import com.openlattice.chronicle.candidates.Candidate
-import com.openlattice.chronicle.collection.CollectionDefaults
+import com.openlattice.chronicle.collection.CollectionSettings
 import com.openlattice.chronicle.data.ParticipationStatus
 import com.openlattice.chronicle.notifications.StudyNotificationSettings
 import com.openlattice.chronicle.organizations.Organization
@@ -85,7 +85,7 @@ public class TestDataFactory private constructor() {
             val numFeatures = 1 + r.nextInt(testableSettings.size)
             return StudySettings((0 until numFeatures).associate {
                 testableSettings[it] to when (testableSettings[it]) {
-                    StudySettingType.DataCollection -> CollectionDefaults.androidDataCollectionSetting()
+                    StudySettingType.DataCollection -> CollectionSettings.defaults()
                     StudySettingType.Notifications -> StudyNotificationSettings(
                         randomAlphanumeric(5),
                         randomAlphanumeric(5),

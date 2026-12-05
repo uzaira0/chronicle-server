@@ -51,14 +51,14 @@ private fun configureDeviceRoutes(auth: AuthorizeHttpRequestsConfigurer<HttpSecu
         ).permitAll()
         .requestMatchers(HttpMethod.POST, "/chronicle/v4/study/*/participant/*/enroll").permitAll()
         // Reusable Play Console access is accepted only on this exact endpoint by
-        // MobileApiSignatureFilter, which converts it to a configured study scope.
+        // MobileApiRequestFilter, which converts it to a configured study scope.
         .requestMatchers(HttpMethod.POST, ReviewerEnrollmentController.PATH).permitAll()
-        // DataCollection: the device reads its per-module collection settings as an
-        // unauthenticated GET (mirrors AndroidSensor). The AndroidDataCollectionSetting
-        // DTO carries no apiKey/secret/participantId/PHI by construction, so — like the
-        // sensor types above — it is safe to expose with only a study UUID; only specific
-        // non-sensitive type endpoints are public.
-        .requestMatchers(HttpMethod.GET, "/chronicle/v3/study/*/settings/type/DataCollection").permitAll()
+        // A device reads its own platform's collection settings as an unauthenticated GET. The
+        // AndroidCollectionSettings / IosCollectionSettings projections carry no apiKey, secret,
+        // participantId or PHI by construction, so they are safe to expose with only a study UUID.
+        // The whole DataCollection setting (settings/type/DataCollection) is researcher-only.
+        .requestMatchers(HttpMethod.GET, "/chronicle/v3/study/*/settings/collection/android").permitAll()
+        .requestMatchers(HttpMethod.GET, "/chronicle/v3/study/*/settings/collection/ios").permitAll()
 
         // iOS writes intentionally fall through to /chronicle/** authenticated().
         // The client persists the enrollment-issued device key in Keychain and

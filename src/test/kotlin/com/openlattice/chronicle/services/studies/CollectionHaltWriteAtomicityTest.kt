@@ -1,10 +1,11 @@
 package com.openlattice.chronicle.services.studies
 
+import com.openlattice.chronicle.collection.AndroidFlavour
+import com.openlattice.chronicle.collection.AndroidCollectionAcknowledgment
+import com.openlattice.chronicle.collection.CollectionSettings
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.geekbeast.mappers.mappers.ObjectMappers
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
 import com.openlattice.chronicle.collection.AndroidUploadDiagnosticEvent
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionAcknowledgment
 import com.openlattice.chronicle.collection.ConsentTrigger
 import com.openlattice.chronicle.services.upload.UploadDiagnosticsUploadService
 import org.junit.AfterClass
@@ -68,10 +69,11 @@ class CollectionHaltWriteAtomicityTest {
         // Every upload route's shape is refused after Mark not enrolled, even for a module the phone had accepted.
         val studyId = db.newStudy(required = false, settingsVersion = 1)
         val device = UUID.randomUUID()
-        val battery = setOf(CollectionModuleId.BATTERY_TELEMETRY)
+        val battery = setOf(AndroidCollectionSource.BATTERY)
         postgres.createConnection("").use { connection ->
             db.seedDecision(connection, studyId, device, UUID.randomUUID(),
-                CollectionAcknowledgment(battery, OffsetDateTime.now().minusHours(1), settingsVersion = 1, decisionSeq = 1))
+                AndroidCollectionAcknowledgment(flavour = AndroidFlavour.research, battery, OffsetDateTime.now().minusHours(1), settingsVersion = 1,
+                    decisionSeq = 1))
         }
         stopParticipant(studyId, "NOT_ENROLLED")
         for (modules in listOf(emptySet(), battery)) for (queued in listOf(true, false)) for (partial in listOf(true, false)) {
@@ -102,13 +104,14 @@ class CollectionHaltWriteAtomicityTest {
         val studyId = db.newStudy(required = true, settingsVersion = 1)
         val device = UUID.randomUUID()
         val key = UUID.randomUUID()
-        val module = CollectionModuleId.BATTERY_TELEMETRY
+        val module = AndroidCollectionSource.BATTERY
         val acceptedAt = OffsetDateTime.now().minusHours(2)
         postgres.createConnection("").use { connection ->
             db.seedDecision(connection, studyId, device, key,
-                CollectionAcknowledgment(setOf(module), acceptedAt, settingsVersion = 1, trigger = ConsentTrigger.ENROLLMENT))
-            db.seedDecision(connection, studyId, device, key, CollectionAcknowledgment(emptySet(), OffsetDateTime.now(),
-                setOf(module), settingsVersion = 1, trigger = ConsentTrigger.PARTICIPANT_TOGGLE))
+                AndroidCollectionAcknowledgment(flavour = AndroidFlavour.research, setOf(module), acceptedAt, settingsVersion = 1,
+                    trigger = ConsentTrigger.ENROLLMENT))
+            db.seedDecision(connection, studyId, device, key, AndroidCollectionAcknowledgment(flavour = AndroidFlavour.research, emptySet(),
+                OffsetDateTime.now(), setOf(module), settingsVersion = 1, trigger = ConsentTrigger.PARTICIPANT_TOGGLE))
         }
         val capturedAt = acceptedAt.plusMinutes(30)
         val event = AndroidUploadDiagnosticEvent(UUID.randomUUID().toString(), capturedAt.toLocalDate(),
@@ -130,29 +133,29 @@ class CollectionHaltWriteAtomicityTest {
 
     @Test fun sharedConsentTableThroughTheService() {
         val rows = mapper.readTree(java.io.File("../chronicle-models/fixtures/collection-consent.json"))
-        val module = CollectionModuleId.BATTERY_TELEMETRY
+        val module = AndroidCollectionSource.BATTERY
         rows.forEach { row ->
-            val history = row["revisions"].map { mapper.treeToValue(it, AndroidDataCollectionSetting::class.java) }
-            val initial = history.first().effectiveModules().getValue(module)
+            val history = row["revisions"].map { mapper.treeToValue(it, CollectionSettings::class.java) }
+            val initial = history.first().android.effectiveSources().getValue(module)
             val decision = IssuedCollectionDecisionState.entries.singleOrNull { it.name == row["decision"].asText() }
             val study = db.newStudy(initial.required, 1, history.first())
             val device = UUID.randomUUID()
             val key = UUID.randomUUID()
             postgres.createConnection("").use { connection ->
                 if (decision != null) {
-                    db.seedDecision(connection, study, device, key, CollectionAcknowledgment(
+                    db.seedDecision(connection, study, device, key, AndroidCollectionAcknowledgment(flavour = AndroidFlavour.research, 
                         if (decision == IssuedCollectionDecisionState.ACCEPTED) setOf(module) else emptySet(), OffsetDateTime.now(),
                         if (decision == IssuedCollectionDecisionState.DECLINED) setOf(module) else emptySet(), settingsVersion = 1))
                 }
                 history.drop(1).forEach { setting -> db.updateCollectionSettings(connection, study,
-                    setting.effectiveModules().getValue(module).required, setting.settingsVersion, collection = setting) }
+                    setting.android.effectiveSources().getValue(module).required, setting.settingsVersion, collection = setting) }
             }
             assertEquals(row["name"].asText(), row["halted"].asBoolean(),
                 service.isCollectionHalted(study, PARTICIPANT_ID, device))
             val expectedAccepted = row["survives"].asBoolean() && decision == IssuedCollectionDecisionState.ACCEPTED
             if (expectedAccepted) {
                 guarded(study, device, setOf(module), history.last().settingsVersion) {
-                    assertEquals(setOf(module), it.acceptedModules)
+                    assertEquals(setOf(module), it.acceptedSources)
                 }
             } else {
                 assertThrows(row["name"].asText(), CollectionHaltedException::class.java) {
@@ -168,34 +171,34 @@ class CollectionHaltWriteAtomicityTest {
             db.updateCollectionSettings(connection, study, required = false, settingsVersion = 2, enabled = false)
             db.updateCollectionSettings(connection, study, required = false, settingsVersion = 3)
         }
-        assertEquals(3, checkNotNull(service.collectionSettingsForDevice(study)).effectiveModules()
-            .getValue(CollectionModuleId.BATTERY_TELEMETRY).consentEpoch)
+        assertEquals(3, checkNotNull(service.collectionSettingsForDevice(study)).android.effectiveSources()
+            .getValue(AndroidCollectionSource.BATTERY).consentEpoch)
     }
 
     @Test fun requirednessChangeDrainsInterveningCapturesAfterPhoneAcknowledgmentOnRetry() {
         val study = db.newStudy(required = false, settingsVersion = 1)
         val device = UUID.randomUUID()
         val key = UUID.randomUUID()
-        val module = CollectionModuleId.BATTERY_TELEMETRY
+        val module = AndroidCollectionSource.BATTERY
         val captured = OffsetDateTime.now()
         postgres.createConnection("").use { connection ->
             db.seedDecision(connection, study, device, key,
-                CollectionAcknowledgment(setOf(module), captured, settingsVersion = 1, decisionSeq = 1))
+                AndroidCollectionAcknowledgment(flavour = AndroidFlavour.research, setOf(module), captured, settingsVersion = 1, decisionSeq = 1))
             db.updateCollectionSettings(connection, study, required = true, settingsVersion = 2)
-            db.seedDecision(connection, study, device, key, CollectionAcknowledgment(setOf(module), captured,
-                settingsVersion = 2, trigger = ConsentTrigger.SETTINGS_CHANGE, decisionSeq = 2))
+            db.seedDecision(connection, study, device, key, AndroidCollectionAcknowledgment(flavour = AndroidFlavour.research, setOf(module),
+                captured, settingsVersion = 2, trigger = ConsentTrigger.SETTINGS_CHANGE, decisionSeq = 2))
         }
         val event = AndroidUploadDiagnosticEvent(UUID.randomUUID().toString(), captured.toLocalDate(),
             "BATTERY", "TIMEOUT", 1, captured, captured)
         repeat(2) {
             guarded(study, device, setOf(module), 1, 1L) { authorization ->
-                assertEquals(setOf(module), authorization.acceptedModules)
+                assertEquals(setOf(module), authorization.acceptedSources)
                 UploadDiagnosticsUploadService(storageResolver).upload(study, PARTICIPANT_ID, device, listOf(event))
             }
         }
         assertTrue(db.diagnosticStoredOnce(study, event.id))
         postgres.createConnection("").use { connection ->
-            db.seedDecision(connection, study, device, key, CollectionAcknowledgment(emptySet(), captured,
+            db.seedDecision(connection, study, device, key, AndroidCollectionAcknowledgment(flavour = AndroidFlavour.research, emptySet(), captured,
                 setOf(module), settingsVersion = 2, trigger = ConsentTrigger.SETTINGS_CHANGE, decisionSeq = 3))
         }
         assertTrue(service.isCollectionHalted(study, PARTICIPANT_ID, device))
@@ -212,10 +215,10 @@ class CollectionHaltWriteAtomicityTest {
                 it.setObject(1, study); assertEquals(1, it.executeUpdate())
             }
         }
-        val modules = checkNotNull(service.collectionSettingsForDevice(study)).effectiveModules()
-        assertEquals("A diverged module forces re-consent", 2, modules.getValue(CollectionModuleId.BATTERY_TELEMETRY).consentEpoch)
+        val modules = checkNotNull(service.collectionSettingsForDevice(study)).android.effectiveSources()
+        assertEquals("A diverged module forces re-consent", 2, modules.getValue(AndroidCollectionSource.BATTERY).consentEpoch)
         assertEquals("An unchanged module keeps its ledger epoch", 1,
-            modules.getValue(CollectionModuleId.UPLOAD_TELEMETRY).consentEpoch)
+            modules.getValue(AndroidCollectionSource.UPLOAD_DIAGNOSTICS).consentEpoch)
     }
 
     /** A disable stops new rows, never the ones captured while the module was enabled; nothing is held. */
@@ -223,10 +226,11 @@ class CollectionHaltWriteAtomicityTest {
     fun aHistoricalVersionAuthorizesItsOwnRowsAndADisableDiscardsLaterOnes() {
         val studyId = db.newStudy(required = false, settingsVersion = 1)
         val randomDeviceId = UUID.randomUUID()
-        val modules = setOf(CollectionModuleId.BATTERY_TELEMETRY)
+        val modules = setOf(AndroidCollectionSource.BATTERY)
         postgres.createConnection("").use { connection ->
             db.seedDecision(connection, studyId, randomDeviceId, UUID.randomUUID(),
-                CollectionAcknowledgment(modules, OffsetDateTime.now(), settingsVersion = 1, decisionSeq = 1))
+                AndroidCollectionAcknowledgment(flavour = AndroidFlavour.research, modules, OffsetDateTime.now(), settingsVersion = 1,
+                    decisionSeq = 1))
             db.updateCollectionSettings(connection, studyId, required = false, settingsVersion = 2, enabled = false)
         }
         val oldProbe = UUID.randomUUID()
@@ -239,8 +243,8 @@ class CollectionHaltWriteAtomicityTest {
             }
             assertFalse("A disabled module authorizes no row captured after the disable", db.probeExists(freshProbe))
             guarded(studyId, randomDeviceId, modules, version, 1L, allowPartial = true) { authorization ->
-                assertEquals(modules, authorization.discardedModules)
-                assertTrue(authorization.acceptedModules.isEmpty())
+                assertEquals(modules, authorization.discardedSources)
+                assertTrue(authorization.acceptedSources.isEmpty())
             }
         }
     }
@@ -252,7 +256,7 @@ class CollectionHaltWriteAtomicityTest {
         val probeId = UUID.randomUUID()
         assertFalse(service.isCollectionHalted(studyId, PARTICIPANT_ID, randomDeviceId))
         assertThrows(CollectionHaltedException::class.java) {
-            guarded(studyId, randomDeviceId, setOf(CollectionModuleId.BATTERY_TELEMETRY)) {
+            guarded(studyId, randomDeviceId, setOf(AndroidCollectionSource.BATTERY)) {
                 db.insertProbe(probeId, studyId)
             }
         }
@@ -348,8 +352,9 @@ class CollectionHaltWriteAtomicityTest {
         val randomDeviceId = UUID.randomUUID()
         val probeId = UUID.randomUUID()
         postgres.createConnection("").use { connection ->
-            db.seedDecision(connection, studyId, randomDeviceId, UUID.randomUUID(), CollectionAcknowledgment(emptySet(),
-                OffsetDateTime.now(), setOf(CollectionModuleId.BATTERY_TELEMETRY), settingsVersion = 1))
+            db.seedDecision(connection, studyId, randomDeviceId, UUID.randomUUID(),
+                AndroidCollectionAcknowledgment(flavour = AndroidFlavour.research, emptySet(),
+                OffsetDateTime.now(), setOf(AndroidCollectionSource.BATTERY), settingsVersion = 1))
         }
         val insideGuard = CountDownLatch(1)
         val haltAttempted = CountDownLatch(1)
@@ -414,18 +419,18 @@ class CollectionHaltWriteAtomicityTest {
     @Test fun firstEnrollmentPreservesPreAcknowledgmentHistory() {
         val study = db.newStudy(required = false, settingsVersion = 1)
         val device = UUID.randomUUID()
-        val module = CollectionModuleId.BATTERY_TELEMETRY
+        val module = AndroidCollectionSource.BATTERY
         val acknowledgedAt = OffsetDateTime.now()
         postgres.createConnection("").use { connection ->
-            db.seedDecision(connection, study, device, UUID.randomUUID(), CollectionAcknowledgment(setOf(module), acknowledgedAt,
-                settingsVersion = 1, trigger = ConsentTrigger.ENROLLMENT, decisionSeq = 1))
+            db.seedDecision(connection, study, device, UUID.randomUUID(), AndroidCollectionAcknowledgment(flavour = AndroidFlavour.research,
+                setOf(module), acknowledgedAt, settingsVersion = 1, trigger = ConsentTrigger.ENROLLMENT, decisionSeq = 1))
         }
         val capturedAt = acknowledgedAt.minusDays(1)
         for ((version, seq) in listOf(null to null, 1 to 1L)) {
             val event = AndroidUploadDiagnosticEvent(UUID.randomUUID().toString(), capturedAt.toLocalDate(),
                 "BATTERY", "TIMEOUT", 1, capturedAt, capturedAt)
             guarded(study, device, setOf(module), version, seq, allowPartial = true) { authorization ->
-                assertEquals(setOf(module), authorization.acceptedModules)
+                assertEquals(setOf(module), authorization.acceptedSources)
                 UploadDiagnosticsUploadService(storageResolver).upload(study, PARTICIPANT_ID, device, listOf(event))
             }
             assertTrue("First enrollment authorizes history predating both settings and consent", db.diagnosticStoredOnce(study, event.id))
@@ -437,20 +442,21 @@ class CollectionHaltWriteAtomicityTest {
         val study = db.newStudy(required = false, settingsVersion = 1)
         val device = UUID.randomUUID()
         val key = UUID.randomUUID()
-        val battery = CollectionModuleId.BATTERY_TELEMETRY
+        val battery = AndroidCollectionSource.BATTERY
         val now = OffsetDateTime.now()
         postgres.createConnection("").use { connection ->
             db.seedDecision(connection, study, device, key,
-                CollectionAcknowledgment(emptySet(), now, setOf(battery), settingsVersion = 1, decisionSeq = 1))
+                AndroidCollectionAcknowledgment(flavour = AndroidFlavour.research, emptySet(), now, setOf(battery), settingsVersion = 1,
+                    decisionSeq = 1))
             db.updateCollectionSettings(connection, study, required = true, settingsVersion = 2)
-            db.seedDecision(connection, study, device, key, CollectionAcknowledgment(setOf(battery), now,
+            db.seedDecision(connection, study, device, key, AndroidCollectionAcknowledgment(flavour = AndroidFlavour.research, setOf(battery), now,
                 settingsVersion = 2, trigger = ConsentTrigger.PARTICIPANT_TOGGLE, decisionSeq = 2))
         }
         val inside = AndroidUploadDiagnosticEvent(UUID.randomUUID().toString(), now.toLocalDate(), "BATTERY", "TIMEOUT", 1, now, now)
         val outside = inside.copy(id = UUID.randomUUID().toString())
         for ((event, seq) in listOf(inside to 1L, outside to 2L)) {
             guarded(study, device, setOf(battery), 2, seq, allowPartial = true) { authorization ->
-                if (battery in authorization.acceptedModules) {
+                if (battery in authorization.acceptedSources) {
                     UploadDiagnosticsUploadService(storageResolver).upload(study, PARTICIPANT_ID, device, listOf(event))
                 }
             }
@@ -463,25 +469,25 @@ class CollectionHaltWriteAtomicityTest {
         val study = db.newStudy(required = true, settingsVersion = 1)
         val device = UUID.randomUUID()
         val key = UUID.randomUUID()
-        val module = CollectionModuleId.BATTERY_TELEMETRY
+        val module = AndroidCollectionSource.BATTERY
         postgres.createConnection("").use { connection ->
-            db.seedDecision(connection, study, device, key, CollectionAcknowledgment(setOf(module), OffsetDateTime.now(),
-                settingsVersion = 1, trigger = ConsentTrigger.PARTICIPANT_TOGGLE, decisionSeq = 1))
-            db.seedDecision(connection, study, device, key, CollectionAcknowledgment(emptySet(), OffsetDateTime.now(),
-                setOf(module), settingsVersion = 1, trigger = ConsentTrigger.PARTICIPANT_TOGGLE, decisionSeq = 2))
+            db.seedDecision(connection, study, device, key, AndroidCollectionAcknowledgment(flavour = AndroidFlavour.research, setOf(module),
+                OffsetDateTime.now(), settingsVersion = 1, trigger = ConsentTrigger.PARTICIPANT_TOGGLE, decisionSeq = 1))
+            db.seedDecision(connection, study, device, key, AndroidCollectionAcknowledgment(flavour = AndroidFlavour.research, emptySet(),
+                OffsetDateTime.now(), setOf(module), settingsVersion = 1, trigger = ConsentTrigger.PARTICIPANT_TOGGLE, decisionSeq = 2))
             db.updateCollectionSettings(connection, study, required = true, settingsVersion = 2)
-            db.seedDecision(connection, study, device, key, CollectionAcknowledgment(setOf(module), OffsetDateTime.now(),
-                settingsVersion = 2, trigger = ConsentTrigger.PARTICIPANT_TOGGLE, decisionSeq = 3))
+            db.seedDecision(connection, study, device, key, AndroidCollectionAcknowledgment(flavour = AndroidFlavour.research, setOf(module),
+                OffsetDateTime.now(), settingsVersion = 2, trigger = ConsentTrigger.PARTICIPANT_TOGGLE, decisionSeq = 3))
         }
         val outcomes = (1L..3L).map { seq ->
-            guarded(study, device, setOf(module), if (seq == 3L) 2 else 1, seq, allowPartial = true) { it.acceptedModules to it.discardedModules }
+            guarded(study, device, setOf(module), if (seq == 3L) 2 else 1, seq, allowPartial = true) { it.acceptedSources to it.discardedSources }
         }
-        assertEquals(listOf(setOf(module) to emptySet(), emptySet<CollectionModuleId>() to setOf(module),
+        assertEquals(listOf(setOf(module) to emptySet(), emptySet<AndroidCollectionSource>() to setOf(module),
             setOf(module) to emptySet()), outcomes)
     }
 
     /** The upload recheck as a device write calls it: every module must be accepted unless [allowPartial]. */
-    private fun <T> guarded(studyId: UUID, device: UUID, modules: Set<CollectionModuleId> = emptySet(), version: Int? = null,
+    private fun <T> guarded(studyId: UUID, device: UUID, modules: Set<AndroidCollectionSource> = emptySet(), version: Int? = null,
                             seq: Long? = null, allowPartial: Boolean = false,
                             write: (CollectionUploadAuthorization) -> T): T =
         service.withCollectionUploadRecheck(
@@ -490,8 +496,8 @@ class CollectionHaltWriteAtomicityTest {
     /** A required-settings revision is one of the two ways a collection halt is recorded. */
     private fun recordHalt(studyId: UUID, settingsVersion: Int, device: UUID) {
         postgres.createConnection("").use { connection ->
-            db.seedDecision(connection, studyId, device, UUID.randomUUID(), CollectionAcknowledgment(emptySet(),
-                OffsetDateTime.now(), setOf(CollectionModuleId.BATTERY_TELEMETRY), settingsVersion = settingsVersion - 1))
+            db.seedDecision(connection, studyId, device, UUID.randomUUID(), AndroidCollectionAcknowledgment(flavour = AndroidFlavour.research,
+                emptySet(), OffsetDateTime.now(), setOf(AndroidCollectionSource.BATTERY), settingsVersion = settingsVersion - 1))
             db.updateCollectionSettings(connection, studyId, required = true, settingsVersion = settingsVersion)
         }
     }

@@ -1,5 +1,11 @@
 package com.openlattice.chronicle.contract
 
+import com.fasterxml.jackson.annotation.JsonInclude
+import com.openlattice.chronicle.android.AndroidSensorSetting
+import com.openlattice.chronicle.collection.AndroidSourceSetting
+import com.openlattice.chronicle.collection.CollectionCadence
+import com.openlattice.chronicle.collection.HealthConnectRecordType
+import com.openlattice.chronicle.collection.InteractionPolicy
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.dataformat.yaml.YAMLFactory
@@ -9,7 +15,6 @@ import com.openlattice.chronicle.android.AndroidDeviceSensorAvailability
 import com.openlattice.chronicle.android.AndroidSensorSample
 import com.openlattice.chronicle.android.AndroidSensorType
 import com.openlattice.chronicle.collection.CollectionAcknowledgmentEntry
-import com.openlattice.chronicle.collection.CollectionModuleSetting
 import com.openlattice.chronicle.participants.ParticipantStats
 import com.openlattice.chronicle.study.StudyUpdate
 import org.junit.Assert.assertEquals
@@ -28,8 +33,13 @@ class SerializedDtoSchemaParityTest {
         val samples = listOf(
             ParticipantStats(study, "P-1"), AndroidDeviceSensorAvailability(),
             AndroidSensorSample(UUID.randomUUID(), AndroidSensorType.values().first(), OffsetDateTime.now(), "UTC"),
-            StudyUpdate(), CollectionModuleSetting(false),
-            CollectionAcknowledgmentEntry(studyId = study, participantId = "P-1", sourceRandomDeviceId = "phone", acknowledgedModules = emptySet(),
+            StudyUpdate(),
+            // Every option set, so each documented property is serialized (an absent option is left out, not null).
+            AndroidSourceSetting(true, collectionCadence = CollectionCadence(intervalSeconds = 900),
+                sensorPolicy = AndroidSensorSetting(setOf(AndroidSensorType.accelerometer)), interactionPolicy = InteractionPolicy(),
+                healthConnectRecordTypes = setOf(HealthConnectRecordType.STEPS)),
+            CollectionAcknowledgmentEntry(studyId = study, participantId = "P-1", sourceRandomDeviceId = "phone",
+                platform = com.openlattice.chronicle.collection.CollectionPlatform.android, build = "research", acknowledgedSources = emptySet(),
                 acknowledgedAt = OffsetDateTime.now()),
         )
         for (sample in samples) {
@@ -40,8 +50,10 @@ class SerializedDtoSchemaParityTest {
                 ))
             val required = sample::class.primaryConstructor!!.parameters.filter { !it.isOptional }.mapNotNull { it.name }.toSet()
             assertEquals("$name required input", required, schema.path("required").map { it.asText() }.toSet())
+            // A class that leaves out null values never writes null: its optional fields are absent, not nullable.
+            val writesNulls = sample.javaClass.getAnnotation(JsonInclude::class.java)?.value != JsonInclude.Include.NON_NULL
             for (parameter in sample::class.primaryConstructor!!.parameters) {
-                assertEquals("$name.${parameter.name} nullability", parameter.type.isMarkedNullable,
+                assertEquals("$name.${parameter.name} nullability", parameter.type.isMarkedNullable && writesNulls,
                     schema["properties"][parameter.name].path("nullable").asBoolean(false))
             }
             if (json.has("@class")) assertEquals("@class", schema.path("discriminator").path("propertyName").asText())

@@ -1,6 +1,8 @@
 package com.openlattice.chronicle.contract
 
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.CollectionSource
+import com.openlattice.chronicle.collection.IosCollectionSource
 import com.openlattice.chronicle.storage.ChroniclePostgresTables
 import com.openlattice.chronicle.storage.PostgresEventTables
 import com.openlattice.chronicle.study.ParticipantDataType
@@ -18,7 +20,8 @@ import org.springframework.context.annotation.Configuration
 import org.springframework.core.type.filter.AnnotationTypeFilter
 
 // =============================================================================
-// The matrix covers every active CollectionModuleId and enforces four contracts:
+// The matrix covers every active collection source of both platforms (AndroidCollectionSource and
+// IosCollectionSource) and enforces four contracts:
 //
 //   Test A (CollectionModuleCoverageMatrixTest)   — static completeness:
 //       active enum <-> matrix is exactly 1:1; retired/reserved ids never
@@ -70,11 +73,13 @@ internal sealed class RlsExpectation {
 
 /** One row of the required module contract matrix. */
 internal data class ModuleContractRow(
-    val module: CollectionModuleId,
+    val module: CollectionSource,
     /** FQCN of the ingesting handler; null only for documented no-upload modules. */
     val handlerClass: String?,
     /** Is the handler a bean declared by a services pod (vs a Kotlin object / controller)? */
     val handlerIsPodBean: Boolean,
+    /** FQCN of the pod bean the controller is constructed with when it carries the handler (the iOS services holder). */
+    val handlerHolderClass: String? = null,
     /** Ingesting method that must exist on StudyController (or SurveyController). */
     val controllerMethod: String?,
     /** Controller class (FQCN) that must declare [controllerMethod]. */
@@ -112,7 +117,7 @@ internal object CollectionModuleContractMatrix {
     )
 
     private fun eventTableRow(
-        module: CollectionModuleId,
+        module: AndroidCollectionSource,
         handlerSimpleName: String,
         controllerMethod: String,
         v4Method: String,
@@ -134,9 +139,39 @@ internal object CollectionModuleContractMatrix {
         ingestionTimestampColumn = "uploaded_at",
         rls = RlsExpectation.Policy("study_isolation_$table"),
         exportEligible = true,
-        exportNote = "ParticipantDataType.${module.exportLaneName()} lane exports $table through the " +
+        exportNote = "ParticipantDataType.${module.exportType} lane exports $table through the " +
             "generic study/participant/time-bounded collection-table download path.",
     )
+
+    /**
+     * An iOS source other than Screen Time: its own Ios*UploadService (built inside the IosSourceUploadServices pod
+     * bean), its own V4 route and table keyed by (study_id, participant_id, record_id), and its own export type.
+     */
+    private fun iosSourceRow(source: IosCollectionSource, handlerSimpleName: String, method: String, observedColumn: String) =
+        ModuleContractRow(
+            module = source,
+            handlerClass = "com.openlattice.chronicle.services.upload.$handlerSimpleName",
+            handlerIsPodBean = false,
+            handlerHolderClass = "com.openlattice.chronicle.services.upload.IosSourceUploadServices",
+            controllerMethod = method,
+            controllerClass = STUDY_CONTROLLER,
+            v4EndpointMethod = method,
+            endpoint = "POST ${requireNotNull(source.uploadPath).removePrefix("/chronicle")}",
+            table = requireNotNull(source.table),
+            idempotency = Idempotency.UniqueKey(
+                setOf("study_id", "participant_id", "record_id"),
+                "PRIMARY KEY (study_id, participant_id, record_id); IosSourceUploadService inserts with ON CONFLICT DO NOTHING",
+            ),
+            studyScopeColumn = "study_id",
+            participantScopeColumn = "participant_id",
+            deviceScopeColumn = "random_device_id",
+            eventTimestampColumn = "recorded_at",
+            ingestionTimestampColumn = "uploaded_at",
+            extraColumns = setOf(observedColumn, "timezone", "producer_version"),
+            rls = RlsExpectation.Policy("study_isolation_${source.table}"),
+            exportEligible = true,
+            exportNote = "ParticipantDataType.${source.exportType} exports ${source.table}.",
+        )
 
     /**
      * The 12 active per-sensor hardware modules.
@@ -144,28 +179,28 @@ internal object CollectionModuleContractMatrix {
      * idempotent ON CONFLICT (sample_id) DO NOTHING semantics against the PK.
      */
     private val ANDROID_SENSOR_MODULES = listOf(
-        CollectionModuleId.SENSOR_ACCELEROMETER,
-        CollectionModuleId.SENSOR_GYROSCOPE,
-        CollectionModuleId.SENSOR_MAGNETOMETER,
-        CollectionModuleId.SENSOR_GRAVITY,
-        CollectionModuleId.SENSOR_LINEAR_ACCELERATION,
-        CollectionModuleId.SENSOR_ROTATION_VECTOR,
-        CollectionModuleId.SENSOR_STEP_COUNTER,
-        CollectionModuleId.SENSOR_LIGHT,
-        CollectionModuleId.SENSOR_PROXIMITY,
-        CollectionModuleId.SENSOR_SIGNIFICANT_MOTION,
-        CollectionModuleId.SENSOR_TILT_DETECTOR,
-        CollectionModuleId.SENSOR_SCREEN_ORIENTATION,
+        AndroidCollectionSource.SENSOR_ACCELEROMETER,
+        AndroidCollectionSource.SENSOR_GYROSCOPE,
+        AndroidCollectionSource.SENSOR_MAGNETOMETER,
+        AndroidCollectionSource.SENSOR_GRAVITY,
+        AndroidCollectionSource.SENSOR_LINEAR_ACCELERATION,
+        AndroidCollectionSource.SENSOR_ROTATION_VECTOR,
+        AndroidCollectionSource.SENSOR_STEP_COUNTER,
+        AndroidCollectionSource.SENSOR_LIGHT,
+        AndroidCollectionSource.SENSOR_PROXIMITY,
+        AndroidCollectionSource.SENSOR_SIGNIFICANT_MOTION,
+        AndroidCollectionSource.SENSOR_TILT_DETECTOR,
+        AndroidCollectionSource.SENSOR_SCREEN_ORIENTATION,
     )
 
-    private fun androidSensorRow(module: CollectionModuleId): ModuleContractRow = ModuleContractRow(
+    private fun androidSensorRow(module: AndroidCollectionSource): ModuleContractRow = ModuleContractRow(
         module = module,
         handlerClass = "com.openlattice.chronicle.services.upload.AndroidSensorDataUploadService",
         handlerIsPodBean = true,
-        controllerMethod = "uploadAndroidSensorDataV4",
+        controllerMethod = "uploadAndroidSensorDataReceiptV4",
         controllerClass = STUDY_CONTROLLER,
-        v4EndpointMethod = "uploadAndroidSensorDataV4",
-        endpoint = "POST /v4/study/{studyId}/participant/{participantId}/android/sensors",
+        v4EndpointMethod = "uploadAndroidSensorDataReceiptV4",
+        endpoint = "POST /v4/study/{studyId}/participant/{participantId}/android/sensors/receipt",
         table = "android_sensor_data",
         idempotency = Idempotency.UniqueKey(
             setOf("sample_id"),
@@ -181,8 +216,8 @@ internal object CollectionModuleContractMatrix {
             "android_sensor_data intentionally carries no uploaded_at column.",
         rls = RlsExpectation.Policy("study_isolation_android_sensor_data"),
         exportEligible = true,
-        exportNote = "ParticipantDataType.AndroidSensor lane (StudyController export -> " +
-            "DataDownloadService.getParticipantsAndroidSensorData).",
+        exportNote = "ParticipantDataType.${module.exportType} lane (StudyController export -> " +
+            "DataDownloadService.getParticipantsAndroidSensorData, this sensor's rows only).",
     )
 
     // Compiled classes asserted by Test B (never their source text) -------------
@@ -199,7 +234,7 @@ internal object CollectionModuleContractMatrix {
 
         // ---- usage-event family: three modules share chronicle_usage_events ----
         ModuleContractRow(
-            module = CollectionModuleId.USAGE_EVENTS,
+            module = AndroidCollectionSource.USAGE_EVENTS,
             handlerClass = "com.openlattice.chronicle.services.upload.AppDataUploadService",
             handlerIsPodBean = true,
             controllerMethod = "uploadAndroidUsageEventDataV4",
@@ -217,11 +252,11 @@ internal object CollectionModuleContractMatrix {
             ingestionTimestampColumn = "uploaded_at",
             rls = RlsExpectation.Policy("study_isolation_usage_events"),
             exportEligible = true,
-            exportNote = "ParticipantDataType.UsageEvents lane (StudyController export -> " +
+            exportNote = "ParticipantDataType.AndroidUsageEvents lane (StudyController export -> " +
                 "DataDownloadService.getParticipantsUsageEventsData).",
         ),
         ModuleContractRow(
-            module = CollectionModuleId.IN_APP_ACTIVITY_CLASS,
+            module = AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS,
             // Shared-row module: the foreground Activity class rides each usage event as the
             // activity_class column; there is no separate payload, handler, or table.
             handlerClass = "com.openlattice.chronicle.services.upload.AppDataUploadService",
@@ -246,7 +281,7 @@ internal object CollectionModuleContractMatrix {
                 "activity_class column in the usage-events download projection.",
         ),
         ModuleContractRow(
-            module = CollectionModuleId.DEVICE_LIFECYCLE,
+            module = AndroidCollectionSource.DEVICE_LIFECYCLE,
             // Shared-row module: DeviceLifecycleCollectionModule (Android) writes lifecycle
             // events into the same ChronicleDb upload queue as usage events; they arrive in the
             // ChronicleData payload of the usage-event endpoint and land in chronicle_usage_events
@@ -273,7 +308,7 @@ internal object CollectionModuleContractMatrix {
         ),
 
         ModuleContractRow(
-            module = CollectionModuleId.USER_IDENTIFICATION,
+            module = AndroidCollectionSource.USER_IDENTIFICATION,
             // Shared-row module: the phone's current device user (participant or someone else)
             // rides each usage event as its username column; there is no separate payload or table.
             handlerClass = "com.openlattice.chronicle.services.upload.AppDataUploadService",
@@ -299,7 +334,7 @@ internal object CollectionModuleContractMatrix {
 
         // ---- documented no-upload exception ----
         ModuleContractRow(
-            module = CollectionModuleId.UPLOAD_TELEMETRY,
+            module = AndroidCollectionSource.UPLOAD_DIAGNOSTICS,
             handlerClass = null,
             handlerIsPodBean = false,
             controllerMethod = null,
@@ -323,7 +358,7 @@ internal object CollectionModuleContractMatrix {
 
         // ---- snapshot upsert ----
         ModuleContractRow(
-            module = CollectionModuleId.SENSOR_AVAILABILITY,
+            module = AndroidCollectionSource.SENSOR_AVAILABILITY,
             // Ingested directly by StudyController.reportAndroidSensorAvailability via
             // UPSERT_SENSOR_AVAILABILITY_SQL (no services.upload class exists for it).
             handlerClass = "com.openlattice.chronicle.controllers.StudyController",
@@ -347,12 +382,12 @@ internal object CollectionModuleContractMatrix {
                 "doubles as the event time of the latest report.",
             rls = RlsExpectation.Policy("study_isolation_android_device_sensor_availability"),
             exportEligible = true,
-            exportNote = "ParticipantDataType.SensorAvailability exports the latest device-capability snapshot.",
+            exportNote = "ParticipantDataType.AndroidSensorAvailability exports the latest device-capability snapshot.",
         ),
 
         // ---- questionnaire ----
         ModuleContractRow(
-            module = CollectionModuleId.QUESTIONNAIRE,
+            module = AndroidCollectionSource.QUESTIONNAIRE,
             handlerClass = "com.openlattice.chronicle.services.surveys.SurveysService",
             handlerIsPodBean = true,
             controllerMethod = "submitQuestionnaireResponses",
@@ -380,7 +415,7 @@ internal object CollectionModuleContractMatrix {
 
         // ---- battery ----
         ModuleContractRow(
-            module = CollectionModuleId.BATTERY_TELEMETRY,
+            module = AndroidCollectionSource.BATTERY,
             handlerClass = "com.openlattice.chronicle.services.upload.BatteryTelemetryUploadService",
             handlerIsPodBean = true,
             controllerMethod = "uploadBatteryTelemetryV4",
@@ -398,7 +433,7 @@ internal object CollectionModuleContractMatrix {
             ingestionTimestampColumn = "uploaded_at",
             rls = RlsExpectation.Policy("study_isolation_battery_telemetry"),
             exportEligible = true,
-            exportNote = "ParticipantDataType.BatteryTelemetry exports battery_telemetry.",
+            exportNote = "ParticipantDataType.AndroidBattery exports battery_telemetry.",
         ),
     ) +
         // ---- 12 per-sensor hardware modules -> android_sensor_data ----
@@ -406,49 +441,83 @@ internal object CollectionModuleContractMatrix {
         listOf(
             // ---- the ten dedicated (study_id, participant_id, event_id) collection tables ----
             eventTableRow(
-                CollectionModuleId.INTERACTION_EVENTS, "InteractionEventsUploadService",
+                AndroidCollectionSource.ACCESSIBILITY_INTERACTION, "InteractionEventsUploadService",
                 "uploadInteractionEventsV4", "uploadInteractionEventsV4", "/interaction", "interaction_events",
             ),
             eventTableRow(
-                CollectionModuleId.AUDIO_ACTIVITY, "AppAudioActivityUploadService",
+                AndroidCollectionSource.AUDIO_ACTIVITY, "AppAudioActivityUploadService",
                 "uploadAudioActivity", "uploadAudioActivityV4", "/audio-activity", "app_audio_activity",
             ),
             eventTableRow(
-                CollectionModuleId.AUDIO_CONTENT, "AppAudioContentUploadService",
+                AndroidCollectionSource.AUDIO_CONTENT, "AppAudioContentUploadService",
                 "uploadAudioContent", "uploadAudioContentV4", "/audio-content", "app_audio_content",
             ),
             eventTableRow(
-                CollectionModuleId.NOTIFICATION_ACTIVITY, "NotificationActivityUploadService",
+                AndroidCollectionSource.NOTIFICATION_ACTIVITY, "NotificationActivityUploadService",
                 "uploadNotificationActivity", "uploadNotificationActivityV4", "/notification-activity",
                 "notification_activity",
             ),
             eventTableRow(
-                CollectionModuleId.SLEEP, "SleepEventsUploadService",
+                AndroidCollectionSource.SLEEP_SEGMENTS, "SleepEventsUploadService",
                 "uploadSleepEvents", "uploadSleepEventsV4", "/sleep", "sleep_events",
             ),
             eventTableRow(
-                CollectionModuleId.ACTIVITY_RECOGNITION, "ActivityRecognitionEventsUploadService",
+                AndroidCollectionSource.ACTIVITY_RECOGNITION, "ActivityRecognitionEventsUploadService",
                 "uploadActivityRecognitionEvents", "uploadActivityRecognitionEventsV4",
                 "/activity-recognition", "activity_recognition_events",
             ),
             eventTableRow(
-                CollectionModuleId.HEALTH_CONNECT, "HealthMetricsUploadService",
+                AndroidCollectionSource.HEALTH_CONNECT, "HealthMetricsUploadService",
                 "uploadHealthMetrics", "uploadHealthMetricsV4", "/health-connect", "health_metrics",
             ),
             eventTableRow(
-                CollectionModuleId.CONNECTIVITY_STATE, "ConnectivityStateEventsUploadService",
+                AndroidCollectionSource.CONNECTIVITY, "ConnectivityStateEventsUploadService",
                 "uploadConnectivityStateEvents", "uploadConnectivityStateEventsV4", "/connectivity-state",
                 "connectivity_state_events",
             ),
             eventTableRow(
-                CollectionModuleId.APP_NETWORK_USAGE, "AppNetworkUsageUploadService",
+                AndroidCollectionSource.APP_NETWORK_USAGE, "AppNetworkUsageUploadService",
                 "uploadAppNetworkUsage", "uploadAppNetworkUsageV4", "/app-network-usage", "app_network_usage",
             ),
             eventTableRow(
-                CollectionModuleId.DEVICE_SETTINGS, "DeviceSettingsUploadService",
+                AndroidCollectionSource.DEVICE_SETTINGS, "DeviceSettingsUploadService",
                 "uploadDeviceSettings", "uploadDeviceSettingsV4", "/device-settings", "device_settings",
             ),
 
+            // ---- iOS: Screen Time keeps its envelope upload and table ----
+            ModuleContractRow(
+                module = IosCollectionSource.SCREEN_TIME,
+                handlerClass = "com.openlattice.chronicle.services.upload.ScreenTimeUsageUploadService",
+                handlerIsPodBean = true,
+                controllerMethod = "uploadScreenTimeData",
+                controllerClass = STUDY_CONTROLLER,
+                v4EndpointMethod = "uploadScreenTimeDataV4",
+                endpoint = "POST ${requireNotNull(IosCollectionSource.SCREEN_TIME.uploadPath).removePrefix("/chronicle")}",
+                table = "ios_screen_time_usage",
+                idempotency = Idempotency.UniqueKey(
+                    setOf("study_id", "participant_id", "random_device_id", "record_id"),
+                    "UNIQUE INDEX ios_screen_time_usage_sequenced_record_key on sequenced captures (V6)",
+                ),
+                studyScopeColumn = "study_id",
+                participantScopeColumn = "participant_id",
+                deviceScopeColumn = "random_device_id",
+                eventTimestampColumn = "observation_start",
+                ingestionTimestampColumn = "uploaded_at",
+                extraColumns = setOf("captured_at", "timezone"),
+                rls = RlsExpectation.Policy("study_isolation_ios_screen_time_usage"),
+                exportEligible = true,
+                exportNote = "ParticipantDataType.IosScreenTime exports ios_screen_time_usage.",
+            ),
+            // ---- iOS: one table per source ----
+            iosSourceRow(IosCollectionSource.SCREEN_STATE, "IosScreenStateUploadService", "uploadIosScreenStateV4", "state"),
+            iosSourceRow(IosCollectionSource.MOTION_ACTIVITY, "IosMotionActivityUploadService", "uploadIosMotionActivityV4", "start_date"),
+            iosSourceRow(IosCollectionSource.PEDOMETER, "IosPedometerUploadService", "uploadIosPedometerV4", "bin_start"),
+            iosSourceRow(IosCollectionSource.BATTERY, "IosBatteryUploadService", "uploadIosBatteryV4", "level"),
+            iosSourceRow(IosCollectionSource.NETWORK_PATH, "IosNetworkPathUploadService", "uploadIosNetworkPathV4", "status"),
+            iosSourceRow(IosCollectionSource.SOUND_CLASSIFICATION, "IosSoundClassificationUploadService",
+                "uploadIosSoundClassificationV4", "window_start"),
+            iosSourceRow(IosCollectionSource.USER_IDENTIFICATION, "IosUserIdentificationUploadService",
+                "uploadIosUserIdentificationV4", "prompted_at"),
         )
 
     /**
@@ -457,23 +526,46 @@ internal object CollectionModuleContractMatrix {
      * Test D pins this map against the enum, then derives every row's exportEligible from it.
      */
     val exportLaneToTable: Map<String, String> = mapOf(
-        "UsageEvents" to "chronicle_usage_events",
+        // Four usage-event sources share chronicle_usage_events, each with its own row filter.
+        "AndroidUsageEvents" to "chronicle_usage_events",
+        "AndroidUsageEventsActivityClass" to "chronicle_usage_events",
+        "AndroidDeviceLifecycle" to "chronicle_usage_events",
+        "AndroidUserIdentification" to "chronicle_usage_events",
+        "AndroidUploadDiagnostics" to "upload_diagnostics",
+        "AndroidSensorAvailability" to "android_device_sensor_availability",
+        "AndroidBattery" to "battery_telemetry",
+        // One export per sensor, each reading its own sensor_type rows of android_sensor_data.
+        "AndroidSensorAccelerometer" to "android_sensor_data",
+        "AndroidSensorGyroscope" to "android_sensor_data",
+        "AndroidSensorMagnetometer" to "android_sensor_data",
+        "AndroidSensorGravity" to "android_sensor_data",
+        "AndroidSensorLinearAcceleration" to "android_sensor_data",
+        "AndroidSensorRotationVector" to "android_sensor_data",
+        "AndroidSensorStepCounter" to "android_sensor_data",
+        "AndroidSensorLight" to "android_sensor_data",
+        "AndroidSensorProximity" to "android_sensor_data",
+        "AndroidSensorSignificantMotion" to "android_sensor_data",
+        "AndroidSensorTiltDetector" to "android_sensor_data",
+        "AndroidSensorScreenOrientation" to "android_sensor_data",
+        "AndroidAccessibilityInteraction" to "interaction_events",
+        "AndroidAudioActivity" to "app_audio_activity",
+        "AndroidAudioContent" to "app_audio_content",
+        "AndroidNotificationActivity" to "notification_activity",
+        "AndroidSleepSegments" to "sleep_events",
+        "AndroidActivityRecognition" to "activity_recognition_events",
+        "AndroidHealthConnect" to "health_metrics",
+        "AndroidConnectivity" to "connectivity_state_events",
+        "AndroidAppNetworkUsage" to "app_network_usage",
+        "AndroidDeviceSettings" to "device_settings",
+        "IosScreenTime" to "ios_screen_time_usage",
+        "IosScreenState" to "ios_screen_state_events",
+        "IosMotionActivity" to "ios_motion_activity",
+        "IosPedometer" to "ios_pedometer",
+        "IosBattery" to "ios_battery",
+        "IosNetworkPath" to "ios_network_path_events",
+        "IosSoundClassification" to "ios_sound_classification",
+        "IosUserIdentification" to "ios_user_identification",
         "AppUsageSurvey" to "app_usage_survey",
-        "IOSScreenTime" to "ios_screen_time_usage",
-        "AndroidSensor" to "android_sensor_data",
-        "SensorAvailability" to "android_device_sensor_availability",
-        "BatteryTelemetry" to "battery_telemetry",
-        "InteractionEvents" to "interaction_events",
-        "AudioActivity" to "app_audio_activity",
-        "AudioContent" to "app_audio_content",
-        "NotificationActivity" to "notification_activity",
-        "SleepEvents" to "sleep_events",
-        "ActivityRecognition" to "activity_recognition_events",
-        "HealthMetrics" to "health_metrics",
-        "ConnectivityState" to "connectivity_state_events",
-        "AppNetworkUsage" to "app_network_usage",
-        "DeviceSettings" to "device_settings",
-        "UploadDiagnostics" to "upload_diagnostics",
     )
 
     /** Public method names the compiled class declares or inherits. */
@@ -491,7 +583,7 @@ class CollectionModuleCoverageMatrixTest {
 
     @Test
     fun `every active module appears exactly once in the matrix`() {
-        val active = CollectionModuleId.activeModules
+        val active = CollectionSource.entries.filter { it.active }.toSet()
         val declared = rows.map { it.module }
 
         val duplicates = declared.groupingBy { it }.eachCount().filterValues { it > 1 }.keys
@@ -525,7 +617,7 @@ class CollectionModuleCoverageMatrixTest {
 
     @Test
     fun `no inactive or retired module appears in the matrix`() {
-        val inactive = CollectionModuleId.entries.filterNot { it.active }.toSet()
+        val inactive = CollectionSource.entries.filterNot { it.active }.toSet()
         val offenders = rows.map { it.module }.filter { it in inactive }
         assertTrue(
             "Retired/reserved module ids must not have active matrix rows: " +
@@ -639,10 +731,19 @@ class CollectionModuleCoverageMatrixTest {
             val controller = Class.forName(row.controllerClass)
             // StudyController is itself the handler for sensor_availability.
             if (controller == handler) continue
+            // An iOS source's service reaches the controller inside its holder bean, which is built with it.
+            val injected = row.handlerHolderClass?.let { holderName ->
+                Class.forName(holderName).also { holder ->
+                    assertTrue(
+                        "${row.module.id}: no ${holder.simpleName} constructor takes a ${handler.simpleName}",
+                        holder.constructors.any { constructor -> constructor.parameterTypes.any { it.isAssignableFrom(handler) } },
+                    )
+                }
+            } ?: handler
             assertTrue(
-                "${row.module.id}: no ${controller.simpleName} constructor takes a ${handler.simpleName} — the handler " +
+                "${row.module.id}: no ${controller.simpleName} constructor takes a ${injected.simpleName} — the handler " +
                     "exists but Spring never gives it to the controller",
-                controller.constructors.any { constructor -> constructor.parameterTypes.any { it.isAssignableFrom(handler) } },
+                controller.constructors.any { constructor -> constructor.parameterTypes.any { it.isAssignableFrom(injected) } },
             )
         }
     }
@@ -690,8 +791,8 @@ class CollectionModuleCoverageMatrixTest {
     fun `every module with server data has a researcher download path`() {
         val unsupported = rows.filterNot { row ->
             row.exportEligible ||
-                row.module == CollectionModuleId.QUESTIONNAIRE ||
-                (row.module == CollectionModuleId.UPLOAD_TELEMETRY && row.table == null)
+                row.module == AndroidCollectionSource.QUESTIONNAIRE ||
+                (row.module == AndroidCollectionSource.UPLOAD_DIAGNOSTICS && row.table == null)
         }
         assertTrue(
             "Modules silently collect data without a researcher download path: " +
@@ -704,20 +805,6 @@ class CollectionModuleCoverageMatrixTest {
             "getQuestionnaireResponses" in CollectionModuleContractMatrix.methodNames(CollectionModuleContractMatrix.DOWNLOAD_SERVICE),
         )
     }
-}
-
-private fun CollectionModuleId.exportLaneName(): String = when (this) {
-    CollectionModuleId.INTERACTION_EVENTS -> "InteractionEvents"
-    CollectionModuleId.AUDIO_ACTIVITY -> "AudioActivity"
-    CollectionModuleId.AUDIO_CONTENT -> "AudioContent"
-    CollectionModuleId.NOTIFICATION_ACTIVITY -> "NotificationActivity"
-    CollectionModuleId.SLEEP -> "SleepEvents"
-    CollectionModuleId.ACTIVITY_RECOGNITION -> "ActivityRecognition"
-    CollectionModuleId.HEALTH_CONNECT -> "HealthMetrics"
-    CollectionModuleId.CONNECTIVITY_STATE -> "ConnectivityState"
-    CollectionModuleId.APP_NETWORK_USAGE -> "AppNetworkUsage"
-    CollectionModuleId.DEVICE_SETTINGS -> "DeviceSettings"
-    else -> error("No dedicated export lane for $id")
 }
 
 // =============================================================================
@@ -931,18 +1018,19 @@ class CollectionModuleCoverageMatrixDbTest {
     }
 
     /**
-     * The iOS Screen Time fixture families (record schemas 1 and 2) have no collection module row; they are covered
-     * here by the export lanes that read their backend table, so a new record schema cannot land outside an export.
+     * The iOS Screen Time fixture families (record schemas 1 and 2) both land in ios_screen_time_usage, the table of
+     * the one Screen Time export, so a new record schema cannot land outside an export.
      */
     @Test
     fun `every Screen Time record schema fixture lands in the iOS Screen Time export lanes`() {
         val families = com.openlattice.chronicle.fixtures.FixtureRegistry.load(
-            PayloadFixtureIngestionTest.resolveModelsRoot(), CollectionModuleId.entries.map { it.id }.toSet(),
+            PayloadFixtureContext.resolveModelsRoot(), CollectionSource.entries.map { it.id }.toSet(),
         ).families.filter { it.backendHandler == "ScreenTimeUsageUploadService" }
         assertEquals(setOf(1, 2), families.map { it.payloadSchemaVersion }.toSet())
+        assertEquals(setOf(IosCollectionSource.SCREEN_TIME.id), families.mapNotNull { it.collectionSource }.toSet())
         val screenTimeLanes = CollectionModuleContractMatrix.exportLaneToTable
             .filterValues { it == ChroniclePostgresTables.IOS_SCREEN_TIME_USAGE.name }.keys
-        assertEquals(setOf("IOSScreenTime"), screenTimeLanes)
+        assertEquals(setOf(ParticipantDataType.IosScreenTime.name), screenTimeLanes)
         families.forEach { family ->
             assertEquals(family.family, ChroniclePostgresTables.IOS_SCREEN_TIME_USAGE.name, family.backendTable)
         }

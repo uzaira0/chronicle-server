@@ -1,5 +1,12 @@
 package com.openlattice.chronicle.services.upload
 
+import com.openlattice.chronicle.collection.IosCollectionSource
+import com.openlattice.chronicle.collection.IosBuild
+import com.openlattice.chronicle.collection.IosCollectionAcknowledgment
+import com.openlattice.chronicle.collection.IosCollectionSection
+import com.openlattice.chronicle.collection.IosSourceSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSection
+import com.openlattice.chronicle.collection.CollectionSettings
 import com.codahale.metrics.MetricRegistry
 import com.codahale.metrics.health.HealthCheckRegistry
 import com.geekbeast.jdbc.DataSourceManager
@@ -10,14 +17,10 @@ import com.openlattice.chronicle.audit.recordingAuditService
 import com.openlattice.chronicle.auditing.AuditEventType
 import com.openlattice.chronicle.auditing.AuditingManager
 import com.openlattice.chronicle.authorization.AuthorizationManager
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
-import com.openlattice.chronicle.collection.CollectionAcknowledgment
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
 import com.openlattice.chronicle.configuration.ChronicleStorageConfiguration
 import com.openlattice.chronicle.configuration.ErrorSanitizationConfig
 import com.openlattice.chronicle.configuration.JacksonSecurityConfig
-import com.openlattice.chronicle.configuration.MobileApiSignatureFilter.Companion.RANDOM_DEVICE_ID_HEADER
+import com.openlattice.chronicle.configuration.MobileApiRequestFilter.Companion.RANDOM_DEVICE_ID_HEADER
 import com.openlattice.chronicle.contract.ChronicleContractTestSchema
 import com.openlattice.chronicle.contract.seedEnrolledParticipant
 import com.openlattice.chronicle.controllers.ChronicleServerExceptionHandler
@@ -347,8 +350,9 @@ class IosScreenTimeUsageEndToEndTest : ServerSweepTestFixture() {
         assertEquals(listOf("com.example.maps" to "iPhone", null to "iPhone"), route.appNamesAndDeviceModels(PARTICIPANT))
     }
 
-    @Test fun screenTimeRequiresEnabledAppUsage() = withRoute { route ->
-        route.disableAppUsage()
+    /** Screen Time is admitted on ios_screen_time alone: turning it off refuses the upload, whatever Android collects. */
+    @Test fun screenTimeRequiresTheEnabledScreenTimeSource() = withRoute { route ->
+        route.disableScreenTime()
         val capture = record(Window(HOUR, HOUR.plusHours(1)), HOUR.plusMinutes(30), 120, app = "Maps")
         route.upload(PARTICIPANT, capture, expectedStatus = 403)
         assertEquals(emptyList<Pair<String, Int>>(), route.stored(PARTICIPANT))
@@ -450,10 +454,10 @@ class IosScreenTimeUsageEndToEndTest : ServerSweepTestFixture() {
             Mockito.verify(controller.webhookService, Mockito.times(expected)).enqueueEvent(any(), any(), any(), any())
         }
 
-        fun disableAppUsage() {
-            val settings = AndroidDataCollectionSetting(modules = mapOf(
-                CollectionModuleId.USAGE_EVENTS to CollectionModuleSetting(enabled = false),
-            ), settingsVersion = 2)
+        fun disableScreenTime() {
+            val settings = CollectionSettings(android = AndroidCollectionSection(), ios = IosCollectionSection(mapOf(
+                IosCollectionSource.SCREEN_TIME to IosSourceSetting(enabled = false),
+            )), settingsVersion = 2)
             postgres.createConnection("").use { connection ->
                 connection.prepareStatement("""
                     UPDATE studies SET settings = jsonb_set(settings, '{DataCollection}', ?::jsonb) WHERE study_id = ?
@@ -547,7 +551,7 @@ class IosScreenTimeUsageEndToEndTest : ServerSweepTestFixture() {
         fun exportedRows(start: OffsetDateTime, end: OffsetDateTime): List<Map<String, Any>> =
             RLSRequestContext.withContext(participantScope) {
                 DataDownloadService(storage).getParticipantsCollectionData(
-                    study, setOf(PARTICIPANT), ParticipantDataType.IOSScreenTime, start, end,
+                    study, setOf(PARTICIPANT), ParticipantDataType.IosScreenTime, start, end,
                 ).toList()
             }
 
@@ -626,7 +630,8 @@ class IosScreenTimeUsageEndToEndTest : ServerSweepTestFixture() {
             listOf(PARTICIPANT, CONTROL).forEach { participant ->
                 seedCollectionDecision(connection, study, participant,
                     RandomDeviceIdUtils.deriveRandomDeviceId(study, participant, sourceDevice), UUID.randomUUID(),
-                    CollectionAcknowledgment(setOf(CollectionModuleId.USAGE_EVENTS), OffsetDateTime.now(), settingsVersion = 1))
+                    IosCollectionAcknowledgment(build = IosBuild.app_store, setOf(IosCollectionSource.SCREEN_TIME), OffsetDateTime.now(),
+                        settingsVersion = 1))
             }
         }
         val configs = ChronicleContractTestSchema.storageConfigurations(postgres, maximumPoolSize = 4)
@@ -676,7 +681,7 @@ class IosScreenTimeUsageEndToEndTest : ServerSweepTestFixture() {
             connectivityStateEventsUploadService = mock(),
             appNetworkUsageUploadService = mock(),
             deviceSettingsUploadService = mock(),
-            uploadDiagnosticsUploadService = mock(),
+            uploadDiagnosticsUploadService = mock(), iosSourceUploadServices = mock(),
             appDataUploadService = mock(),
             downloadService = mock(),
             enrollmentManager = enrollment,

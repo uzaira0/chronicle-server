@@ -1,11 +1,10 @@
 package com.openlattice.chronicle.services.delete
 
+import com.openlattice.chronicle.collection.CollectionSettings
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.fasterxml.jackson.databind.JsonNode
 import com.geekbeast.mappers.mappers.ObjectMappers
 import com.openlattice.chronicle.auditing.AuditingManager
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
-import com.openlattice.chronicle.collection.CollectionDefaults
-import com.openlattice.chronicle.collection.CollectionModuleId
 import com.openlattice.chronicle.services.delete.RestoreContinuityFixture.Companion.storageResolver
 import com.openlattice.chronicle.services.delete.RestoreContinuityFixture.Companion.bootstrapConnection
 import com.openlattice.chronicle.services.studies.CollectionSettingsRepository
@@ -194,9 +193,9 @@ class RestoreCollectionFeaturesTest {
             val repository = CollectionSettingsRepository(connection)
             val before = repository.through(fixture.studyId, 3)
             assertEquals(listOf(1, 2, 3), before.map { it.settingsVersion })
-            assertTrue(CollectionModuleId.BATTERY_TELEMETRY in before.first().effectiveEnabledModuleIds())
-            assertEquals(setOf(CollectionModuleId.UPLOAD_TELEMETRY), before[1].effectiveEnabledModuleIds())
-            assertEquals(before.first().modules, before.last().modules)
+            assertTrue(AndroidCollectionSource.BATTERY in before.first().android.effectiveEnabledSources())
+            assertEquals(setOf(AndroidCollectionSource.UPLOAD_DIAGNOSTICS), before[1].android.effectiveEnabledSources())
+            assertEquals(before.first().android.sources, before.last().android.sources)
             val modulesBefore = revisionModules(connection)
             captureAuthorities(connection)
             fixture.sealContinuityCheckpoint(connection)
@@ -285,7 +284,7 @@ class RestoreCollectionFeaturesTest {
     }
 
     private fun writePolicy(connection: Connection, version: Int, features: Map<StudyFeature, Map<String, Any>>) {
-        val setting: AndroidDataCollectionSetting = CollectionDefaults.androidDataCollectionSetting().copy(settingsVersion = version)
+        val setting: CollectionSettings = CollectionSettings.defaults().copy(settingsVersion = version)
         connection.prepareStatement("UPDATE studies SET settings = ?::jsonb, modules = ?::jsonb WHERE study_id = ?").use {
             it.setString(1, mapper.writeValueAsString(StudySettings(mapOf(StudySettingType.DataCollection to setting))))
             it.setString(2, mapper.writeValueAsString(features))

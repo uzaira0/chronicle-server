@@ -1,13 +1,17 @@
 package com.openlattice.chronicle
 
 import com.auth0.jwt.JWT
+import com.geekbeast.ResourceConfigurationLoader
 import com.geekbeast.jdbc.DataSourceManager
 import com.geekbeast.mappers.mappers.ObjectMappers
 import com.geekbeast.postgres.PostgresPod
 import com.geekbeast.rhizome.configuration.ConfigurationConstants
+import com.geekbeast.rhizome.configuration.jetty.JettyConfiguration
 import com.geekbeast.rhizome.configuration.websockets.BaseRhizomeServer
 import com.geekbeast.rhizome.core.RhizomeApplicationServer
 import com.geekbeast.rhizome.hazelcast.serializers.RhizomeUtils
+import com.geekbeast.rhizome.pods.ConfigurationLoader
+import com.geekbeast.rhizome.pods.LocalConfigurationLoader
 import com.hazelcast.core.HazelcastInstance
 import com.openlattice.chronicle.auditing.AuditEventType
 import com.openlattice.chronicle.authorization.AuthorizationManager
@@ -22,9 +26,7 @@ import com.openlattice.chronicle.authorization.SystemRole
 import com.openlattice.chronicle.authorization.principals.Principals
 import com.openlattice.chronicle.authorization.principals.SecurePrincipalsManager
 import com.openlattice.chronicle.client.ChronicleClient
-import com.openlattice.chronicle.client.RetrofitClientFactory
 import com.openlattice.chronicle.configuration.MobileSecurityConfiguration
-import com.openlattice.chronicle.configuration.MobileApiSignatureFilterTest
 import com.openlattice.chronicle.contract.ChronicleContractTestSchema
 import com.openlattice.chronicle.hazelcast.HazelcastMap
 import com.openlattice.chronicle.mapstores.MapstoresPod
@@ -33,8 +35,6 @@ import com.openlattice.chronicle.storage.StorageResolver
 import com.openlattice.chronicle.users.ConfiguredUserListingService
 import com.zaxxer.hikari.HikariDataSource
 import com.zaxxer.hikari.HikariConfig
-import java.io.File
-import java.net.ServerSocket
 import java.nio.charset.StandardCharsets
 import java.time.Duration
 import java.time.Instant
@@ -45,6 +45,9 @@ import java.util.TreeSet
 import java.util.UUID
 import org.junit.Before
 import org.junit.experimental.categories.Category
+import org.springframework.context.annotation.Bean
+import org.springframework.context.annotation.Configuration
+import org.springframework.context.annotation.Primary
 
 @Category(ChronicleServerTests::class)
 open class ChronicleServerTests {
@@ -57,16 +60,39 @@ open class ChronicleServerTests {
         )
     }
 
+    @Configuration(proxyBeanMethods = false)
+    class TestConfigurationPod {
+        @Bean
+        @Primary
+        fun testConfigurationLoader(): ConfigurationLoader {
+            val overrides = mapOf(
+                "rhizome.yaml" to rhizomeTestConfig(),
+                "jetty.yaml" to jettyTestConfig(),
+                "chronicle-auth.yaml" to authenticationTestConfig(),
+                MobileSecurityConfiguration.key.uri to ObjectMappers.getJsonMapper().writeValueAsString(
+                    MobileSecurityConfiguration(internalWebSecret = System.getenv("CHRONICLE_INTERNAL_WEB_SECRET")
+                        ?.takeIf { it.isNotBlank() } ?: "internal-web-test-fixture-secret")
+                ),
+            )
+            val local = LocalConfigurationLoader()
+            return object : ConfigurationLoader {
+                override fun type() = "test"
+
+                override fun <T> load(clazz: Class<T>): T {
+                    val uri = ResourceConfigurationLoader.getReloadableConfigurationUri(clazz)
+                    return overrides[uri]?.let { ObjectMappers.getYamlMapper().readValue(it, clazz) } ?: local.load(clazz)
+                }
+            }
+        }
+    }
+
     companion object {
         /** The release the test server names in X-Chronicle-Server-Release. */
         const val TEST_SERVER_RELEASE: String = "2026.12.4-test"
 
         @JvmField
-        val testHttpPort: Int = RetrofitClientFactory.testingHttpPort
-        /** Asked of the OS, never derived from the HTTP port: a derived port can sit in the ephemeral range under someone else's connection. */
-        @JvmField
-        internal val testHazelcastPort: Int = ServerSocket(0).use { it.localPort }
-        private val testHazelcastGroup = "chronicle-test-$testHttpPort"
+        val testHttpPort: Int
+        private val testHazelcastGroup = "chronicle-test-${UUID.randomUUID()}"
 
         private val postgres = ChronicleContractTestSchema.prodPostgresContainer("chronicle").apply {
             withUsername("oltest")
@@ -105,7 +131,8 @@ open class ChronicleServerTests {
                 ChronicleServer.webPods,
                 arrayOf(
                     MapstoresPod::class.java,
-                    FailFastTestHazelcastConfigurationPod::class.java,
+                    TestConfigurationPod::class.java,
+                    TestHazelcastConfigurationPod::class.java,
                     RateLimitTestClockPod::class.java,
                 ),
                 RhizomeApplicationServer.DEFAULT_PODS,
@@ -140,16 +167,12 @@ open class ChronicleServerTests {
         init {
             postgres.start()
             ChronicleContractTestSchema.applyFrameworkSchemaAndMigrations(postgres)
-            writeTestConfig()
             testServer.start(*LOCAL_TEST_PROFILES)
 
+            testHttpPort = testServer.context.getBean(JettyConfiguration::class.java)
+                .webConnectorConfiguration.orElseThrow().httpPort
+            check(testHttpPort in 1..65535) { "Jetty did not publish its bound test port" }
             hazelcastInstance = testServer.context.getBean(HazelcastInstance::class.java)
-            check(!hazelcastInstance.config.networkConfig.isPortAutoIncrement) {
-                "Chronicle tests must fail rather than auto-incrementing the isolated Hazelcast port"
-            }
-            check(hazelcastInstance.cluster.localMember.address.port == testHazelcastPort) {
-                "Chronicle test Hazelcast member did not bind the configured port $testHazelcastPort"
-            }
             check(hazelcastInstance.cluster.members.size == 1) {
                 "Chronicle tests require one isolated Hazelcast member"
             }
@@ -214,25 +237,13 @@ open class ChronicleServerTests {
             })
         }
 
-        private fun writeTestConfig() {
-            // Write to the build output classpath without dirtying the source tree.
-            val configDir = File("build/resources/test")
-            configDir.mkdirs()
-            writeRhizomeTestConfig(configDir)
-            writeJettyTestConfig(configDir)
-            writeAuthenticationTestConfig(configDir)
-            ObjectMappers.getJsonMapper().writeValue(File(configDir, MobileSecurityConfiguration.key.uri),
-                MobileSecurityConfiguration(internalWebSecret = System.getenv("CHRONICLE_INTERNAL_WEB_SECRET")
-                    ?.takeIf { it.isNotBlank() } ?: MobileApiSignatureFilterTest.SECRET))
-        }
-
-        private fun writeRhizomeTestConfig(configDir: File) {
+        private fun rhizomeTestConfig(): String {
             val jdbcUrl = postgres.jdbcUrl
             val runtimePool = ObjectMappers.getJsonMapper().writeValueAsString(mapOf(
                 "jdbcUrl" to jdbcUrl, "username" to ChronicleContractTestSchema.RUNTIME_USERNAME,
                 "password" to ChronicleContractTestSchema.RUNTIME_PASSWORD, "maximumPoolSize" to 10,
             ))
-            val yaml = """
+            return """
                 enable-persistence: true
                 session-clustering-enabled: false
                 hazelcast:
@@ -240,17 +251,15 @@ open class ChronicleServerTests {
                     group: "$testHazelcastGroup"
                     password: "trellis"
                     cp-member-count: 0
-                    seed-nodes:
-                        - "127.0.0.1:$testHazelcastPort"
-                    port: $testHazelcastPort
+                    interfaces: ["127.0.0.1"]
+                    port: 0
                 hazelcast-clients:
                     IDS:
                         server: false
                         group: "$testHazelcastGroup"
                         password: "trellis"
                         cp-member-count: 0
-                        seed-nodes:
-                            - "127.0.0.1:$testHazelcastPort"
+                        seed-nodes: []
                 postgres:
                     citus: false
                     initialize-tables: false
@@ -268,13 +277,16 @@ open class ChronicleServerTests {
                         initialize-indices: false
                         hikari: $runtimePool
             """.trimIndent()
-
-            File(configDir, "rhizome.yaml").writeText(yaml)
         }
 
-        private fun writeJettyTestConfig(configDir: File) {
-            File(configDir, "jetty.yaml").writeText(
-                """
+        private fun jettyTestConfig(): String {
+            // Only Playwright needs an address before the worker starts. Jetty binds port 0 for the suite.
+            val port = if (System.getProperty("chronicle.playwright.backend") == "true") {
+                System.getenv("CHRONICLE_TEST_HTTP_PORT")?.toIntOrNull()?.takeIf { it in 1..65535 } ?: 0
+            } else {
+                0
+            }
+            return """
                 max-threads: 200
                 context:
                     descriptor: src/main/webapp/WEB-INF/web.xml
@@ -282,7 +294,7 @@ open class ChronicleServerTests {
                     path: /
                     parent-loader-priority: true
                 web-endpoint:
-                    http-port: $testHttpPort
+                    http-port: $port
                     https-port: 8443
                     use-ssl: false
                     require-ssl: false
@@ -291,12 +303,11 @@ open class ChronicleServerTests {
                 gzip:
                     enabled: true
                 security-enabled: true
-                """.trimIndent()
-            )
+            """.trimIndent()
         }
 
-        private fun writeAuthenticationTestConfig(configDir: File) {
-            val authYaml = """
+        private fun authenticationTestConfig(): String =
+            """
                 testingLoginEnabled: true
                 defaultTestingUserId: "test_user1"
                 configurations:
@@ -319,8 +330,6 @@ open class ChronicleServerTests {
                     email: "admin@chronicle.test"
                     email_verified: true
             """.trimIndent()
-            File(configDir, "chronicle-auth.yaml").writeText(authYaml)
-        }
 
         @JvmField
         val testUser1 = Principal(PrincipalType.USER, "test_user1")

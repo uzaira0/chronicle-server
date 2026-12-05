@@ -1,8 +1,7 @@
 package com.openlattice.chronicle.services.participantaccess
 
-import com.fasterxml.jackson.module.kotlin.readValue
-import com.geekbeast.mappers.mappers.ObjectMappers
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.storage.decodeCollectionSources
+import com.openlattice.chronicle.storage.encodeCollectionSources
 import com.openlattice.chronicle.participantaccess.ParticipantFormKind
 import com.openlattice.chronicle.storage.rls.RLSConnectionCustomizer
 import java.sql.Connection
@@ -229,10 +228,10 @@ internal class EnrollmentAttemptRepository(private val connection: Connection) {
                         proposedApiKeyHash = resultSet.getString("enrollment_proposed_key_hash"),
                         enrollmentSettingsVersion = resultSet.getObject("enrollment_settings_version") as? Int,
                         enrollmentDisclosureVersion = resultSet.getString("enrollment_disclosure_version"),
-                        enrollmentEnabledModules = resultSet.getString("enrollment_enabled_modules")
-                            ?.let(::decodeCollectionModules),
-                        enrollmentRequiredModules = resultSet.getString("enrollment_required_modules")
-                            ?.let(::decodeCollectionModules),
+                        enrollmentEnabledSources = resultSet.getString("enrollment_enabled_modules")
+                            ?.let { decodeCollectionSources(it) },
+                        enrollmentRequiredSources = resultSet.getString("enrollment_required_modules")
+                            ?.let { decodeCollectionSources(it) },
                     ),
                     checkNotNull(resultSet.getObject("enrollment_replay_expires_at", OffsetDateTime::class.java))
                         .withOffsetSameInstant(ZoneOffset.UTC),
@@ -273,20 +272,12 @@ internal class EnrollmentAttemptRepository(private val connection: Connection) {
         statement.setObject(8, replayExpiresAt)
         statement.setObject(9, binding.enrollmentSettingsVersion)
         statement.setString(10, binding.enrollmentDisclosureVersion)
-        statement.setString(11, binding.enrollmentEnabledModules?.let(::encodeCollectionModules))
-        statement.setString(12, binding.enrollmentRequiredModules?.let(::encodeCollectionModules))
+        statement.setString(11, binding.enrollmentEnabledSources?.let(::encodeCollectionSources))
+        statement.setString(12, binding.enrollmentRequiredSources?.let(::encodeCollectionSources))
         statement.setObject(13, accessCodeId)
         statement.setObject(14, now)
         statement.executeUpdate() == 1
     }
-
-    private fun encodeCollectionModules(modules: Set<CollectionModuleId>): String =
-        ObjectMappers.getJsonMapper().writeValueAsString(modules.map { it.id }.sorted())
-
-    private fun decodeCollectionModules(json: String): Set<CollectionModuleId> =
-        ObjectMappers.getJsonMapper().readValue<List<String>>(json)
-            .mapNotNull(CollectionModuleId::fromIdOrNull)
-            .toCollection(LinkedHashSet())
 
     fun load(query: EnrollmentAccessCodeQuery, now: OffsetDateTime): EnrollmentAccessCodeScope? {
         val sql = """

@@ -1,5 +1,12 @@
 package com.openlattice.chronicle.controllers
 
+import com.openlattice.chronicle.collection.IosCollectionSection
+import com.openlattice.chronicle.collection.IosCollectionSource
+import com.openlattice.chronicle.collection.IosSourceSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSection
+import com.openlattice.chronicle.collection.CollectionSettings
+import com.openlattice.chronicle.collection.AndroidSourceSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.services.studies.collectionSettingsForFeatures
 import com.openlattice.chronicle.services.studies.stampDataCollectionSettingsVersion
 import com.openlattice.chronicle.services.studies.stampInitialDataCollectionSettings
@@ -10,10 +17,6 @@ import com.openlattice.chronicle.services.studies.validateClientSupportedCollect
 import com.fasterxml.jackson.core.JsonProcessingException
 import com.openlattice.chronicle.survey.SurveySettings
 import com.geekbeast.mappers.mappers.ObjectMappers
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
-import com.openlattice.chronicle.collection.CollectionDefaults
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
 import com.openlattice.chronicle.collection.CollectionCadence
 import com.openlattice.chronicle.collection.HealthConnectRecordType
 import com.openlattice.chronicle.study.StudySettingType
@@ -58,18 +61,27 @@ class DataCollectionSettingsVersionTest {
 
     @Test
     fun `operational modules cannot require an unavailable consent decision`() {
-        CollectionModuleId.entries.filterNot { it.consentGated }.forEach { module ->
-            val settings = AndroidDataCollectionSetting(modules = mapOf(
-                module to CollectionModuleSetting(enabled = true, required = true),
-            ))
-            val failure = assertThrows("${module.id} must not demand unsupported consent", IllegalArgumentException::class.java) {
+        val androidSettings = AndroidCollectionSource.activeSources.filterNot { it.consentGated }.map { source ->
+            source to CollectionSettings(android = AndroidCollectionSection(mapOf(
+                source to AndroidSourceSetting(enabled = true, required = true),
+            )), ios = IosCollectionSection())
+        }
+        val iosSettings = IosCollectionSource.activeSources.filterNot { it.consentGated }.map { source ->
+            source to CollectionSettings(android = AndroidCollectionSection(), ios = IosCollectionSection(mapOf(
+                source to IosSourceSetting(enabled = true, required = true),
+            )))
+        }
+        assertTrue(androidSettings.isNotEmpty())
+        (androidSettings + iosSettings).forEach { (source, settings) ->
+            val failure = assertThrows("${source.id} must not demand unsupported consent", IllegalArgumentException::class.java) {
                 validateClientSupportedCollectionPolicy(settings)
             }
-            assertTrue(failure.message.orEmpty().contains("no per-module consent decision"))
+            assertTrue(failure.message.orEmpty(),
+                failure.message.orEmpty().contains("${source.id} cannot be required: this source has no per-source consent decision"))
         }
-        validateClientSupportedCollectionPolicy(AndroidDataCollectionSetting(modules = mapOf(
-            CollectionModuleId.BATTERY_TELEMETRY to CollectionModuleSetting(enabled = true, required = true),
-        )))
+        validateClientSupportedCollectionPolicy(CollectionSettings(android = AndroidCollectionSection(mapOf(
+            AndroidCollectionSource.BATTERY to AndroidSourceSetting(enabled = true, required = true),
+        )), ios = IosCollectionSection()))
     }
 
     @Test
@@ -80,23 +92,20 @@ class DataCollectionSettingsVersionTest {
         val stamped = stampInitialDataCollectionSettings(study)
 
         assertEquals(
-            CollectionDefaults.androidDataCollectionSetting(),
+            CollectionSettings.defaults(),
             stamped.settings[StudySettingType.DataCollection],
         )
     }
 
 
 
-    private val baseSetting = AndroidDataCollectionSetting(
-        modules = mapOf(
-            CollectionModuleId.BATTERY_TELEMETRY to CollectionModuleSetting(enabled = true),
-        ),
-        settingsVersion = 4,
-    )
+    private val baseSetting = CollectionSettings(android = AndroidCollectionSection(mapOf(
+            AndroidCollectionSource.BATTERY to AndroidSourceSetting(enabled = true),
+        )), ios = IosCollectionSection(), settingsVersion = 4)
 
     @Test fun testPolicyChangeIncrementsServerRevisionAndIgnoresClientRevision() {
         val changed = baseSetting.copy(
-            modules = mapOf(CollectionModuleId.BATTERY_TELEMETRY to CollectionModuleSetting(enabled = false)),
+            android = AndroidCollectionSection(mapOf(AndroidCollectionSource.BATTERY to AndroidSourceSetting(enabled = false))),
             settingsVersion = 99,
         )
 
@@ -123,7 +132,7 @@ class DataCollectionSettingsVersionTest {
     @Test fun `writing back the read form of a sparse policy is not a change`() {
         // GET settings/type/DataCollection answers the complete effective map; the stored map is sparse.
         val readForm = collectionSettingsForFeatures(settings(baseSetting), collectionFeatures)
-            .getValue(StudySettingType.DataCollection) as AndroidDataCollectionSetting
+            .getValue(StudySettingType.DataCollection) as CollectionSettings
 
         val stamped = stampDataCollectionSettingsVersion(
             settings(baseSetting), update(readForm),
@@ -136,12 +145,12 @@ class DataCollectionSettingsVersionTest {
 
     @Test fun testUnchangedPolicyKeepsStoredSetOrder() {
         fun withRecordTypes(vararg types: HealthConnectRecordType) = baseSetting.copy(
-            modules = mapOf(
-                CollectionModuleId.HEALTH_CONNECT to CollectionModuleSetting(
+            android = AndroidCollectionSection(mapOf(
+                AndroidCollectionSource.HEALTH_CONNECT to AndroidSourceSetting(
                     enabled = true,
                     healthConnectRecordTypes = linkedSetOf(*types),
                 ),
-            ),
+            )),
         )
         val mapper = ObjectMappers.getJsonMapper()
         val stored = mapper.writeValueAsString(
@@ -170,7 +179,7 @@ class DataCollectionSettingsVersionTest {
             requestedFeatures = collectionFeatures,
         )
 
-        assertEquals(AndroidDataCollectionSetting.INITIAL_SETTINGS_VERSION, dataCollection(stamped).settingsVersion)
+        assertEquals(CollectionSettings.INITIAL_SETTINGS_VERSION, dataCollection(stamped).settingsVersion)
     }
 
     @Test fun testAuthoritativeRevisionReadsCurrentSettingsUnderStudyRowLock() {
@@ -192,7 +201,7 @@ class DataCollectionSettingsVersionTest {
         whenever(featureRows.next()).thenReturn(true)
         whenever(featureRows.getString("modules")).thenReturn("{\"CHRONICLE_DATA_COLLECTION\":{}}")
         val changed = baseSetting.copy(
-            modules = mapOf(CollectionModuleId.BATTERY_TELEMETRY to CollectionModuleSetting(enabled = false)),
+            android = AndroidCollectionSection(mapOf(AndroidCollectionSource.BATTERY to AndroidSourceSetting(enabled = false))),
             settingsVersion = 99,
         )
 
@@ -209,9 +218,9 @@ class DataCollectionSettingsVersionTest {
     @Test fun testPerTypeDeltaMergesIntoLockedAuthoritativeSettingsWithoutRevertingDataCollection() {
         val authoritative = settings(
             baseSetting.copy(
-                modules = mapOf(
-                    CollectionModuleId.USAGE_EVENTS to CollectionModuleSetting(enabled = true),
-                ),
+                android = AndroidCollectionSection(mapOf(
+                    AndroidCollectionSource.USAGE_EVENTS to AndroidSourceSetting(enabled = true),
+                )),
                 settingsVersion = 5,
             ),
         )
@@ -227,27 +236,23 @@ class DataCollectionSettingsVersionTest {
     fun testEnabledHealthConnectRequiresAnExplicitRecordTypeScope() {
         assertThrows(IllegalArgumentException::class.java) {
             validateClientSupportedCollectionPolicy(
-                AndroidDataCollectionSetting(
-                    modules = mapOf(
-                        CollectionModuleId.HEALTH_CONNECT to CollectionModuleSetting(enabled = true),
-                    ),
-                ),
+                CollectionSettings(android = AndroidCollectionSection(mapOf(
+                        AndroidCollectionSource.HEALTH_CONNECT to AndroidSourceSetting(enabled = true),
+                    )), ios = IosCollectionSection()),
             )
         }
     }
 
     @Test fun testEnabledHealthConnectAcceptsAnExplicitRecordTypeScope() {
-        val scoped = AndroidDataCollectionSetting(
-            modules = mapOf(
-                CollectionModuleId.HEALTH_CONNECT to CollectionModuleSetting(
+        val scoped = CollectionSettings(android = AndroidCollectionSection(mapOf(
+                AndroidCollectionSource.HEALTH_CONNECT to AndroidSourceSetting(
                     enabled = true,
                     healthConnectRecordTypes = setOf(
                         HealthConnectRecordType.STEPS,
                         HealthConnectRecordType.SLEEP,
                     ),
                 ),
-            ),
-        )
+            )), ios = IosCollectionSection())
 
         val stamped = stampDataCollectionSettingsVersion(
             null, update(scoped),
@@ -257,7 +262,7 @@ class DataCollectionSettingsVersionTest {
 
         assertEquals(
             setOf(HealthConnectRecordType.STEPS, HealthConnectRecordType.SLEEP),
-            dataCollection(stamped).modules.getValue(CollectionModuleId.HEALTH_CONNECT)
+            dataCollection(stamped).android.sources.getValue(AndroidCollectionSource.HEALTH_CONNECT)
                 .healthConnectRecordTypes,
         )
     }
@@ -266,14 +271,12 @@ class DataCollectionSettingsVersionTest {
     fun testNonHealthConnectModuleRejectsHealthConnectRecordTypes() {
         assertThrows(IllegalArgumentException::class.java) {
             validateClientSupportedCollectionPolicy(
-                AndroidDataCollectionSetting(
-                    modules = mapOf(
-                        CollectionModuleId.BATTERY_TELEMETRY to CollectionModuleSetting(
+                CollectionSettings(android = AndroidCollectionSection(mapOf(
+                        AndroidCollectionSource.BATTERY to AndroidSourceSetting(
                             enabled = true,
                             healthConnectRecordTypes = setOf(HealthConnectRecordType.STEPS),
                         ),
-                    ),
-                ),
+                    )), ios = IosCollectionSection()),
             )
         }
     }
@@ -281,7 +284,7 @@ class DataCollectionSettingsVersionTest {
     @Test
     fun testRejectsEverySignedPolicyKnobThePlayBuildDoesNotEnforce() {
         val unsupported = listOf(
-            CollectionModuleSetting(
+            AndroidSourceSetting(
                 enabled = true,
                 collectionCadence = CollectionCadence(intervalSeconds = 60),
             ),
@@ -292,42 +295,42 @@ class DataCollectionSettingsVersionTest {
                 stampDataCollectionSettingsVersion(
                     null,
                     update(
-                        AndroidDataCollectionSetting(
-                            modules = mapOf(CollectionModuleId.USAGE_EVENTS to moduleSetting),
-                        ),
+                        CollectionSettings(android = AndroidCollectionSection(mapOf(AndroidCollectionSource.USAGE_EVENTS to moduleSetting)),
+                            ios = IosCollectionSection()),
                     ),
                     priorFeatures = collectionFeatures,
                     requestedFeatures = collectionFeatures,
                 )
             }
-            assertTrue(error.message.orEmpty().contains("not supported by the Android app"))
+            assertTrue(error.message.orEmpty(), error.message.orEmpty().contains(
+                "android section, android_usage_events: collectionCadence is not a setting of this source",
+            ))
         }
     }
 
     @Test
     fun testAllowsSupportedPullIntervalsWithoutJitter() {
         val supportedModules = setOf(
-            CollectionModuleId.CONNECTIVITY_STATE,
-            CollectionModuleId.DEVICE_SETTINGS,
-            CollectionModuleId.APP_NETWORK_USAGE,
-            CollectionModuleId.HEALTH_CONNECT,
-            CollectionModuleId.BATTERY_TELEMETRY,
+            AndroidCollectionSource.CONNECTIVITY,
+            AndroidCollectionSource.DEVICE_SETTINGS,
+            AndroidCollectionSource.APP_NETWORK_USAGE,
+            AndroidCollectionSource.HEALTH_CONNECT,
+            AndroidCollectionSource.BATTERY,
         )
 
         supportedModules.forEach { moduleId ->
-            val setting = AndroidDataCollectionSetting(
-                modules = mapOf(
-                    moduleId to CollectionModuleSetting(
+            val setting = CollectionSettings(android = AndroidCollectionSection(mapOf(
+                    moduleId to AndroidSourceSetting(
                         enabled = true,
                         collectionCadence = CollectionCadence(intervalSeconds = 60, jitterSeconds = 0),
-                        healthConnectRecordTypes = if (moduleId == CollectionModuleId.HEALTH_CONNECT) {
+                        // Only android_health_connect accepts record types; another source naming them is refused.
+                        healthConnectRecordTypes = if (moduleId == AndroidCollectionSource.HEALTH_CONNECT) {
                             setOf(HealthConnectRecordType.STEPS)
                         } else {
-                            emptySet()
+                            null
                         },
                     ),
-                ),
-            )
+                )), ios = IosCollectionSection())
 
             val stamped = stampDataCollectionSettingsVersion(
                 null, update(setting),
@@ -337,7 +340,7 @@ class DataCollectionSettingsVersionTest {
 
             assertEquals(
                 60L,
-                dataCollection(stamped).modules.getValue(moduleId).collectionCadence.intervalSeconds,
+                checkNotNull(dataCollection(stamped).android.sources.getValue(moduleId).collectionCadence).intervalSeconds,
             )
         }
     }
@@ -346,35 +349,34 @@ class DataCollectionSettingsVersionTest {
     fun testRejectsJitterEvenForSupportedPullModules() {
         assertThrows(IllegalArgumentException::class.java) {
             validateClientSupportedCollectionPolicy(
-                AndroidDataCollectionSetting(
-                    modules = mapOf(
-                        CollectionModuleId.DEVICE_SETTINGS to CollectionModuleSetting(
+                CollectionSettings(android = AndroidCollectionSection(mapOf(
+                        AndroidCollectionSource.DEVICE_SETTINGS to AndroidSourceSetting(
                             enabled = true,
                             collectionCadence = CollectionCadence(intervalSeconds = 60, jitterSeconds = 5),
                         ),
-                    ),
-                ),
+                    )), ios = IosCollectionSection()),
             )
         }
     }
 
-    private fun settings(setting: AndroidDataCollectionSetting): StudySettings =
+    private fun settings(setting: CollectionSettings): StudySettings =
         StudySettings(mapOf(StudySettingType.DataCollection to setting))
 
     @Test
     fun `disabling upload telemetry is rejected because the Play client refuses to enroll without it`() {
         val error = assertThrows(IllegalArgumentException::class.java) {
             validateClientSupportedCollectionPolicy(
-                AndroidDataCollectionSetting(
-                    modules = mapOf(CollectionModuleId.UPLOAD_TELEMETRY to CollectionModuleSetting(enabled = false)),
+                CollectionSettings(
+                    android = AndroidCollectionSection(mapOf(AndroidCollectionSource.UPLOAD_DIAGNOSTICS to AndroidSourceSetting(enabled = false))),
+                    ios = IosCollectionSection(),
                 ),
             )
         }
-        assertTrue(error.message.orEmpty().contains("upload_telemetry cannot be disabled"))
+        assertTrue(error.message.orEmpty(), error.message.orEmpty().contains("android_upload_diagnostics cannot be disabled"))
     }
 
-    private fun update(setting: AndroidDataCollectionSetting): StudyUpdate = StudyUpdate(settings = settings(setting))
+    private fun update(setting: CollectionSettings): StudyUpdate = StudyUpdate(settings = settings(setting))
 
-    private fun dataCollection(update: StudyUpdate): AndroidDataCollectionSetting =
-        update.settings?.get(StudySettingType.DataCollection) as AndroidDataCollectionSetting
+    private fun dataCollection(update: StudyUpdate): CollectionSettings =
+        update.settings?.get(StudySettingType.DataCollection) as CollectionSettings
 }

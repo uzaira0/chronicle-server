@@ -2,7 +2,8 @@ package com.openlattice.chronicle.storage
 
 import com.fasterxml.jackson.module.kotlin.readValue
 import com.geekbeast.mappers.mappers.ObjectMappers
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.CollectionPlatform
+import com.openlattice.chronicle.collection.CollectionSource
 import com.openlattice.chronicle.collection.IssuedCollectionDecision
 import com.openlattice.chronicle.collection.IssuedCollectionDecisionState
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.SETTINGS_VERSION
@@ -10,19 +11,35 @@ import com.openlattice.chronicle.storage.PostgresColumns.Companion.ACKNOWLEDGED_
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.DECLINED_MODULES
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.UNAVAILABLE_MODULES
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.DECISION_SEQ
+import com.openlattice.chronicle.storage.PostgresColumns.Companion.COLLECTION_PLATFORM
 import java.sql.Connection
 import java.util.UUID
 
-/** One module's decision from one acknowledgment, ordered by the phone's decision sequence. */
+/** One source's decision from one acknowledgment, ordered by the phone's decision sequence. */
 internal data class RecordedCollectionDecision(
-    val module: CollectionModuleId,
+    val source: CollectionSource,
     val decision: IssuedCollectionDecision,
     val seq: Long,
 )
 
-/** Each module's decision in force at [seq] (every decision when null): the last at or below it wins. */
-internal fun List<RecordedCollectionDecision>.current(seq: Long? = null): Map<CollectionModuleId, IssuedCollectionDecision> =
-    filter { seq == null || it.seq <= seq }.associate { it.module to it.decision }
+/**
+ * One device's decisions in the phone's decision order, and the platform they were taken on: every acknowledgment of
+ * one enrollment key names sources of the key's device platform only, so [platform] is the platform consent and halt
+ * rules judge this device by. Null when the device has recorded no decision.
+ */
+internal data class CollectionDecisionHistory(
+    val platform: CollectionPlatform?,
+    val decisions: List<RecordedCollectionDecision>,
+) {
+    /** The platforms whose required sources can halt this device: its own, once it has decided anything. */
+    val platforms: Set<CollectionPlatform> get() = setOfNotNull(platform)
+
+    fun isEmpty(): Boolean = decisions.isEmpty()
+
+    /** Each source's decision in force at [seq] (every decision when null): the last at or below it wins. */
+    fun current(seq: Long? = null): Map<CollectionSource, IssuedCollectionDecision> =
+        decisions.filter { seq == null || it.seq <= seq }.associate { it.source to it.decision }
+}
 
 /**
  * One evidence reader for upload authorization, reminders and participant form admission. A device's decisions come
@@ -32,7 +49,8 @@ internal class CollectionDecisionRepository(private val connection: Connection) 
     companion object {
         val SQL = """
             SELECT acknowledgment.acknowledged_modules, acknowledgment.declined_modules,
-                   acknowledgment.unavailable_modules, acknowledgment.settings_version, acknowledgment.decision_seq
+                   acknowledgment.unavailable_modules, acknowledgment.settings_version, acknowledgment.decision_seq,
+                   acknowledgment.platform
             FROM participant_collection_acknowledgment AS acknowledgment
             JOIN api_keys AS mobile_key ON mobile_key.key_id = acknowledgment.evidence_api_key_id
             WHERE mobile_key.study_id = ? AND mobile_key.participant_id = ?
@@ -46,8 +64,9 @@ internal class CollectionDecisionRepository(private val connection: Connection) 
         """.trimIndent()
     }
 
-    fun history(studyId: UUID, participantId: String, device: UUID? = null): List<RecordedCollectionDecision> =
-        connection.prepareStatement(SQL).use { statement ->
+    fun history(studyId: UUID, participantId: String, device: UUID? = null): CollectionDecisionHistory {
+        var platform: CollectionPlatform? = null
+        val decisions = connection.prepareStatement(SQL).use { statement ->
             statement.setObject(1, studyId)
             statement.setString(2, participantId)
             statement.setObject(3, device)
@@ -55,25 +74,42 @@ internal class CollectionDecisionRepository(private val connection: Connection) 
                 while (rows.next()) {
                     val version = rows.getInt(SETTINGS_VERSION.name)
                     if (rows.wasNull()) continue
-                    val accepted = decodeCollectionModules(rows.getString(ACKNOWLEDGED_MODULES.name))
-                    val declined = decodeCollectionModules(rows.getString(DECLINED_MODULES.name))
-                    val unavailable = decodeCollectionModules(rows.getString(UNAVAILABLE_MODULES.name))
+                    val rowPlatform = CollectionPlatform.valueOf(rows.getString(COLLECTION_PLATFORM.name))
+                    check(platform == null || platform == rowPlatform) {
+                        "One enrollment key recorded collection decisions for two platforms"
+                    }
+                    platform = rowPlatform
+                    val accepted = decodeCollectionSources(rows.getString(ACKNOWLEDGED_MODULES.name), rowPlatform)
+                    val declined = decodeCollectionSources(rows.getString(DECLINED_MODULES.name), rowPlatform)
+                    val unavailable = decodeCollectionSources(rows.getString(UNAVAILABLE_MODULES.name), rowPlatform)
                     require((accepted + declined + unavailable).size == accepted.size + declined.size + unavailable.size) {
-                        "Collection acknowledgment contains contradictory module decisions"
+                        "Collection acknowledgment contains contradictory source decisions"
                     }
                     val seq = rows.getLong(DECISION_SEQ.name)
                     val decisions = accepted.associateWith { IssuedCollectionDecisionState.ACCEPTED } +
                         declined.associateWith { IssuedCollectionDecisionState.DECLINED } +
                         unavailable.associateWith { IssuedCollectionDecisionState.UNAVAILABLE }
-                    decisions.forEach { (module, state) ->
-                        add(RecordedCollectionDecision(module, IssuedCollectionDecision(state, version), seq))
+                    decisions.forEach { (source, state) ->
+                        add(RecordedCollectionDecision(source, IssuedCollectionDecision(state, version), seq))
                     }
                 }
             } }
         }
+        return CollectionDecisionHistory(platform, decisions)
+    }
 }
 
-internal fun decodeCollectionModules(json: String?): Set<CollectionModuleId> =
-    ObjectMappers.getJsonMapper().readValue<List<String>>(json ?: "[]").mapTo(linkedSetOf()) {
-        requireNotNull(CollectionModuleId.fromIdOrNull(it)) { "Unknown collection module in receipt" }
+/**
+ * Source ids stored in a receipt or acknowledgment column, all of [platform] when given. A stored id that no source
+ * carries, or one of another platform, means the stored evidence is corrupt: the read fails rather than guessing.
+ */
+internal fun decodeCollectionSources(json: String?, platform: CollectionPlatform? = null): Set<CollectionSource> =
+    ObjectMappers.getJsonMapper().readValue<List<String>>(json ?: "[]").mapTo(linkedSetOf()) { id ->
+        val source = requireNotNull(CollectionSource.fromIdOrNull(id)) { "Unknown collection source in stored evidence" }
+        require(platform == null || source.platform == platform) { "Stored evidence names a source of another platform" }
+        source
     }
+
+/** The stored form of a source set: sorted ids. */
+internal fun encodeCollectionSources(sources: Set<CollectionSource>): String =
+    ObjectMappers.getJsonMapper().writeValueAsString(sources.map { it.id }.sorted())

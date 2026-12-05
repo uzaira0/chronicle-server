@@ -61,3 +61,28 @@ the same participant's nearest-in-time recorded zone, else the study time zone, 
 UTC. The table has no device column, so the participant is the scope. The migration
 fills stored rows and reports the count; ingest applies the same function to each
 stored batch. A filled zone is stored like a recorded one.
+
+## Per-platform collection sources
+
+V11 moves the DataCollection setting to version 3 (an `android` and an `ios` section of per-platform source ids,
+[design](../../../../../docs/design/per-platform-collection-sources.md)). `chronicle_collection_source_id_map_v3()`
+records the old module id to source id mapping; the migration applies it to every study setting (at its own
+`settingsVersion`), every collection acknowledgment (which gains `platform` and `build`) and every bound enrollment
+receipt. The settings-revision ledger keeps its version 2 rows as issued: readers translate them with
+`chronicle_collection_settings_v3()`, and the ledger trigger accepts a candidate equal to the translated revision.
+Each acknowledgment row is rewritten by `chronicle_collection_decision_v3()` (platform, build and source ids) and
+each receipt by `chronicle_collection_receipt_v3()`. Restore continuity reads a checkpoint captured before V11 (its
+acknowledgment table has no `platform` column) through the same three functions, so a 2026.12.4 backup restored into
+a V11 server ends in the state an in-place upgrade reaches (`PreV11BackupRestoreTest`). A revision the restore
+replays from the checkpoint keeps its original `issued_at`: the ledger trigger takes it from the checkpoint's own row,
+which only the restore can create, as `chronicle_record_capture_cutoff()` imports an earlier database's stop.
+On an iPhone the old `usage_events` decision becomes `ios_screen_time` and `battery_telemetry` becomes `ios_battery`;
+no other old id names an iOS source, so the study settings turn `ios_battery` off and mirror Screen Time only.
+
+Each iOS source other than Screen Time has its own table (`ios_screen_state_events`, `ios_motion_activity`,
+`ios_pedometer`, `ios_battery`, `ios_network_path_events`, `ios_sound_classification`, `ios_user_identification`),
+keyed by the phone's record id per participant, with the device time and zone as captured. iOS rows of
+`battery_telemetry` move to `ios_battery`, each under the record id `chronicle_collection_ios_battery_record_v3()` gives
+its sample id; a selfhost rollback to 2026.12.4 uses the same function to tell a moved row from one recorded after the
+update. `connectivity_state_events` and `health_metrics` have no device column and
+no iOS table to receive them; the migration log counts their rows of iPhone-only participants, which stay.

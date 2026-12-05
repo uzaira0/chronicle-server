@@ -2,6 +2,7 @@ package com.openlattice.chronicle.services.delete
 
 import com.openlattice.chronicle.collection.SleepEventType
 import com.openlattice.chronicle.storage.ChroniclePostgresTables
+import com.openlattice.chronicle.storage.IosSourceTables
 import com.openlattice.chronicle.storage.PostgresColumns
 import com.openlattice.chronicle.storage.PostgresEventColumns
 import com.openlattice.chronicle.storage.PostgresEventTables
@@ -139,6 +140,11 @@ public object ChronicleDataAssetRegistry {
             "device-settings", ChroniclePostgresTables.DEVICE_SETTINGS.name,
             captureTimeSql = PostgresColumns.SAMPLE_TIMESTAMP.name,
         ),
+    ) +
+        // One table per iOS source (V11), each judged by the row's first observed instant.
+        IosSourceTables.BY_SOURCE.values.map { table ->
+            ParticipantDataAsset(table.source.id.replace('_', '-'), table.name, captureTimeSql = table.observedAt.name)
+        } + listOf(
         ParticipantDataAsset(
             "upload-diagnostics", "upload_diagnostics",
             captureTimeSql = "last_occurred_at",

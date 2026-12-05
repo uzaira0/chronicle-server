@@ -230,7 +230,7 @@ class AnnotationConcurrencyTest : ServerSweepTestFixture() {
             connectivityStateEventsUploadService = mock(),
             appNetworkUsageUploadService = mock(),
             deviceSettingsUploadService = mock(),
-            uploadDiagnosticsUploadService = mock(),
+            uploadDiagnosticsUploadService = mock(), iosSourceUploadServices = mock(),
             appDataUploadService = mock(),
             downloadService = mock(),
             enrollmentManager = mock(),

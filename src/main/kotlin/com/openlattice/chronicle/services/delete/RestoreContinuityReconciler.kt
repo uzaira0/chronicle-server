@@ -67,10 +67,51 @@ public open class RestoreContinuityReconciler(
                     "AND parent.study_id = source.study_id AND parent.participant_id = source.participant_id))",
             )
         }
-    }
 
-    private fun applicableAuthority(table: String): String =
-        "(SELECT source.* FROM chronicle_restore_continuity.$table source WHERE ${AUTHORITY_SUBJECTS.getValue(table)})"
+        private fun applicableAuthority(table: String): String =
+            "(SELECT source.* FROM chronicle_restore_continuity.$table source WHERE ${AUTHORITY_SUBJECTS.getValue(table)})"
+
+        /**
+         * The applicable rows of a collection table of the checkpoint, as this schema stores them. A checkpoint captured
+         * from a database before V11 ([moduleEra]) holds module-era rows: its acknowledgments, published settings and
+         * enrollment receipts are read through V11's own rules (`chronicle_collection_decision_v3`,
+         * `chronicle_collection_settings_v3`, `chronicle_collection_receipt_v3`) against the restored schema, which V11 has
+         * just migrated, so each row equals what V11 makes of the same row in place. The ledger keeps version 2
+         * revisions as issued, so its rows are read as they are. The checkpoint tables are never changed, so its digest
+         * still holds.
+         */
+        private fun collectionAuthority(table: String, moduleEra: Boolean): String {
+            if (!moduleEra) return applicableAuthority(table)
+            val checkpoint = "chronicle_restore_continuity.$table"
+            val subjects = AUTHORITY_SUBJECTS.getValue(table)
+            return when (table) {
+                "participant_collection_acknowledgment" -> """
+                    (SELECT (jsonb_populate_record(NULL::public.participant_collection_acknowledgment,
+                                to_jsonb(source) || to_jsonb(decided))).*
+                     FROM $checkpoint source
+                     CROSS JOIN LATERAL public.chronicle_collection_decision_v3(source.study_id, source.participant_id,
+                         source.evidence_api_key_id, source.acknowledged_modules, source.declined_modules,
+                         source.unavailable_modules) decided
+                     WHERE $subjects)
+                """.trimIndent()
+                "published_data_collection_settings" -> """
+                    (SELECT (jsonb_populate_record(NULL::$checkpoint, to_jsonb(source)
+                                || jsonb_build_object('setting', public.chronicle_collection_settings_v3(source.setting)))).*
+                     FROM $checkpoint source
+                     WHERE $subjects)
+                """.trimIndent()
+                "enrollment_invitations" -> """
+                    (SELECT (jsonb_populate_record(NULL::$checkpoint, to_jsonb(source) || to_jsonb(translated))).*
+                     FROM $checkpoint source
+                     CROSS JOIN LATERAL public.chronicle_collection_receipt_v3(source.study_id,
+                         source.enrollment_random_device_id, source.enrollment_enabled_modules,
+                         source.enrollment_required_modules) translated
+                     WHERE $subjects)
+                """.trimIndent()
+                else -> applicableAuthority(table)
+            }
+        }
+    }
 
     private fun skippedAuthorityCounts(connection: Connection): String =
         connection.createStatement().use { statement ->
@@ -99,9 +140,9 @@ public open class RestoreContinuityReconciler(
                     val skippedAuthorities = skippedAuthorityCounts(coordinationConnection)
                     val operations = loadOperations().map(::withRestoredSubject)
                     validatePublicConflicts(operations)
-                    validateAuthorityConflicts()
+                    validateAuthorityConflicts(checkpoint)
                     applyRestoredAuthorities(checkpoint)
-                    applyCapturedAuthorities()
+                    applyCapturedAuthorities(checkpoint)
                     applyContainmentAndReceipts()
                     applyErasedDeviceKeyTombstones()
 
@@ -404,7 +445,8 @@ public open class RestoreContinuityReconciler(
         }
     }
 
-    private fun applyCapturedAuthorities() {
+    private fun applyCapturedAuthorities(checkpoint: RestoreContinuityCheckpoint) {
+        val moduleEra = checkpoint.capturedBeforeSourceIds
         storageResolver.getPlatformStorage().connection.use { connection ->
             withTransaction(connection) {
                 setDeletionWorkerContext(connection, transactionLocal = true)
@@ -419,12 +461,12 @@ public open class RestoreContinuityReconciler(
                     statement.executeUpdate("""
                         INSERT INTO participant_collection_acknowledgment
                         SELECT (jsonb_populate_record(NULL::participant_collection_acknowledgment, to_jsonb(source))).*
-                        FROM ${applicableAuthority("participant_collection_acknowledgment")} source
+                        FROM ${collectionAuthority("participant_collection_acknowledgment", moduleEra)} source
                         ORDER BY source.settings_version, source.recorded_at, source.id
                         ON CONFLICT (id) DO NOTHING
                     """.trimIndent())
                     statement.executeQuery("""
-                        SELECT count(*) FROM ${applicableAuthority("participant_collection_acknowledgment")} source
+                        SELECT count(*) FROM ${collectionAuthority("participant_collection_acknowledgment", moduleEra)} source
                         LEFT JOIN participant_collection_acknowledgment target USING (id)
                         WHERE to_jsonb(source) IS DISTINCT FROM to_jsonb(target)
                     """.trimIndent()).use { rows ->
@@ -532,7 +574,8 @@ public open class RestoreContinuityReconciler(
         }
     }
 
-    private fun validateAuthorityConflicts() {
+    private fun validateAuthorityConflicts(checkpoint: RestoreContinuityCheckpoint) {
+        val moduleEra = checkpoint.capturedBeforeSourceIds
         storageResolver.getPlatformStorage().connection.use { connection ->
             val conflicts = connection.createStatement().use { statement ->
                 statement.executeQuery(
@@ -545,7 +588,7 @@ public open class RestoreContinuityReconciler(
                           AND target.settings_version = source.settings_version
                          WHERE target.setting <> source.setting OR target.study_modules <> source.study_modules) +
                         (SELECT count(*)
-                         FROM ${applicableAuthority("published_data_collection_settings")} source
+                         FROM ${collectionAuthority("published_data_collection_settings", moduleEra)} source
                          JOIN studies target ON target.study_id = source.study_id
                          WHERE jsonb_typeof(target.settings -> 'DataCollection') = 'object'
                            AND target.settings -> 'DataCollection' ->> 'settingsVersion' ~ '^[1-9][0-9]*$'
@@ -559,7 +602,7 @@ public open class RestoreContinuityReconciler(
                                )
                            )) +
                         (SELECT count(*)
-                         FROM ${applicableAuthority("enrollment_invitations")} source
+                         FROM ${collectionAuthority("enrollment_invitations", moduleEra)} source
                          JOIN participant_form_access_codes target
                            ON target.access_code_id = source.access_code_id
                            OR target.token_hash = source.token_hash
@@ -589,6 +632,7 @@ public open class RestoreContinuityReconciler(
     // This is one database transaction by design: splitting the statements across
     // independently callable methods would make partial authority replay easier.
     private fun applyRestoredAuthorities(checkpoint: RestoreContinuityCheckpoint) {
+        val moduleEra = checkpoint.capturedBeforeSourceIds
         storageResolver.getPlatformStorage().connection.use { connection ->
             withTransaction(connection) {
                 setDeletionWorkerContext(connection, transactionLocal = true)
@@ -613,7 +657,7 @@ public open class RestoreContinuityReconciler(
 
                                 FOR revision IN
                                     SELECT source.study_id, source.setting, source.study_modules
-                                    FROM ${applicableAuthority("published_data_collection_settings")} source
+                                    FROM ${collectionAuthority("published_data_collection_settings", moduleEra)} source
                                 LOOP
                                     UPDATE studies
                                     SET settings = jsonb_set(
@@ -652,7 +696,7 @@ public open class RestoreContinuityReconciler(
                            source.enrollment_disclosure_version,
                            source.enrollment_enabled_modules,
                            source.enrollment_required_modules
-                    FROM ${applicableAuthority("enrollment_invitations")} source
+                    FROM ${collectionAuthority("enrollment_invitations", moduleEra)} source
                     WHERE NOT EXISTS (
                         SELECT 1
                         FROM participant_form_access_codes target
@@ -682,7 +726,7 @@ public open class RestoreContinuityReconciler(
                             enrollment_disclosure_version = source.enrollment_disclosure_version,
                             enrollment_enabled_modules = source.enrollment_enabled_modules,
                             enrollment_required_modules = source.enrollment_required_modules
-                        FROM ${applicableAuthority("enrollment_invitations")} source
+                        FROM ${collectionAuthority("enrollment_invitations", moduleEra)} source
                         WHERE target.access_code_id = source.access_code_id
                           AND target.token_hash = source.token_hash
                     """.trimIndent(),
@@ -694,7 +738,7 @@ public open class RestoreContinuityReconciler(
                         WHERE target.form_kind = 'ENROLLMENT'
                           AND NOT EXISTS (
                               SELECT 1
-                              FROM ${applicableAuthority("enrollment_invitations")} source
+                              FROM ${collectionAuthority("enrollment_invitations", moduleEra)} source
                               WHERE source.access_code_id = target.access_code_id
                                 AND source.token_hash = target.token_hash
                           )
@@ -703,12 +747,12 @@ public open class RestoreContinuityReconciler(
                     statement.setObject(1, checkpoint.createdAt)
                     statement.executeUpdate()
                 }
-                verifyRestoredAuthorities(connection)
+                verifyRestoredAuthorities(connection, moduleEra)
             }
         }
     }
 
-    private fun verifyRestoredAuthorities(connection: Connection) {
+    private fun verifyRestoredAuthorities(connection: Connection, moduleEra: Boolean) {
         val violations = connection.createStatement().use { statement ->
             statement.executeQuery(
                 """
@@ -722,19 +766,19 @@ public open class RestoreContinuityReconciler(
                       AND target.study_modules = source.study_modules
                      WHERE target.study_id IS NULL) +
                     (SELECT count(*)
-                     FROM ${applicableAuthority("published_data_collection_settings")} source
+                     FROM ${collectionAuthority("published_data_collection_settings", moduleEra)} source
                      JOIN studies target ON target.study_id = source.study_id
                      WHERE target.settings -> 'DataCollection' <> source.setting OR target.modules <> source.study_modules) +
                     (SELECT count(*)
                      FROM participant_form_access_codes target
-                     LEFT JOIN ${applicableAuthority("enrollment_invitations")} source
+                     LEFT JOIN ${collectionAuthority("enrollment_invitations", moduleEra)} source
                        ON source.access_code_id = target.access_code_id
                       AND source.token_hash = target.token_hash
                      WHERE target.form_kind = 'ENROLLMENT'
                        AND source.access_code_id IS NULL
                        AND target.revoked_at IS NULL) +
                     (SELECT count(*)
-                    FROM ${applicableAuthority("enrollment_invitations")} source
+                    FROM ${collectionAuthority("enrollment_invitations", moduleEra)} source
                     LEFT JOIN participant_form_access_codes target
                        ON target.access_code_id = source.access_code_id
                       AND target.token_hash = source.token_hash

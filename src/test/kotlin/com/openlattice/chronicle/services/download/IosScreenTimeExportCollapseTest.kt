@@ -63,7 +63,7 @@ class IosScreenTimeExportCollapseTest {
     }
 
     private fun export(start: OffsetDateTime, end: OffsetDateTime): List<Pair<String, Int>> = connection().use { connection ->
-        val sql = DataDownloadService.collectionDataSql(ParticipantDataType.IOSScreenTime, filterParticipants = true)
+        val sql = DataDownloadService.collectionDataSql(ParticipantDataType.IosScreenTime, filterParticipants = true)
         connection.prepareStatement(sql).use { ps ->
             var index = DataDownloadService.bindDownloadScope(ps, studyId, setOf("participant-1"))
             ps.setObject(++index, start)

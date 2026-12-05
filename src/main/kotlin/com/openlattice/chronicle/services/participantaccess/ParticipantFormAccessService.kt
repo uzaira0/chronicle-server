@@ -6,7 +6,7 @@ import com.openlattice.chronicle.auditing.AuditableEvent
 import com.openlattice.chronicle.auditing.AuditedTransactionBuilder
 import com.openlattice.chronicle.auditing.AuditingManager
 import com.openlattice.chronicle.authorization.AclKey
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.CollectionSource
 import com.openlattice.chronicle.exceptions.CollectionUnavailableException
 import com.openlattice.chronicle.i18n.Messages
 import com.openlattice.chronicle.participantaccess.ParticipantFormAccessCodeResponse
@@ -117,8 +117,8 @@ public data class EnrollmentAttemptBinding(
     /** Replay requires complete consent evidence; incomplete bindings never authorize a retry. */
     val enrollmentSettingsVersion: Int?,
     val enrollmentDisclosureVersion: String?,
-    val enrollmentEnabledModules: Set<CollectionModuleId>?,
-    val enrollmentRequiredModules: Set<CollectionModuleId>?,
+    val enrollmentEnabledSources: Set<CollectionSource>?,
+    val enrollmentRequiredSources: Set<CollectionSource>?,
 ) {
     internal fun securelyMatches(other: EnrollmentAttemptBinding): Boolean =
         sameIdentity(other) && sameHashes(other) && sameEnrollmentTerms(other)
@@ -137,8 +137,8 @@ public data class EnrollmentAttemptBinding(
     private fun sameEnrollmentTerms(other: EnrollmentAttemptBinding): Boolean =
         enrollmentSettingsVersion != null && enrollmentSettingsVersion == other.enrollmentSettingsVersion &&
             enrollmentDisclosureVersion != null && enrollmentDisclosureVersion == other.enrollmentDisclosureVersion &&
-            enrollmentEnabledModules != null && enrollmentEnabledModules == other.enrollmentEnabledModules &&
-            enrollmentRequiredModules != null && enrollmentRequiredModules == other.enrollmentRequiredModules
+            enrollmentEnabledSources != null && enrollmentEnabledSources == other.enrollmentEnabledSources &&
+            enrollmentRequiredSources != null && enrollmentRequiredSources == other.enrollmentRequiredSources
 }
 
 /** A consumed invitation may authorize only its exact request binding, and only for a bounded recovery window. */

@@ -394,6 +394,10 @@ public class PostgresColumns private constructor() {
             PostgresColumnDefinition("evidence_access_code_id", PostgresDatatype.UUID)
         @JvmField val EVIDENCE_API_KEY_ID =
             PostgresColumnDefinition("evidence_api_key_id", PostgresDatatype.UUID)
+        /** The platform (a [com.openlattice.chronicle.collection.CollectionPlatform] name) whose sources one decision names. */
+        @JvmField val COLLECTION_PLATFORM = PostgresColumnDefinition("platform", PostgresDatatype.TEXT).notNull()
+        /** The build that took the decision: an Android flavour or an iOS build name. */
+        @JvmField val COLLECTION_BUILD = PostgresColumnDefinition("build", PostgresDatatype.TEXT).notNull()
 
         // Per-module consent: the declined set + what triggered the decision.
         @JvmField val DECLINED_MODULES =

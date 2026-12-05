@@ -1,9 +1,6 @@
 package com.openlattice.chronicle.services.download
 
-import com.geekbeast.postgres.PostgresTableDefinition
 import com.openlattice.chronicle.storage.ChroniclePostgresTables
-import com.openlattice.chronicle.storage.PostgresEventTables
-import com.openlattice.chronicle.services.upload.UploadDiagnosticsUploadService
 import com.openlattice.chronicle.services.studies.StudyManager
 import com.openlattice.chronicle.study.StudyFeature
 import com.openlattice.chronicle.study.ParticipantDataType
@@ -19,8 +16,9 @@ public class StoredExportTypes(private val storedData: StoredDataRepository, pri
         val modules = studies.getStudy(studyId).modules
         val types = if (StudyFeature.CHRONICLE_DATA_COLLECTION in modules) ParticipantDataType.entries else {
             ParticipantDataType.entries.filter { type ->
-                type == ParticipantDataType.UploadDiagnostics ||
-                    storedData.hasRows(studyId, tableFor(type), eventStorage = type in EVENT_TYPES)
+                type == ParticipantDataType.AndroidUploadDiagnostics || rowsFor(type).let { rows ->
+                    storedData.hasRows(studyId, rows.table, rows.eventStorage, rows.rowFilter)
+                }
             }
         }
         return StudyExportAvailability(
@@ -30,16 +28,7 @@ public class StoredExportTypes(private val storedData: StoredDataRepository, pri
         )
     }
 
-    internal fun tableFor(type: ParticipantDataType): PostgresTableDefinition =
-        DataDownloadService.COLLECTION_EXPORTS[type]?.table ?: when (type) {
-            ParticipantDataType.UsageEvents -> PostgresEventTables.CHRONICLE_USAGE_EVENTS
-            ParticipantDataType.AndroidSensor -> ChroniclePostgresTables.ANDROID_SENSOR_DATA
-            ParticipantDataType.AppUsageSurvey -> ChroniclePostgresTables.APP_USAGE_SURVEY
-            ParticipantDataType.UploadDiagnostics -> PostgresTableDefinition(UploadDiagnosticsUploadService.TABLE)
-            else -> error("Missing export source for ${type.name}")
-        }
-
-    private companion object {
-        val EVENT_TYPES = setOf(ParticipantDataType.UsageEvents)
-    }
+    /** The stored rows one export type reads; every export type names them, from [DataDownloadService.exportRows]. */
+    internal fun rowsFor(type: ParticipantDataType): DataDownloadService.Companion.ExportRows =
+        DataDownloadService.exportRows(type)
 }

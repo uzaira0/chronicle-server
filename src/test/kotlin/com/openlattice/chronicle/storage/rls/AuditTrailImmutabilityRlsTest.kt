@@ -112,8 +112,8 @@ class AuditTrailImmutabilityRlsTest {
     private fun appendAcknowledgment(connection: Connection, studyId: UUID, participantId: String): Int =
         connection.prepareStatement("""
             INSERT INTO participant_collection_acknowledgment
-                (id, study_id, participant_id, source_random_device_id, acknowledged_modules, acknowledged_at, decision_seq)
-            VALUES (gen_random_uuid(), ?, ?, 'fixture-device', '[]', now(), 1)
+                (id, platform, build, study_id, participant_id, source_random_device_id, acknowledged_modules, acknowledged_at, decision_seq)
+            VALUES (gen_random_uuid(), 'android', 'research', ?, ?, 'fixture-device', '[]', now(), 1)
         """.trimIndent()).use {
             it.setObject(1, studyId)
             it.setString(2, participantId)

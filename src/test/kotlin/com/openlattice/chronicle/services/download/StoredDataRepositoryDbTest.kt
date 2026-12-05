@@ -1,8 +1,10 @@
 package com.openlattice.chronicle.services.download
 
+import com.openlattice.chronicle.collection.IosCollectionSection
+import com.openlattice.chronicle.collection.AndroidCollectionSection
+import com.openlattice.chronicle.collection.CollectionSettings
 import com.openlattice.chronicle.contract.seedCandidate
 
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
 import com.openlattice.chronicle.data.ParticipationStatus
 import com.openlattice.chronicle.services.delete.RestoreContinuityFixture
 import com.openlattice.chronicle.services.delete.RestoreContinuityFixture.Companion.storageResolver
@@ -39,7 +41,8 @@ class StoredDataRepositoryDbTest {
         val withoutRows = UUID.randomUUID()
         val settings = StudySettings(mapOf(
             StudySettingType.ParticipantPolicy to TestDataFactory.participantPolicy(),
-            StudySettingType.DataCollection to AndroidDataCollectionSetting(settingsVersion = 1),
+            StudySettingType.DataCollection to CollectionSettings(android = AndroidCollectionSection(emptyMap()), ios = IosCollectionSection(),
+                settingsVersion = 1),
         ))
         listOf(withRows, withoutRows).forEach { studyFixture.insertStudySettings(it, "Export $it", settings) }
         try {

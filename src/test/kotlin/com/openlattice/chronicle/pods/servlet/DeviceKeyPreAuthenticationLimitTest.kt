@@ -1,6 +1,11 @@
 package com.openlattice.chronicle.pods.servlet
 
+import com.openlattice.chronicle.collection.AndroidCollectionSection
+import com.openlattice.chronicle.collection.AndroidSourceSetting
+import com.openlattice.chronicle.collection.CollectionSettings
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.ChronicleServerTests
+import com.openlattice.chronicle.RateLimitTestClock
 import com.openlattice.chronicle.UsageEnrollmentFixtures.UsageEnrollmentFixture
 import com.openlattice.chronicle.UsageEnrollmentFixtures.beginUsageEnrollmentFixture
 import com.openlattice.chronicle.UsageEnrollmentFixtures.enrollUsageFixture
@@ -10,12 +15,9 @@ import com.openlattice.chronicle.apikey.ApiKeyCreateRequest
 import com.openlattice.chronicle.auditing.AuditingManager
 import com.openlattice.chronicle.client.Environment
 import com.openlattice.chronicle.client.RetrofitClientFactory
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
-import com.openlattice.chronicle.collection.CollectionDefaults
-import com.openlattice.chronicle.collection.CollectionModuleId
 import com.openlattice.chronicle.configuration.RateLimitConfiguration
 import com.openlattice.chronicle.configuration.PreAuthenticationRateLimitFilter
-import com.openlattice.chronicle.configuration.MobileApiSignatureFilter
+import com.openlattice.chronicle.configuration.MobileApiRequestFilter
 import com.openlattice.chronicle.controllers.ReviewerEnrollmentController
 import com.openlattice.chronicle.data.ParticipationStatus
 import com.openlattice.chronicle.filters.ChronicleCookieOrBearerTokenResolver
@@ -88,9 +90,10 @@ class DeviceKeyPreAuthenticationLimitTest : ChronicleServerTests() {
     private fun batteryStudy(title: String): UUID {
         val study = clientUser1.studyApi.createStudy(Study(title = title, contact = "test@openlattice.com"))
         prepareUsageFixture(clientUser1, study)
-        val settings = clientUser1.studyApi.getStudySetting(study, StudySettingType.DataCollection) as AndroidDataCollectionSetting
-        clientUser1.studyApi.updateStudySettings(study, StudySettingType.DataCollection, settings.copy(modules = settings.modules +
-            (CollectionModuleId.BATTERY_TELEMETRY to CollectionDefaults.moduleSetting(CollectionModuleId.BATTERY_TELEMETRY, enabled = true))))
+        val settings = clientUser1.studyApi.getStudySetting(study, StudySettingType.DataCollection) as CollectionSettings
+        clientUser1.studyApi.updateStudySettings(study, StudySettingType.DataCollection,
+            settings.copy(android = AndroidCollectionSection(settings.android.sources +
+            (AndroidCollectionSource.BATTERY to AndroidSourceSetting.defaultFor(AndroidCollectionSource.BATTERY).withEnabled(true)))))
         return study
     }
 
@@ -199,11 +202,11 @@ class DeviceKeyPreAuthenticationLimitTest : ChronicleServerTests() {
         val study = batteryStudy("API keys do not authenticate reviewer secrets")
         val phone = phone(study)
         // The shared fixture disables reviewer enrollment; enable its real credential filter for this request chain.
-        val reviewer = MobileApiSignatureFilter(hazelcastInstance, "reviewer-test-signing-secret",
+        val reviewer = MobileApiRequestFilter(
             reviewerEnrollmentSecret = "reviewer-test-secret", reviewerStudyId = study)
         val chain = testServer.context.getBean(SecurityFilterChain::class.java)
         val enabled = DefaultSecurityFilterChain(AnyRequestMatcher.INSTANCE, chain.filters.map {
-            if (it is MobileApiSignatureFilter) reviewer else it
+            if (it is MobileApiRequestFilter) reviewer else it
         })
         assertLimitedLikeBefore("reviewer secret guesses", 401) {
             val request = MockHttpServletRequest("POST", ReviewerEnrollmentController.PATH).apply {
@@ -373,16 +376,18 @@ class DeviceKeyPreAuthenticationLimitTest : ChronicleServerTests() {
         val (live, expired, revoked) = List(3) { surveySession(phone) }
         updateSession(expired, "idle_expires_at = now() - interval '1 minute'")
         updateSession(revoked, "revoked_at = now()")
-        assertLimitedLikeBefore("unknown sessions", 401) {
-            request(ParticipantSessionSecrets.generateToken()).statusCode()
+        testServer.context.getBean(RateLimitTestClock::class.java).whileFrozen {
+            assertLimitedLikeBefore("unknown sessions", 401) {
+                request(ParticipantSessionSecrets.generateToken()).statusCode()
+            }
+            repeat(capacity + 1) { index ->
+                val response = request(live)
+                assertEquals("live session $index: ${response.body()}", 200, response.statusCode())
+            }
+            assertEquals("expired session", 429, request(expired).statusCode())
+            assertEquals("revoked session", 429, request(revoked).statusCode())
+            assertEquals("garbage cookie", 429, request("not-a-session").statusCode())
         }
-        repeat(capacity + 1) { index ->
-            val response = request(live)
-            assertEquals("live session $index: ${response.body()}", 200, response.statusCode())
-        }
-        assertEquals("expired session", 429, request(expired).statusCode())
-        assertEquals("revoked session", 429, request(revoked).statusCode())
-        assertEquals("garbage cookie", 429, request("not-a-session").statusCode())
     }
 
     @Test

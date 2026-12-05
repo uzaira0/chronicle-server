@@ -1,5 +1,8 @@
 package com.openlattice.chronicle.services.studies
 
+import com.openlattice.chronicle.collection.AndroidCollectionSection
+import com.openlattice.chronicle.collection.CollectionSettings
+import com.openlattice.chronicle.collection.IosCollectionSection
 import com.openlattice.chronicle.study.StudySetting
 import com.openlattice.chronicle.authorization.principals.Principals
 import java.sql.Connection
@@ -175,13 +178,13 @@ public open class StudySettingsAuditService(
             return "Setting '$settingKey' was updated (no effective change)"
         }
 
-        // Module-granular summary for DataCollection settings shaped like
-        // AndroidDataCollectionSetting (a `modules` map keyed by CollectionModuleId).
+        // Source-granular summary for DataCollection settings shaped like CollectionSettings
+        // (`android.sources` and `ios.sources` maps keyed by source id; every id names its platform).
         // Production passes the setting objects (not Maps), so the generic map-diff
-        // below never fires for them — this is what surfaces per-module deltas
-        // (enabled/disabled/added/removed) in the audit trail. Falls through to the
-        // generic diff for any other DataCollection shape (e.g. the legacy free-form
-        // ChronicleDataCollectionSettings), preserving existing behavior.
+        // below never fires for them — this is what surfaces per-source deltas
+        // (enabled/disabled/reconfigured) in the audit trail. A setting object is compared by its
+        // effective sources, since storage leaves out every choice equal to the source's default.
+        // Falls through to the generic diff for any other DataCollection shape.
         if (settingKey == StudySettingType.DataCollection) {
             moduleChangeSummary(beforeValue, afterValue)?.let { return it }
         }
@@ -208,10 +211,10 @@ public open class StudySettingsAuditService(
     }
 
     /**
-     * Produces a per-module change summary for two AndroidDataCollectionSetting-shaped
-     * values (each carrying a `modules` map keyed by module id). Reports which modules
-     * were enabled, disabled, added, removed, or otherwise reconfigured. Returns `null`
-     * if either value is not module-shaped, so the caller can fall back to a generic diff.
+     * Produces a per-source change summary for two CollectionSettings-shaped values (each
+     * carrying per-platform `sources` maps keyed by source id). Reports which sources were
+     * enabled, disabled, added, removed, or otherwise reconfigured. Returns `null` if either
+     * value is not source-shaped, so the caller can fall back to a generic diff.
      */
     private fun moduleChangeSummary(beforeValue: Any?, afterValue: Any): String? {
         val before = extractModules(beforeValue) ?: return null
@@ -225,7 +228,7 @@ public open class StudySettingsAuditService(
             if (b == a) continue // module entry unchanged — don't report it
             changes.add(describeModuleChange(moduleId, b, a))
         }
-        if (changes.isEmpty()) return null
+        if (changes.isEmpty()) return "Setting 'DataCollection' was updated (no effective change)"
         return "Setting 'DataCollection' updated: ${changes.joinToString(", ")}"
     }
 
@@ -249,10 +252,10 @@ public open class StudySettingsAuditService(
     }
 
     /**
-     * Normalizes an AndroidDataCollectionSetting-shaped value to its `modules` map
-     * (module id -> per-module config map). Accepts either a raw `Map` or a setting
-     * object (serialized via the mapper). Returns `null` when there is no `modules`
-     * map, signalling a non-module-shaped value.
+     * Normalizes a CollectionSettings-shaped value to one map of its sections' sources
+     * (source id -> per-source config map; ids are unique across platforms). Accepts either a
+     * raw `Map` or a setting object (serialized via the mapper). Returns `null` when neither
+     * section is present, signalling a value of another shape.
      */
     // reason: boundary catch — Jackson convertValue + unchecked map casts can raise several
     // unrelated runtime types; any failure means "not module-shaped" so we fall back to null
@@ -263,10 +266,15 @@ public open class StudySettingsAuditService(
             @Suppress("UNCHECKED_CAST")
             val asMap = when (value) {
                 is Map<*, *> -> value as Map<String, Any?>
+                is CollectionSettings -> mapper.convertValue(value.copy(
+                    android = AndroidCollectionSection(value.android.effectiveSources()),
+                    ios = IosCollectionSection(value.ios.effectiveSources()),
+                ), Map::class.java) as Map<String, Any?>
                 else -> mapper.convertValue(value, Map::class.java) as Map<String, Any?>
             }
-            val modules = asMap["modules"] as? Map<*, *> ?: return null
-            modules.entries.associate { (k, v) ->
+            val sections = listOf("android", "ios").mapNotNull { asMap[it] as? Map<*, *> }
+            if (sections.isEmpty()) return null
+            sections.flatMap { (it["sources"] as? Map<*, *>).orEmpty().entries }.associate { (k, v) ->
                 @Suppress("UNCHECKED_CAST")
                 k.toString() to (v as? Map<String, Any?> ?: emptyMap())
             }

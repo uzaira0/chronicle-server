@@ -1,11 +1,16 @@
 package com.openlattice.chronicle.services.studies
 
+import com.openlattice.chronicle.collection.AndroidFlavour
+import com.openlattice.chronicle.collection.AndroidCollectionAcknowledgment
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.ScopedLogCapture
-import com.openlattice.chronicle.collection.CollectionAcknowledgment
 import com.openlattice.chronicle.collection.CollectionAcknowledgmentEntry
-import com.openlattice.chronicle.collection.CollectionModuleId
 import com.openlattice.chronicle.collection.ConsentTrigger
-import com.openlattice.chronicle.sources.SourceDeviceType
+import com.openlattice.chronicle.collection.CollectionPlatform
+import com.openlattice.chronicle.collection.CollectionSource
+import com.openlattice.chronicle.collection.IosBuild
+import com.openlattice.chronicle.collection.IosCollectionAcknowledgment
+import com.openlattice.chronicle.collection.IosCollectionSource
 import com.openlattice.chronicle.storage.StorageResolver
 import com.zaxxer.hikari.HikariDataSource
 import org.junit.Assert.assertEquals
@@ -50,17 +55,19 @@ class ParticipantCollectionAcknowledgmentServiceTest {
             acknowledgment,
         )
 
-        verify(fixture.statement).setString(5, "[\"battery_telemetry\"]")
-        verify(fixture.statement).setString(10, "[\"usage_events\"]")
-        verify(fixture.statement).setString(11, "[\"sensor_accelerometer\"]")
+        verify(fixture.statement).setString(5, "[\"android_battery\"]")
+        verify(fixture.statement).setString(10, "[\"android_usage_events\"]")
+        verify(fixture.statement).setString(11, "[\"android_sensor_accelerometer\"]")
         verify(fixture.statement).setInt(9, 7)
         verify(fixture.statement).setString(13, policyVersion)
         verify(fixture.statement).setString(14, digest)
         verify(fixture.statement).setLong(15, 1L)
-        verify(fixture.statement).setObject(16, accessCodeId)
-        verify(fixture.statement).setObject(17, apiKeyId)
+        verify(fixture.statement).setString(16, "android")
+        verify(fixture.statement).setString(17, "research")
+        verify(fixture.statement).setObject(18, accessCodeId)
+        verify(fixture.statement).setObject(19, apiKeyId)
         assertEquals(listOf(7), fixture.loadedSettingsVersions)
-        assertEquals(acknowledgment.unavailableModules, entry.unavailableModules)
+        assertEquals(acknowledgment.unavailableSources, entry.unavailableSources)
         assertEquals(7, entry.settingsVersion)
         assertEquals(policyVersion, entry.disclosureVersion)
         assertEquals(digest, entry.manifestDigest)
@@ -97,13 +104,13 @@ class ParticipantCollectionAcknowledgmentServiceTest {
             enrollmentAcknowledgment().copy(disclosureVersion = "other"),
             enrollmentAcknowledgment().copy(manifestDigest = "b".repeat(64)),
             enrollmentAcknowledgment().copy(
-                acknowledgedModules = setOf(CollectionModuleId.USAGE_EVENTS),
-                declinedModules = setOf(CollectionModuleId.BATTERY_TELEMETRY),
+                acknowledgedSources = setOf(AndroidCollectionSource.USAGE_EVENTS),
+                declinedSources = setOf(AndroidCollectionSource.BATTERY),
             ),
             enrollmentAcknowledgment().copy(
-                acknowledgedModules = setOf(CollectionModuleId.BATTERY_TELEMETRY),
-                declinedModules = emptySet(),
-                unavailableModules = emptySet(),
+                acknowledgedSources = setOf(AndroidCollectionSource.BATTERY),
+                declinedSources = emptySet(),
+                unavailableSources = emptySet(),
             ),
         )
 
@@ -147,10 +154,12 @@ class ParticipantCollectionAcknowledgmentServiceTest {
             studyId = studyId,
             participantId = participantId,
             sourceRandomDeviceId = sourceRandomDeviceId,
-            acknowledgedModules = acknowledgment.acknowledgedModules,
+            platform = acknowledgment.platform,
+            build = acknowledgment.buildName,
+            acknowledgedSources = acknowledgment.acknowledgedSources,
             acknowledgedAt = acknowledgment.acknowledgedAt,
-            declinedModules = acknowledgment.declinedModules,
-            unavailableModules = acknowledgment.unavailableModules,
+            declinedSources = acknowledgment.declinedSources,
+            unavailableSources = acknowledgment.unavailableSources,
             trigger = acknowledgment.trigger,
             recordedAt = OffsetDateTime.parse("2026-08-17T12:00:01Z"),
             appVersion = acknowledgment.appVersion,
@@ -175,10 +184,12 @@ class ParticipantCollectionAcknowledgmentServiceTest {
             studyId = studyId,
             participantId = participantId,
             sourceRandomDeviceId = sourceRandomDeviceId,
-            acknowledgedModules = acknowledgment.acknowledgedModules,
+            platform = acknowledgment.platform,
+            build = acknowledgment.buildName,
+            acknowledgedSources = acknowledgment.acknowledgedSources,
             acknowledgedAt = acknowledgment.acknowledgedAt,
-            declinedModules = acknowledgment.declinedModules,
-            unavailableModules = acknowledgment.unavailableModules,
+            declinedSources = acknowledgment.declinedSources,
+            unavailableSources = acknowledgment.unavailableSources,
             trigger = acknowledgment.trigger,
             appVersion = acknowledgment.appVersion,
             settingsVersion = acknowledgment.settingsVersion,
@@ -187,8 +198,8 @@ class ParticipantCollectionAcknowledgmentServiceTest {
         )
         val fixture = fixture(authority(), existing)
         val changed = acknowledgment.copy(
-            acknowledgedModules = setOf(CollectionModuleId.USAGE_EVENTS),
-            declinedModules = setOf(CollectionModuleId.BATTERY_TELEMETRY),
+            acknowledgedSources = setOf(AndroidCollectionSource.USAGE_EVENTS),
+            declinedSources = setOf(AndroidCollectionSource.BATTERY),
         )
 
         assertThrows(CollectionAcknowledgmentRejectedException::class.java) {
@@ -201,13 +212,13 @@ class ParticipantCollectionAcknowledgmentServiceTest {
     fun `delayed reconsent accepts its server issued historical revision after latest advances`() {
         val historicalAuthority = authority().copy(
             latestSettingsVersion = 9,
-            decisionEnabledModules = setOf(CollectionModuleId.BATTERY_TELEMETRY),
-            decisionRequiredModules = emptySet(),
+            decisionEnabledSources = setOf(AndroidCollectionSource.BATTERY),
+            decisionRequiredSources = emptySet(),
         )
         val delayed = enrollmentAcknowledgment().copy(
-            acknowledgedModules = setOf(CollectionModuleId.BATTERY_TELEMETRY),
-            declinedModules = emptySet(),
-            unavailableModules = emptySet(),
+            acknowledgedSources = setOf(AndroidCollectionSource.BATTERY),
+            declinedSources = emptySet(),
+            unavailableSources = emptySet(),
             trigger = ConsentTrigger.SETTINGS_CHANGE,
             settingsVersion = 7,
         )
@@ -225,13 +236,13 @@ class ParticipantCollectionAcknowledgmentServiceTest {
         val futureAuthority = authority().copy(
             latestSettingsVersion = 9,
             decisionSettingsVersion = 10,
-            decisionEnabledModules = setOf(CollectionModuleId.BATTERY_TELEMETRY),
-            decisionRequiredModules = emptySet(),
+            decisionEnabledSources = setOf(AndroidCollectionSource.BATTERY),
+            decisionRequiredSources = emptySet(),
         )
         val acknowledgment = enrollmentAcknowledgment().copy(
-            acknowledgedModules = setOf(CollectionModuleId.BATTERY_TELEMETRY),
-            declinedModules = emptySet(),
-            unavailableModules = emptySet(),
+            acknowledgedSources = setOf(AndroidCollectionSource.BATTERY),
+            declinedSources = emptySet(),
+            unavailableSources = emptySet(),
             trigger = ConsentTrigger.SETTINGS_CHANGE,
             settingsVersion = 10,
         )
@@ -273,13 +284,13 @@ class ParticipantCollectionAcknowledgmentServiceTest {
         val preEnrollmentAuthority = authority().copy(
             latestSettingsVersion = 9,
             decisionSettingsVersion = 6,
-            decisionEnabledModules = setOf(CollectionModuleId.BATTERY_TELEMETRY),
-            decisionRequiredModules = emptySet(),
+            decisionEnabledSources = setOf(AndroidCollectionSource.BATTERY),
+            decisionRequiredSources = emptySet(),
         )
         val acknowledgment = enrollmentAcknowledgment().copy(
-            acknowledgedModules = setOf(CollectionModuleId.BATTERY_TELEMETRY),
-            declinedModules = emptySet(),
-            unavailableModules = emptySet(),
+            acknowledgedSources = setOf(AndroidCollectionSource.BATTERY),
+            declinedSources = emptySet(),
+            unavailableSources = emptySet(),
             trigger = ConsentTrigger.SETTINGS_CHANGE,
             settingsVersion = 6,
         )
@@ -298,13 +309,13 @@ class ParticipantCollectionAcknowledgmentServiceTest {
         val requiredAuthority = authority().copy(
             latestSettingsVersion = 9,
             decisionSettingsVersion = 9,
-            decisionEnabledModules = setOf(CollectionModuleId.BATTERY_TELEMETRY),
-            decisionRequiredModules = setOf(CollectionModuleId.BATTERY_TELEMETRY),
+            decisionEnabledSources = setOf(AndroidCollectionSource.BATTERY),
+            decisionRequiredSources = setOf(AndroidCollectionSource.BATTERY),
         )
         val declined = enrollmentAcknowledgment().copy(
-            acknowledgedModules = emptySet(),
-            declinedModules = setOf(CollectionModuleId.BATTERY_TELEMETRY),
-            unavailableModules = emptySet(),
+            acknowledgedSources = emptySet(),
+            declinedSources = setOf(AndroidCollectionSource.BATTERY),
+            unavailableSources = emptySet(),
             trigger = ConsentTrigger.SETTINGS_CHANGE,
             settingsVersion = 9,
         )
@@ -331,13 +342,13 @@ class ParticipantCollectionAcknowledgmentServiceTest {
         val requiredAuthority = authority().copy(
             latestSettingsVersion = 9,
             decisionSettingsVersion = 9,
-            decisionEnabledModules = setOf(CollectionModuleId.BATTERY_TELEMETRY),
-            decisionRequiredModules = setOf(CollectionModuleId.BATTERY_TELEMETRY),
+            decisionEnabledSources = setOf(AndroidCollectionSource.BATTERY),
+            decisionRequiredSources = setOf(AndroidCollectionSource.BATTERY),
         )
         val inconsistent = enrollmentAcknowledgment().copy(
-            acknowledgedModules = emptySet(),
-            declinedModules = setOf(CollectionModuleId.BATTERY_TELEMETRY),
-            unavailableModules = emptySet(),
+            acknowledgedSources = emptySet(),
+            declinedSources = setOf(AndroidCollectionSource.BATTERY),
+            unavailableSources = emptySet(),
             trigger = ConsentTrigger.PARTICIPANT_TOGGLE,
             settingsVersion = 9,
         )
@@ -360,12 +371,12 @@ class ParticipantCollectionAcknowledgmentServiceTest {
         val fixture = fixture(authority().copy(
             latestSettingsVersion = 9,
             decisionSettingsVersion = 8,
-            decisionRequiredModules = emptySet(),
+            decisionRequiredSources = emptySet(),
         ))
         val reconsent = enrollmentAcknowledgment().copy(
-            acknowledgedModules = setOf(CollectionModuleId.BATTERY_TELEMETRY),
-            declinedModules = emptySet(),
-            unavailableModules = emptySet(),
+            acknowledgedSources = setOf(AndroidCollectionSource.BATTERY),
+            declinedSources = emptySet(),
+            unavailableSources = emptySet(),
             trigger = ConsentTrigger.SETTINGS_CHANGE,
             settingsVersion = 9,
         )
@@ -378,140 +389,98 @@ class ParticipantCollectionAcknowledgmentServiceTest {
         verify(fixture.statement, never()).executeUpdate()
     }
 
+    // An Android build collects battery on every phone, so no decision may call it unavailable: the acknowledgment cannot
+    // be read at all, on either path, including a body whose repeated JSON key rewrote the field during decoding.
     @Test
-    fun `post enrollment unavailable modules cannot hide a required non sensor decision`() {
-        val requiredAuthority = authority().copy(
-            latestSettingsVersion = 9,
-            decisionSettingsVersion = 9,
-            decisionRequiredModules = setOf(CollectionModuleId.BATTERY_TELEMETRY),
-        )
-        val fixture = fixture(requiredAuthority)
-
-        val bypass = enrollmentAcknowledgment().copy(
-            acknowledgedModules = emptySet(),
-            declinedModules = setOf(CollectionModuleId.USAGE_EVENTS),
-            unavailableModules = setOf(
-                CollectionModuleId.BATTERY_TELEMETRY,
-                CollectionModuleId.SENSOR_ACCELEROMETER,
-            ),
+    fun `an android acknowledgment cannot call a source its build always collects unavailable`() {
+        val post = enrollmentAcknowledgment().copy(
+            acknowledgedSources = emptySet(),
             trigger = ConsentTrigger.SETTINGS_CHANGE,
             settingsVersion = 9,
         )
-        // An Android phone collects battery telemetry, so it cannot call that module unavailable.
-        val refused = assertThrows(CollectionAcknowledgmentRejectedException::class.java) {
-            fixture.service.recordAcknowledgment(studyId, participantId, sourceRandomDeviceId, apiKeyId, bypass)
-        }
-        assertEquals(
-            "A module may be unavailable only when this device cannot collect it: [battery_telemetry]",
-            refused.message,
-        )
-        verify(fixture.statement, never()).executeUpdate()
-    }
-
-    // The payload carries no platform, so the service checks unavailable modules against the enrolled device's type
-    // and refuses a contradiction as a rejected acknowledgment (COLLECTION_ACK_REJECTED) before any write, on both
-    // paths, including a body whose repeated JSON key rewrote the field after decoding.
-    @Test
-    fun `an android device reporting a non sensor module unavailable is a rejected acknowledgment on both paths`() {
-        val postEnrollmentAuthority = authority().copy(
-            latestSettingsVersion = 9,
-            decisionSettingsVersion = 9,
-        )
-        val cases = listOf(
-            authority() to enrollmentAcknowledgment().copy(acknowledgedModules = emptySet()),
-            postEnrollmentAuthority to enrollmentAcknowledgment().copy(
-                acknowledgedModules = emptySet(),
-                trigger = ConsentTrigger.SETTINGS_CHANGE,
-                settingsVersion = 9,
-            ),
-        )
-        for ((caseAuthority, acknowledgment) in cases) {
-            val fixture = fixture(caseAuthority)
+        for (acknowledgment in listOf(enrollmentAcknowledgment().copy(acknowledgedSources = emptySet()), post)) {
+            val refused = assertThrows(IllegalArgumentException::class.java) {
+                acknowledgment.copy(unavailableSources = setOf(AndroidCollectionSource.BATTERY, AndroidCollectionSource.SENSOR_ACCELEROMETER))
+            }
+            assertEquals("The research build collects android_battery on every device; it cannot be unavailable", refused.message)
+            // A repeated key sets the field after the constructor ran; the service checks the build again.
             val smuggled = decodeWithRepeatedUnavailableKey(acknowledgment)
-            assertEquals(
-                setOf(CollectionModuleId.BATTERY_TELEMETRY, CollectionModuleId.SENSOR_ACCELEROMETER),
-                smuggled.unavailableModules,
-            )
-
-            val refused = assertThrows(CollectionAcknowledgmentRejectedException::class.java) {
+            assertEquals(setOf(AndroidCollectionSource.BATTERY, AndroidCollectionSource.SENSOR_ACCELEROMETER), smuggled.unavailableSources)
+            val fixture = fixture(authority())
+            val rejected = assertThrows(CollectionAcknowledgmentRejectedException::class.java) {
                 fixture.service.recordAcknowledgment(studyId, participantId, sourceRandomDeviceId, apiKeyId, smuggled)
             }
-
-            assertEquals(
-                "A module may be unavailable only when this device cannot collect it: [battery_telemetry]",
-                refused.message,
-            )
+            assertEquals("The research build collects android_battery on every device; it cannot be unavailable", rejected.message)
             verify(fixture.statement, never()).executeUpdate()
         }
     }
 
-    // The user's test study requires Android-only modules (device lifecycle, battery telemetry); an iPhone collects
-    // only usage events and reports the rest unavailable, and that enrollment must be accepted.
+    // An iPhone decides iOS sources only. The App Store build collects Screen Time and reports the research-build
+    // sources unavailable; a required source it collects must still be accepted, and Android decisions are refused.
     @Test
-    fun `an iphone enrolls in a study whose required modules it cannot collect`() {
-        val androidRequired = setOf(CollectionModuleId.DEVICE_LIFECYCLE, CollectionModuleId.BATTERY_TELEMETRY)
-        val enabled = androidRequired + CollectionModuleId.USAGE_EVENTS + CollectionModuleId.SENSOR_ACCELEROMETER
+    fun `an iphone decides its own platform's sources and reports research build sources unavailable`() {
+        val enabled = setOf<CollectionSource>(IosCollectionSource.SCREEN_TIME, IosCollectionSource.BATTERY,
+            IosCollectionSource.MOTION_ACTIVITY)
+        val required = setOf<CollectionSource>(IosCollectionSource.SCREEN_TIME, IosCollectionSource.BATTERY)
         val iphone = authority().copy(
-            enrollmentEnabledModules = enabled,
-            enrollmentRequiredModules = androidRequired + CollectionModuleId.USAGE_EVENTS,
-            decisionEnabledModules = enabled,
-            decisionRequiredModules = androidRequired + CollectionModuleId.USAGE_EVENTS,
-            deviceType = SourceDeviceType.Ios,
+            enrollmentEnabledSources = enabled,
+            enrollmentRequiredSources = required,
+            decisionEnabledSources = enabled,
+            decisionRequiredSources = required,
+            devicePlatform = CollectionPlatform.ios,
         )
-        val acknowledgment = enrollmentAcknowledgment().copy(
-            acknowledgedModules = setOf(CollectionModuleId.USAGE_EVENTS),
-            declinedModules = emptySet(),
-            unavailableModules = enabled - CollectionModuleId.USAGE_EVENTS,
+        val acknowledgment = IosCollectionAcknowledgment(
+            build = IosBuild.app_store,
+            acknowledgedSources = setOf(IosCollectionSource.SCREEN_TIME),
+            unavailableSources = setOf(IosCollectionSource.BATTERY, IosCollectionSource.MOTION_ACTIVITY),
+            acknowledgedAt = OffsetDateTime.parse("2026-08-17T12:00:00Z"),
+            trigger = ConsentTrigger.ENROLLMENT,
+            appVersion = "1.0.0",
+            settingsVersion = 7,
+            disclosureVersion = policyVersion,
+            manifestDigest = digest,
         )
 
         val entry = fixture(iphone).service.recordAcknowledgment(
-            studyId,
-            participantId,
-            sourceRandomDeviceId,
-            apiKeyId,
-            acknowledgment,
+            studyId, participantId, sourceRandomDeviceId, apiKeyId, acknowledgment,
         )
 
-        assertEquals(setOf(CollectionModuleId.USAGE_EVENTS), entry.acknowledgedModules)
-        assertEquals(enabled - CollectionModuleId.USAGE_EVENTS, entry.unavailableModules)
+        assertEquals(CollectionPlatform.ios, entry.platform)
+        assertEquals(IosBuild.app_store.name, entry.build)
+        assertEquals(setOf(IosCollectionSource.SCREEN_TIME), entry.acknowledgedSources)
+        assertEquals(setOf(IosCollectionSource.BATTERY, IosCollectionSource.MOTION_ACTIVITY), entry.unavailableSources)
 
-        // The iPhone collects usage events, so a required usage-events module still has to be accepted.
         val withheld = acknowledgment.copy(
-            acknowledgedModules = emptySet(),
-            declinedModules = setOf(CollectionModuleId.USAGE_EVENTS),
+            acknowledgedSources = emptySet(),
+            declinedSources = setOf(IosCollectionSource.SCREEN_TIME),
         )
         val refused = assertThrows(CollectionAcknowledgmentRejectedException::class.java) {
             fixture(iphone).service.recordAcknowledgment(studyId, participantId, sourceRandomDeviceId, apiKeyId, withheld)
         }
-        assertEquals("Every available required module must be accepted at enrollment", refused.message)
+        assertEquals("Every available required source must be accepted at enrollment", refused.message)
 
-        val hidden = acknowledgment.copy(
-            acknowledgedModules = emptySet(),
-            unavailableModules = enabled,
-        )
-        val refusedHidden = assertThrows(CollectionAcknowledgmentRejectedException::class.java) {
-            fixture(iphone).service.recordAcknowledgment(studyId, participantId, sourceRandomDeviceId, apiKeyId, hidden)
+        val android = assertThrows(CollectionAcknowledgmentRejectedException::class.java) {
+            fixture(iphone).service.recordAcknowledgment(
+                studyId, participantId, sourceRandomDeviceId, apiKeyId, enrollmentAcknowledgment(),
+            )
         }
-        assertEquals(
-            "A module may be unavailable only when this device cannot collect it: [usage_events]",
-            refusedHidden.message,
-        )
+        assertEquals("A ios device cannot report android collection decisions", android.message)
     }
 
-    private fun decodeWithRepeatedUnavailableKey(acknowledgment: CollectionAcknowledgment): CollectionAcknowledgment {
+    private fun decodeWithRepeatedUnavailableKey(acknowledgment: AndroidCollectionAcknowledgment): AndroidCollectionAcknowledgment {
         // Any mapper that tolerates repeated keys; the production mapper refuses them (JacksonSecurityConfigTest).
         val mapper = com.openlattice.chronicle.configuration.JacksonSecurityConfig().secureObjectMapper().copy()
             .configure(com.fasterxml.jackson.core.JsonParser.Feature.STRICT_DUPLICATE_DETECTION, false)
         val body = mapper.writeValueAsString(acknowledgment).removeSuffix("}") +
-            ",\"unavailableModules\":[\"battery_telemetry\",\"sensor_accelerometer\"]}"
-        return mapper.readValue(body, CollectionAcknowledgment::class.java)
+            ",\"unavailableSources\":[\"android_battery\",\"android_sensor_accelerometer\"]}"
+        return mapper.readValue(body, AndroidCollectionAcknowledgment::class.java)
     }
 
-    private fun enrollmentAcknowledgment() = CollectionAcknowledgment(
-        acknowledgedModules = setOf(CollectionModuleId.BATTERY_TELEMETRY),
+    private fun enrollmentAcknowledgment() = AndroidCollectionAcknowledgment(flavour = AndroidFlavour.research, 
+        acknowledgedSources = setOf(AndroidCollectionSource.BATTERY),
         acknowledgedAt = OffsetDateTime.parse("2026-08-17T12:00:00Z"),
-        declinedModules = setOf(CollectionModuleId.USAGE_EVENTS),
-        unavailableModules = setOf(CollectionModuleId.SENSOR_ACCELEROMETER),
+        declinedSources = setOf(AndroidCollectionSource.USAGE_EVENTS),
+        unavailableSources = setOf(AndroidCollectionSource.SENSOR_ACCELEROMETER),
         trigger = ConsentTrigger.ENROLLMENT,
         appVersion = "1.0.0",
         settingsVersion = 7,
@@ -525,22 +494,22 @@ class ParticipantCollectionAcknowledgmentServiceTest {
         enrollmentManifestDigest = digest,
         enrollmentSettingsVersion = 7,
         enrollmentDisclosureVersion = policyVersion,
-        enrollmentEnabledModules = setOf(
-            CollectionModuleId.BATTERY_TELEMETRY,
-            CollectionModuleId.USAGE_EVENTS,
-            CollectionModuleId.SENSOR_ACCELEROMETER,
+        enrollmentEnabledSources = setOf(
+            AndroidCollectionSource.BATTERY,
+            AndroidCollectionSource.USAGE_EVENTS,
+            AndroidCollectionSource.SENSOR_ACCELEROMETER,
         ),
-        enrollmentRequiredModules = setOf(CollectionModuleId.BATTERY_TELEMETRY),
+        enrollmentRequiredSources = setOf(AndroidCollectionSource.BATTERY),
         latestSettingsVersion = 7,
         immutableDisclosureVersion = policyVersion,
         decisionSettingsVersion = 7,
-        decisionEnabledModules = setOf(
-            CollectionModuleId.BATTERY_TELEMETRY,
-            CollectionModuleId.USAGE_EVENTS,
-            CollectionModuleId.SENSOR_ACCELEROMETER,
+        decisionEnabledSources = setOf(
+            AndroidCollectionSource.BATTERY,
+            AndroidCollectionSource.USAGE_EVENTS,
+            AndroidCollectionSource.SENSOR_ACCELEROMETER,
         ),
-        decisionRequiredModules = setOf(CollectionModuleId.BATTERY_TELEMETRY),
-        deviceType = SourceDeviceType.Android,
+        decisionRequiredSources = setOf(AndroidCollectionSource.BATTERY),
+        devicePlatform = CollectionPlatform.android,
     )
 
     private fun fixture(

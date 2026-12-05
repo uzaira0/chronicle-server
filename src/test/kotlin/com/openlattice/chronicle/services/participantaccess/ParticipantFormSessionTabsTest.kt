@@ -1,5 +1,10 @@
 package com.openlattice.chronicle.services.participantaccess
 
+import com.openlattice.chronicle.collection.IosCollectionSection
+import com.openlattice.chronicle.collection.AndroidCollectionSection
+import com.openlattice.chronicle.collection.CollectionSettings
+import com.openlattice.chronicle.collection.AndroidSourceSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.storage.rls.RLSDataSources
 import com.openlattice.chronicle.controllers.TestSecurityUtils
 import com.openlattice.chronicle.data.ParticipationStatus
@@ -37,9 +42,6 @@ import com.openlattice.chronicle.study.Study
 import com.openlattice.chronicle.study.StudyFeature
 import com.openlattice.chronicle.study.StudySettingType
 import com.openlattice.chronicle.study.StudySettings
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
 import com.openlattice.chronicle.mapstores.stats.ParticipantKey
 import com.openlattice.chronicle.participants.ParticipantStats
 import com.hazelcast.map.IMap
@@ -66,8 +68,9 @@ import java.util.UUID
 class ParticipantFormSessionTabsTest {
     companion object {
         private val SHARED_DEVICES = ObjectMappers.newJsonMapper().writeValueAsString(StudySettings(mapOf(
-            StudySettingType.DataCollection to AndroidDataCollectionSetting(
-                mapOf(CollectionModuleId.USER_IDENTIFICATION to CollectionModuleSetting(enabled = true)),
+            StudySettingType.DataCollection to CollectionSettings(
+                android = AndroidCollectionSection(mapOf(AndroidCollectionSource.USER_IDENTIFICATION to AndroidSourceSetting(enabled = true))),
+                ios = IosCollectionSection(),
             ),
         )))
         private const val INACTIVE_ACCESS_MESSAGE = "Study access is unavailable. Ask your study team to check your participation."

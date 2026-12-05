@@ -52,7 +52,7 @@ class DataUploadE2ETest : ChronicleServerTests() {
 
                             val data = client.testStudyApi.getParticipantsData(
                                 theStudyId,
-                                ParticipantDataType.UsageEvents,
+                                ParticipantDataType.AndroidUsageEvents,
                                 setOf(theParticipantId),
                                 OffsetDateTime.now().minusDays(1),
                                 OffsetDateTime.now().plusDays(1),

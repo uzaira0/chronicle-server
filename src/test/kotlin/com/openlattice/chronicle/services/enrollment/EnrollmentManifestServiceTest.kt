@@ -1,12 +1,17 @@
 package com.openlattice.chronicle.services.enrollment
 
+import com.openlattice.chronicle.collection.IosCollectionSection
+import com.openlattice.chronicle.collection.IosCollectionSource
+import com.openlattice.chronicle.collection.AndroidCollectionSection
+import com.openlattice.chronicle.collection.AndroidCollectionSettings
+import com.openlattice.chronicle.collection.CollectionPlatform
+import com.openlattice.chronicle.collection.CollectionSettings
+import com.openlattice.chronicle.collection.AndroidSourceSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.geekbeast.mappers.mappers.ObjectMappers
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
 import com.openlattice.chronicle.android.AndroidSensorSetting
 import com.openlattice.chronicle.android.AndroidSensorType
 import com.openlattice.chronicle.collection.CollectionCadence
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
 import com.openlattice.chronicle.collection.HealthConnectRecordType
 import com.openlattice.chronicle.services.participantaccess.EnrollmentAccessCodeScope
 import com.openlattice.chronicle.services.participantaccess.EnrollmentAttemptBinding
@@ -59,13 +64,10 @@ class EnrollmentManifestServiceTest {
         version = "2026-08-17",
         effectiveAt = OffsetDateTime.parse("2026-08-17T00:00:00Z"),
     )
-    private val collectionSettings = AndroidDataCollectionSetting(
-        modules = linkedMapOf(
-            CollectionModuleId.BATTERY_TELEMETRY to CollectionModuleSetting(enabled = true),
-            CollectionModuleId.USAGE_EVENTS to CollectionModuleSetting(enabled = false),
-        ),
-        settingsVersion = 7,
-    )
+    private val collectionSettings = CollectionSettings(android = AndroidCollectionSection(linkedMapOf(
+            AndroidCollectionSource.BATTERY to AndroidSourceSetting(enabled = true),
+            AndroidCollectionSource.USAGE_EVENTS to AndroidSourceSetting(enabled = false),
+        )), ios = IosCollectionSection(), settingsVersion = 7)
     private val scope = EnrollmentAccessCodeScope(
         accessCodeId = UUID.fromString("00000000-0000-0000-0000-000000000456"),
         studyId = studyId,
@@ -92,7 +94,7 @@ class EnrollmentManifestServiceTest {
         val service = serviceWithStudy(collectionSettings)
         val keepStudy = study(collectionSettings, withdrawalMode = com.openlattice.chronicle.study.WithdrawalMode.KEEP_PRIOR_DATA)
         Mockito.`when`(studyService.getStudy(studyId)).thenReturn(keepStudy)
-        val preview = service.getPreview(studyId, participantId, accessCode)
+        val preview = service.getPreview(studyId, participantId, accessCode, CollectionPlatform.android)
         assertEquals(com.openlattice.chronicle.study.WithdrawalMode.KEEP_PRIOR_DATA, preview.manifest.withdrawalMode)
         val original = manifest(collectionSettings)
         val keep = original.copy(withdrawalMode = com.openlattice.chronicle.study.WithdrawalMode.KEEP_PRIOR_DATA)
@@ -104,46 +106,71 @@ class EnrollmentManifestServiceTest {
     fun `preview returns authoritative study policy and current collection settings without consuming code`() {
         val service = serviceWithStudy(collectionSettings)
 
-        val preview = service.getPreview(studyId, participantId, accessCode)
+        val preview = service.getPreview(studyId, participantId, accessCode, CollectionPlatform.android)
 
         assertEquals("https://research.example.org", preview.manifest.serverOrigin)
         assertEquals(studyId, preview.manifest.studyId)
         assertEquals(participantId, preview.manifest.participantId)
         assertEquals(policy, preview.manifest.participantPolicy)
-        assertEquals(CollectionModuleId.activeModules, preview.manifest.collectionSettings.modules.keys)
+        assertEquals(AndroidCollectionSource.activeSources, preview.manifest.collectionSettings.sources.keys)
         assertEquals(collectionSettings.settingsVersion, preview.manifest.settingsVersion)
         assertEquals(issuedAt, preview.manifest.issuedAt)
         assertEquals(expiresAt, preview.manifest.expiresAt)
         assertTrue(preview.manifestDigest.matches(Regex("^[0-9a-f]{64}$")))
     }
 
+    // An iPhone reviews the iOS projection and its enrollment binds the iOS decisions; the Android manifest's digest
+    // is a different study state for it, so it cannot enroll an iPhone.
+    @Test
+    fun `an iphone reviews and binds the iOS projection only`() {
+        val service = serviceWithStudy(collectionSettings)
+        val ios = service.getPreview(studyId, participantId, accessCode, CollectionPlatform.ios)
+        val android = service.getPreview(studyId, participantId, accessCode, CollectionPlatform.android)
+        assertEquals(CollectionPlatform.ios, ios.manifest.collectionSettings.platform)
+        assertEquals(IosCollectionSource.activeSources, ios.manifest.collectionSettings.sources.keys)
+        assertFalse(ios.manifestDigest == android.manifestDigest)
+
+        val iphone = com.openlattice.chronicle.sources.IOSDevice("iPhone", "iOS", "iPhone16,1", "iPhone", "18.1", "ios-install-1")
+        fun attempt(digest: String) = service.authorizeEnrollmentAttempt(
+            studyId, participantId, accessCode, digest, attemptId, sourceRandomDeviceId, iphone, proposedKey,
+        )
+        assertEquals(EnrollmentAuthorization.STUDY_CHANGED, attempt(android.manifestDigest))
+        val binding = org.mockito.kotlin.argumentCaptor<EnrollmentAttemptBinding>()
+        Mockito.`when`(accessService.authorizeEnrollmentAttempt(eq(accessCode), eq(studyId), eq(participantId), binding.capture(), any()))
+            .thenAnswer { invocation ->
+                invocation.getArgument<(Connection, EnrollmentAccessCodeScope) -> Boolean>(4)(Mockito.mock(Connection::class.java), scope)
+            }
+        assertEquals(EnrollmentAuthorization.AUTHORIZED, attempt(ios.manifestDigest))
+        assertEquals(collectionSettings.ios.effectiveEnabledSources(), binding.firstValue.enrollmentEnabledSources)
+        assertEquals(collectionSettings.ios.effectiveRequiredSources(), binding.firstValue.enrollmentRequiredSources)
+    }
+
     @Test
     fun featureOffManifestDisablesStoredCollectorsBeforeEnrollment() {
         val service = serviceWithStudy(collectionSettings, collectionEnabled = false)
-        val preview = service.getPreview(studyId, participantId, accessCode)
+        val preview = service.getPreview(studyId, participantId, accessCode, CollectionPlatform.android)
 
-        assertEquals(setOf(CollectionModuleId.UPLOAD_TELEMETRY), preview.manifest.collectionSettings.effectiveEnabledModuleIds())
+        assertEquals(setOf(AndroidCollectionSource.UPLOAD_DIAGNOSTICS), preview.manifest.collectionSettings.sources.filterValues { it.enabled }.keys)
         assertEquals(collectionSettings.settingsVersion, preview.manifest.settingsVersion)
         assertEquals(EnrollmentAuthorization.AUTHORIZED, authorize(service, preview.manifestDigest))
     }
 
     @Test
     fun `preview rejects a signed collection policy the Play client cannot enforce`() {
-        val unsupportedSettings = AndroidDataCollectionSetting(
-            modules = mapOf(
-                CollectionModuleId.USAGE_EVENTS to CollectionModuleSetting(
+        // A field a source does not accept never reaches a device (the projection drops it); a jittered cadence does.
+        val unsupportedSettings = CollectionSettings(android = AndroidCollectionSection(mapOf(
+                AndroidCollectionSource.BATTERY to AndroidSourceSetting(
                     enabled = true,
-                    collectionCadence = CollectionCadence(intervalSeconds = 60),
+                    collectionCadence = CollectionCadence(intervalSeconds = 600, jitterSeconds = 30),
                 ),
-            ),
-        )
+            )), ios = IosCollectionSection())
         val service = serviceWithStudy(unsupportedSettings)
 
         val error = assertThrows(IllegalArgumentException::class.java) {
-            service.getPreview(studyId, participantId, accessCode)
+            service.getPreview(studyId, participantId, accessCode, CollectionPlatform.android)
         }
 
-        assertTrue(error.message.orEmpty().contains("usage_events.collectionCadence is not supported"))
+        assertTrue(error.message.orEmpty().contains("android_battery.collectionCadence.jitterSeconds is not supported"))
     }
 
     @Test
@@ -163,7 +190,7 @@ class EnrollmentManifestServiceTest {
         val service = EnrollmentManifestService(studyService, accessService, "https://research.example.org")
 
         val exception = assertThrows(ResponseStatusException::class.java) {
-            service.getPreview(studyId, participantId, accessCode)
+            service.getPreview(studyId, participantId, accessCode, CollectionPlatform.android)
         }
 
         assertEquals(409, exception.statusCode.value())
@@ -186,7 +213,7 @@ class EnrollmentManifestServiceTest {
         val service = EnrollmentManifestService(studyService, accessService, "https://research.example.org")
 
         val exception = assertThrows(ResponseStatusException::class.java) {
-            service.getPreview(studyId, participantId, accessCode)
+            service.getPreview(studyId, participantId, accessCode, CollectionPlatform.android)
         }
 
         assertEquals(409, exception.statusCode.value())
@@ -196,37 +223,35 @@ class EnrollmentManifestServiceTest {
     @Test
     fun `canonical digest is stable when module insertion order changes`() {
         val first = manifest(collectionSettings)
-        val reversedModules = LinkedHashMap<CollectionModuleId, CollectionModuleSetting>().apply {
-            collectionSettings.modules.entries.reversed().forEach { (moduleId, setting) -> put(moduleId, setting) }
+        val reversedModules = LinkedHashMap<AndroidCollectionSource, AndroidSourceSetting>().apply {
+            collectionSettings.android.sources.entries.reversed().forEach { (moduleId, setting) -> put(moduleId, setting) }
         }
-        val second = manifest(collectionSettings.copy(modules = reversedModules))
+        val second = manifest(collectionSettings.copy(android = AndroidCollectionSection(reversedModules)))
 
         assertEquals(EnrollmentManifestDigest.compute(first), EnrollmentManifestDigest.compute(second))
     }
 
     @Test
     fun `canonical digest is stable when health record set insertion order changes`() {
-        val firstSettings = AndroidDataCollectionSetting(
-            modules = mapOf(
-                CollectionModuleId.HEALTH_CONNECT to CollectionModuleSetting(
+        val firstSettings = CollectionSettings(android = AndroidCollectionSection(mapOf(
+                AndroidCollectionSource.HEALTH_CONNECT to AndroidSourceSetting(
                     enabled = true,
                     healthConnectRecordTypes = linkedSetOf(
                         HealthConnectRecordType.STEPS,
                         HealthConnectRecordType.DISTANCE,
                     ),
                 ),
-            ),
-        )
+            )), ios = IosCollectionSection())
         val secondSettings = firstSettings.copy(
-            modules = mapOf(
-                CollectionModuleId.HEALTH_CONNECT to firstSettings.modules.getValue(CollectionModuleId.HEALTH_CONNECT)
+            android = AndroidCollectionSection(mapOf(
+                AndroidCollectionSource.HEALTH_CONNECT to firstSettings.android.sources.getValue(AndroidCollectionSource.HEALTH_CONNECT)
                     .copy(
                         healthConnectRecordTypes = linkedSetOf(
                             HealthConnectRecordType.DISTANCE,
                             HealthConnectRecordType.STEPS,
                         ),
                     ),
-            ),
+            )),
         )
 
         assertEquals(
@@ -237,29 +262,27 @@ class EnrollmentManifestServiceTest {
 
     @Test
     fun `canonical digest is stable for nested sensor sets and omits removed capture policy fields`() {
-        val firstSettings = AndroidDataCollectionSetting(
-            modules = linkedMapOf(
-                CollectionModuleId.SENSOR_ACCELEROMETER to CollectionModuleSetting(
+        val firstSettings = CollectionSettings(android = AndroidCollectionSection(linkedMapOf(
+                AndroidCollectionSource.SENSOR_ACCELEROMETER to AndroidSourceSetting(
                     enabled = true,
                     sensorPolicy = AndroidSensorSetting(
                         sensors = linkedSetOf(AndroidSensorType.accelerometer, AndroidSensorType.gyroscope),
                     ),
                 ),
-                CollectionModuleId.AUDIO_CONTENT to CollectionModuleSetting(
+                AndroidCollectionSource.AUDIO_CONTENT to AndroidSourceSetting(
                     enabled = true,
                 ),
-            ),
-        )
+            )), ios = IosCollectionSection())
         val secondSettings = firstSettings.copy(
-            modules = linkedMapOf(
-                CollectionModuleId.AUDIO_CONTENT to firstSettings.modules.getValue(CollectionModuleId.AUDIO_CONTENT),
-                CollectionModuleId.SENSOR_ACCELEROMETER to
-                    firstSettings.modules.getValue(CollectionModuleId.SENSOR_ACCELEROMETER).copy(
+            android = AndroidCollectionSection(linkedMapOf(
+                AndroidCollectionSource.AUDIO_CONTENT to firstSettings.android.sources.getValue(AndroidCollectionSource.AUDIO_CONTENT),
+                AndroidCollectionSource.SENSOR_ACCELEROMETER to
+                    firstSettings.android.sources.getValue(AndroidCollectionSource.SENSOR_ACCELEROMETER).copy(
                         sensorPolicy = AndroidSensorSetting(
                             sensors = linkedSetOf(AndroidSensorType.gyroscope, AndroidSensorType.accelerometer),
                         ),
                     ),
-            ),
+            )),
         )
 
         assertEquals(
@@ -285,7 +308,7 @@ class EnrollmentManifestServiceTest {
     fun `preview of an unknown or spent enrollment code is unauthorized`() {
         val service = serviceWithStudy(collectionSettings)
         val error = assertThrows(ResponseStatusException::class.java) {
-            service.getPreview(studyId, participantId, "b".repeat(64))
+            service.getPreview(studyId, participantId, "b".repeat(64), CollectionPlatform.android)
         }
         assertEquals(401, error.statusCode.value())
         assertEquals("Invalid enrollment credential", error.reason)
@@ -318,7 +341,7 @@ class EnrollmentManifestServiceTest {
     @Test
     fun `final enrollment binds code only after current manifest digest matches`() {
         val service = serviceWithStudy(collectionSettings)
-        val digest = service.getPreview(studyId, participantId, accessCode).manifestDigest
+        val digest = service.getPreview(studyId, participantId, accessCode, CollectionPlatform.android).manifestDigest
 
         assertEquals(EnrollmentAuthorization.AUTHORIZED, authorize(service, digest))
 
@@ -334,7 +357,7 @@ class EnrollmentManifestServiceTest {
     @Test
     fun `final enrollment binds the canonical request and proposed credential hashes`() {
         val service = serviceWithStudy(collectionSettings)
-        val digest = service.getPreview(studyId, participantId, accessCode).manifestDigest
+        val digest = service.getPreview(studyId, participantId, accessCode, CollectionPlatform.android).manifestDigest
         val binding = org.mockito.kotlin.argumentCaptor<EnrollmentAttemptBinding>()
         Mockito.`when`(
             accessService.authorizeEnrollmentAttempt(
@@ -373,10 +396,10 @@ class EnrollmentManifestServiceTest {
         assertFalse(binding.firstValue.proposedApiKeyHash.contains(proposedKey))
         assertEquals(collectionSettings.settingsVersion, binding.firstValue.enrollmentSettingsVersion)
         assertEquals(policy.version, binding.firstValue.enrollmentDisclosureVersion)
-        assertEquals(collectionSettings.effectiveEnabledModuleIds(), binding.firstValue.enrollmentEnabledModules)
+        assertEquals(collectionSettings.android.effectiveEnabledSources(), binding.firstValue.enrollmentEnabledSources)
         assertEquals(
-            collectionSettings.effectiveModules().filterValues { it.enabled && it.required }.keys,
-            binding.firstValue.enrollmentRequiredModules,
+            collectionSettings.android.effectiveSources().filterValues { it.enabled && it.required }.keys,
+            binding.firstValue.enrollmentRequiredSources,
         )
     }
 
@@ -397,7 +420,7 @@ class EnrollmentManifestServiceTest {
         )
     }
 
-    private fun serviceWithStudy(settings: AndroidDataCollectionSetting, collectionEnabled: Boolean = true): EnrollmentManifestService {
+    private fun serviceWithStudy(settings: CollectionSettings, collectionEnabled: Boolean = true): EnrollmentManifestService {
         val currentStudy = study(settings, collectionEnabled)
         Mockito.`when`(accessService.resolveEnrollmentAccessCode(accessCode, studyId, participantId)).thenReturn(scope)
         Mockito.`when`(
@@ -435,7 +458,7 @@ class EnrollmentManifestServiceTest {
             proposedKey,
         )
 
-    private fun study(settings: AndroidDataCollectionSetting, collectionEnabled: Boolean = true,
+    private fun study(settings: CollectionSettings, collectionEnabled: Boolean = true,
                       withdrawalMode: com.openlattice.chronicle.study.WithdrawalMode = com.openlattice.chronicle.study.WithdrawalMode.ERASE): Study =
                           Study(
         studyId = studyId,
@@ -453,14 +476,15 @@ class EnrollmentManifestServiceTest {
         ),
     )
 
-    private fun manifest(settings: AndroidDataCollectionSetting): EnrollmentManifest = EnrollmentManifest(
+    private fun manifest(settings: CollectionSettings): EnrollmentManifest = EnrollmentManifest(
         serverOrigin = "https://research.example.org",
         studyId = studyId,
         participantId = participantId,
         studyTitle = "Mobility Study",
         studyDescription = "Study description",
         participantPolicy = policy,
-        collectionSettings = settings,
+        // The map as given, in its insertion order: the digest, not the projection, must make the order irrelevant.
+        collectionSettings = AndroidCollectionSettings(settings.version, settings.settingsVersion, settings.android.sources),
         settingsVersion = settings.settingsVersion,
         issuedAt = issuedAt,
         expiresAt = expiresAt,

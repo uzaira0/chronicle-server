@@ -77,7 +77,7 @@ class ParticipantProcessingDataIntegrationTest : ServerSweepTestFixture() {
             hostResolver = { arrayOf(InetAddress.getByName("93.184.216.34")) })
         val downloads = DataDownloadService(storage)
         fun exported(): List<Any?> = downloads.getParticipantsCollectionData(study, setOf(participant, "unblocked-control"),
-            ParticipantDataType.BatteryTelemetry, OffsetDateTime.now().minusDays(1), OffsetDateTime.now().plusDays(1))
+            ParticipantDataType.AndroidBattery, OffsetDateTime.now().minusDays(1), OffsetDateTime.now().plusDays(1))
             .map { it["participant_id"] }
         val processing = ParticipantProcessingService(storage, Mockito.mock(AuditingManager::class.java))
         val ingest = BatteryTelemetryUploadService(storage)
@@ -89,7 +89,7 @@ class ParticipantProcessingDataIntegrationTest : ServerSweepTestFixture() {
         seedWebhook(study)
         storage.getPlatformStorage().connection.use { connection ->
             assertEquals(1, webhooks.enqueueEvent(connection, study, WebhookEventType.DATA_SUBMITTED,
-                WebhookPayload.DataSubmitted(ParticipantRef.fromParticipantId(participant), ParticipantDataType.BatteryTelemetry, 1)))
+                WebhookPayload.DataSubmitted(ParticipantRef.fromParticipantId(participant), ParticipantDataType.AndroidBattery, 1)))
         }
         processing.block(study, participant, "Review participant request", statusRevision(storage, study, participant))
         assertEquals(listOf<Any?>("unblocked-control"), exported())

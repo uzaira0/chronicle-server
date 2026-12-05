@@ -1,5 +1,6 @@
 package com.openlattice.chronicle.controllers
 
+import com.openlattice.chronicle.collection.CollectionPlatform
 import com.geekbeast.mappers.mappers.ObjectMappers
 import com.geekbeast.retrofit.RhizomeRetrofitCallException
 import com.openlattice.chronicle.ChronicleServerTests
@@ -132,7 +133,7 @@ class PendingEnrollmentCancellationTest : ChronicleServerTests() {
         assertCancelled(replayRejected)
         val publicApi = RetrofitClientFactory.newClient(Environment.TESTING_CHRONICLE).create(StudyApi::class.java)
         val revoked = assertThrows(RhizomeRetrofitCallException::class.java) {
-            publicApi.getEnrollmentPreviewV4(studyId, participantId, code)
+            publicApi.getEnrollmentPreviewV4(studyId, participantId, code, CollectionPlatform.android)
         }
         assertEquals(401, revoked.code)
         assertTrue(accessService.resolveEnrollmentAccessCodeForRequest(code, studyId, participantId) == null)

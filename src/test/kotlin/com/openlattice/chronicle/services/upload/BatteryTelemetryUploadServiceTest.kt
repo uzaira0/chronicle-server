@@ -2,10 +2,7 @@ package com.openlattice.chronicle.services.upload
 
 import com.openlattice.chronicle.UsageEnrollmentFixtures.UPLOAD_ROW_CAP
 import com.openlattice.chronicle.collection.BatterySample
-import com.openlattice.chronicle.collection.BatteryChargingState
-import com.openlattice.chronicle.collection.IosBatterySample
 import com.openlattice.chronicle.storage.StorageResolver
-import com.zaxxer.hikari.HikariDataSource
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
@@ -14,9 +11,6 @@ import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import org.mockito.Mockito
-import java.sql.Connection
-import java.sql.PreparedStatement
-import java.time.OffsetDateTime
 import java.util.UUID
 
 /**
@@ -72,46 +66,5 @@ class BatteryTelemetryUploadServiceTest {
         val failure = assertThrows(IllegalStateException::class.java) { service.upload(UUID.randomUUID(), "p1", deviceId, atLimit) }
         assertSame(unavailable, failure)
         Mockito.verify(storageResolver).getPlatformStorage()
-    }
-
-    @Test
-    fun iosSamplesBindScopeAndIdentityAlongsideNullableLowPowerMode() {
-        val dataSource = Mockito.mock(HikariDataSource::class.java)
-        val connection = Mockito.mock(Connection::class.java)
-        val cutoff = Mockito.mock(PreparedStatement::class.java)
-        val insert = Mockito.mock(PreparedStatement::class.java)
-        Mockito.`when`(storageResolver.getPlatformStorage()).thenReturn(dataSource)
-        Mockito.`when`(dataSource.connection).thenReturn(connection)
-        Mockito.`when`(connection.prepareStatement(Mockito.anyString())).thenAnswer {
-            if ((it.arguments[0] as String).contains("INSERT INTO")) insert else cutoff
-        }
-        stubOpenCollection(connection)
-        stubNoPurgeCutoff(connection)
-        val studyId = UUID.randomUUID()
-        val timestamp = OffsetDateTime.parse("2026-10-01T12:00:00Z")
-        val sample = IosBatterySample(
-            UUID.randomUUID().toString(), timestamp, "America/Chicago", 42, BatteryChargingState.CHARGING, false,
-            producerVersion = "2026.10.01 (80)",
-        )
-        val unknown = sample.copy(id = UUID.randomUUID().toString(), lowPowerMode = null, producerVersion = null)
-
-        assertEquals(2, service.uploadIos(studyId, "p1", deviceId, listOf(sample, unknown)))
-
-        Mockito.verify(insert, Mockito.times(2)).setObject(1, studyId)
-        Mockito.verify(insert, Mockito.times(2)).setString(2, "p1")
-        Mockito.verify(insert).setString(3, sample.id)
-        Mockito.verify(insert).setString(3, unknown.id)
-        Mockito.verify(insert, Mockito.times(2)).setObject(4, timestamp)
-        Mockito.verify(insert, Mockito.times(2)).setString(5, sample.timezone)
-        Mockito.verify(insert, Mockito.times(2)).setInt(6, sample.levelPercent)
-        Mockito.verify(insert, Mockito.times(2)).setString(7, sample.chargingState.name)
-        Mockito.verify(insert).setObject(8, false)
-        Mockito.verify(insert).setObject(8, null)
-        Mockito.verify(insert, Mockito.times(2)).setObject(9, deviceId)
-        Mockito.verify(insert, Mockito.times(2)).setString(10, "Ios")
-        Mockito.verify(insert).setString(11, sample.producerVersion)
-        Mockito.verify(insert).setString(11, null)
-        Mockito.verify(insert, Mockito.times(2)).addBatch()
-        Mockito.verify(insert).executeBatch()
     }
 }

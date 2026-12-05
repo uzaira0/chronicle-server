@@ -1,5 +1,10 @@
 package com.openlattice.chronicle.services.studies
 
+import com.openlattice.chronicle.collection.IosCollectionSection
+import com.openlattice.chronicle.collection.AndroidCollectionSection
+import com.openlattice.chronicle.collection.CollectionSettings
+import com.openlattice.chronicle.collection.AndroidSourceSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.hazelcast.core.HazelcastInstance
 import com.hazelcast.map.IMap
 import com.hazelcast.query.Predicate
@@ -7,9 +12,6 @@ import com.openlattice.chronicle.audit.AuditService
 import com.openlattice.chronicle.audit.RecordingAuditingManager
 import com.openlattice.chronicle.auditing.AuditingManager
 import com.openlattice.chronicle.authorization.AuthorizationManager
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
 import com.openlattice.chronicle.contract.ChronicleContractTestSchema
 import com.openlattice.chronicle.contract.seedEnrolledParticipant
 import com.openlattice.chronicle.controllers.StudyComplianceController
@@ -61,8 +63,10 @@ class StudyCompliancePaginationCollationTest {
         val postgres = ChronicleContractTestSchema.sharedPostgres
         val study = Study(UUID.randomUUID(), "Silence", contact = "compliance@example.invalid",
             modules = mapOf(StudyFeature.CHRONICLE_DATA_COLLECTION to emptyMap<String, String>()),
-            settings = StudySettings(mapOf(StudySettingType.DataCollection to AndroidDataCollectionSetting(
-                modules = mapOf(CollectionModuleId.USAGE_EVENTS to CollectionModuleSetting(enabled = true, required = true)),
+            settings = StudySettings(mapOf(StudySettingType.DataCollection to CollectionSettings(
+                android = AndroidCollectionSection(
+                    mapOf(AndroidCollectionSource.USAGE_EVENTS to AndroidSourceSetting(enabled = true, required = true)),
+                ), ios = IosCollectionSection(),
             ))),
         )
         val workingIos = UUID.randomUUID()

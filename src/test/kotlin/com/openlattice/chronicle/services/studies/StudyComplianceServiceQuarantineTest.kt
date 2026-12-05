@@ -1,10 +1,16 @@
 package com.openlattice.chronicle.services.studies
 
+import com.openlattice.chronicle.collection.IosCollectionSection
+import com.openlattice.chronicle.collection.AndroidCollectionSection
+import com.openlattice.chronicle.collection.CollectionSettings
+import com.openlattice.chronicle.collection.AndroidSourceSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.hazelcast.core.HazelcastInstance
 import com.hazelcast.map.IMap
 import com.hazelcast.query.Predicate
 import com.openlattice.chronicle.auditing.AuditingManager
 import com.openlattice.chronicle.hazelcast.HazelcastMap
+import com.openlattice.chronicle.mapstores.stats.mergeParticipantStats
 import com.openlattice.chronicle.services.upload.UploadType
 import com.openlattice.chronicle.storage.StorageResolver
 import com.openlattice.chronicle.storage.rls.RLSConnectionContext
@@ -42,6 +48,7 @@ class StudyComplianceServiceQuarantineTest {
             java.lang.reflect.Modifier.isStatic(it.modifiers) &&
                 com.geekbeast.postgres.PostgresTableDefinition::class.java.isAssignableFrom(it.type)
         }.map { it.get(null) as com.geekbeast.postgres.PostgresTableDefinition } }
+            .plus(com.openlattice.chronicle.storage.IosSourceTables.BY_SOURCE.values.map { it.definition })
             .filter { table -> table.columns.map { it.name }.containsAll(columns) }.map { it.name }.toSet()
         val settings = mapOf<StudySettingType, StudySetting>(
             StudySettingType.Notifications to StudyNotificationSettings("", "inventory"),
@@ -61,9 +68,10 @@ class StudyComplianceServiceQuarantineTest {
         val settings = mapOf<com.openlattice.chronicle.study.StudySettingType, com.openlattice.chronicle.study.StudySetting>(
             com.openlattice.chronicle.study.StudySettingType.Notifications to com.openlattice.chronicle.notifications.StudyNotificationSettings("",
                 "sensor study"),
-            com.openlattice.chronicle.study.StudySettingType.DataCollection to com.openlattice.chronicle.collection.AndroidDataCollectionSetting(
-                modules = mapOf(com.openlattice.chronicle.collection.CollectionModuleId.USAGE_EVENTS to
-                    com.openlattice.chronicle.collection.CollectionModuleSetting(enabled = false)),
+            com.openlattice.chronicle.study.StudySettingType.DataCollection to com.openlattice.chronicle.collection.CollectionSettings(
+                android = AndroidCollectionSection(mapOf(com.openlattice.chronicle.collection.AndroidCollectionSource.USAGE_EVENTS to
+                    com.openlattice.chronicle.collection.AndroidSourceSetting(enabled = false))),
+                ios = IosCollectionSection(),
             ),
         )
         pg.createConnection("").use { connection ->
@@ -146,8 +154,8 @@ class StudyComplianceServiceQuarantineTest {
                 assertEquals(corrected.toInstant(), actual.androidLastPing?.toInstant())
                 assertEquals(corrected.toInstant(), actual.iosLastPing?.toInstant())
                 assertEquals(future.toInstant(), actual.androidLastDate?.toInstant())
-                assertEquals(repaired, com.openlattice.chronicle.mapstores.stats.mergeParticipantStats(repaired, poisoned))
-                assertEquals(repaired, com.openlattice.chronicle.mapstores.stats.mergeParticipantStats(poisoned, repaired))
+                assertEquals(repaired, mergeParticipantStats(repaired, poisoned, at = corrected))
+                assertEquals(repaired, mergeParticipantStats(poisoned, repaired, at = corrected))
             }
         }
     }

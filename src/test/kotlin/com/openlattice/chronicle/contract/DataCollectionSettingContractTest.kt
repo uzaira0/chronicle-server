@@ -1,6 +1,6 @@
 package com.openlattice.chronicle.contract
 
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.study.StudySettingType
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -13,11 +13,11 @@ import java.io.File
  * served by the existing typed-settings endpoint
  * `GET /chronicle/v3/study/{studyId}/settings/type/{settingType}`, which already
  * returns the polymorphic `StudySetting` schema. The only OpenAPI change is the
- * additive documentation of the `AndroidDataCollectionSetting` schema and its nested
+ * additive documentation of the `CollectionSettings` schema and its nested
  * DTOs, so that `chronicle-web` generated types surface the new shape.
  *
  * This test fails if the spec drifts away from the model contracts in
- * `chronicle-models` — e.g. a [CollectionModuleId] is added but not documented, or
+ * `chronicle-models` — e.g. a [AndroidCollectionSource] is added but not documented, or
  * the schema is removed. It complements `bun run check:api-types` on the web side.
  */
 class DataCollectionSettingContractTest {
@@ -33,13 +33,13 @@ class DataCollectionSettingContractTest {
     }
 
     @Test
-    fun `spec documents the AndroidDataCollectionSetting schema`() {
+    fun `spec documents the CollectionSettings schema`() {
         val spec = specText()
         listOf(
-            "AndroidDataCollectionSetting:",
-            "CollectionModuleSetting:",
+            "CollectionSettings:",
+            "AndroidSourceSetting:",
             "CollectionCadence:",
-            "CollectionModuleId:",
+            "AndroidCollectionSource:",
         ).forEach { schema ->
             assertTrue(
                 "chronicle.yaml must document the '$schema' schema (Phase 9A additive DTO)",
@@ -49,13 +49,13 @@ class DataCollectionSettingContractTest {
     }
 
     @Test
-    fun `spec CollectionModuleId enum matches the model enum`() {
+    fun `spec AndroidCollectionSource enum matches the model enum`() {
         val spec = specText()
         // Every module id declared in the model must appear in the spec enum so the
         // generated web types stay in sync with chronicle-models.
-        CollectionModuleId.entries.forEach { moduleId ->
+        AndroidCollectionSource.entries.forEach { moduleId ->
             assertTrue(
-                "chronicle.yaml CollectionModuleId enum is missing '${moduleId.id}'",
+                "chronicle.yaml AndroidCollectionSource enum is missing '${moduleId.id}'",
                 spec.contains(moduleId.id),
             )
         }

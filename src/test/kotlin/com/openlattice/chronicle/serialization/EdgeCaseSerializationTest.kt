@@ -361,7 +361,7 @@ class EdgeCaseSerializationTest {
 
     @Test
     fun testAndroidSensorSettingDefaults() {
-        val json = """{"@class":"com.openlattice.chronicle.android.AndroidSensorSetting"}"""
+        val json = """{}"""
         val setting: AndroidSensorSetting = mapper.readValue(json)
         assertEquals(5, setting.samplingRateHz)
         assertEquals(30, setting.dutyCycleActiveSeconds)

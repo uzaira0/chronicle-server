@@ -1,5 +1,11 @@
 package com.openlattice.chronicle.study
 
+import com.openlattice.chronicle.collection.AndroidCollectionSection
+import com.openlattice.chronicle.collection.AndroidFlavour
+import com.openlattice.chronicle.collection.AndroidCollectionAcknowledgment
+import com.openlattice.chronicle.collection.CollectionSettings
+import com.openlattice.chronicle.collection.AndroidSourceSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.geekbeast.retrofit.RhizomeRetrofitCallException
 import com.openlattice.chronicle.ChronicleServerTests
 import com.openlattice.chronicle.awaitSessionsBlockedBy
@@ -14,16 +20,11 @@ import com.openlattice.chronicle.android.ChronicleData
 import com.openlattice.chronicle.android.ChronicleUsageEvent
 import com.openlattice.chronicle.android.UploadReceipt
 import com.openlattice.chronicle.android.fromInteractionType
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
 import com.openlattice.chronicle.collection.BatteryChargingState
 import com.openlattice.chronicle.collection.BatteryHealth
 import com.openlattice.chronicle.collection.BatteryPlugType
 import com.openlattice.chronicle.collection.BatterySample
-import com.openlattice.chronicle.collection.CollectionAcknowledgment
 import com.openlattice.chronicle.collection.CollectionCadence
-import com.openlattice.chronicle.collection.CollectionDefaults
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
 import com.openlattice.chronicle.collection.ConsentTrigger
 import com.openlattice.chronicle.collection.ParticipantConsentState
 import com.openlattice.chronicle.participants.Participant
@@ -73,45 +74,46 @@ class ConsentCaptureAuthorizationTest : ChronicleServerTests() {
 
         /** Enrolls this device (again, with a new key, when repeated); the first call also sets up the study. */
         fun enroll(
-            declined: Set<CollectionModuleId> = emptySet(),
-            extra: Set<CollectionModuleId> = setOf(CollectionModuleId.BATTERY_TELEMETRY),
+            declined: Set<AndroidCollectionSource> = emptySet(),
+            extra: Set<AndroidCollectionSource> = setOf(AndroidCollectionSource.BATTERY),
         ) {
             if (!prepared) {
                 UsageEnrollmentFixtures.prepareUsageFixture(chronicleClient, studyId)
-                update { it + extra.associateWith { module -> CollectionDefaults.moduleSetting(module, enabled = true) } }
+                update { it + extra.associateWith { module -> AndroidSourceSetting.defaultFor(module).withEnabled(true) } }
                 studyApi.registerParticipant(studyId, participant)
                 prepared = true
             }
             enrolled = beginUsageEnrollmentFixture(studyId, participant.participantId, device)
             val receipt = enrollment.acknowledgment
             seq++
-            report(receipt.copy(acknowledgedModules = receipt.acknowledgedModules - declined, declinedModules = declined,
+            report(receipt.copy(acknowledgedSources = receipt.acknowledgedSources - declined, declinedSources = declined,
                 acknowledgedAt = now(), decisionSeq = seq))
         }
 
         fun version(): Int = (studyApi.getStudySetting(studyId, StudySettingType.DataCollection)
-            as AndroidDataCollectionSetting).settingsVersion
+            as CollectionSettings).settingsVersion
 
-        fun update(change: (Map<CollectionModuleId, CollectionModuleSetting>) -> Map<CollectionModuleId, CollectionModuleSetting>) {
-            val current = studyApi.getStudySetting(studyId, StudySettingType.DataCollection) as AndroidDataCollectionSetting
-            studyApi.updateStudySettings(studyId, StudySettingType.DataCollection, current.copy(modules = change(current.modules)))
+        fun update(change: (Map<AndroidCollectionSource, AndroidSourceSetting>) -> Map<AndroidCollectionSource, AndroidSourceSetting>) {
+            val current = studyApi.getStudySetting(studyId, StudySettingType.DataCollection) as CollectionSettings
+            studyApi.updateStudySettings(studyId, StudySettingType.DataCollection,
+                current.copy(android = AndroidCollectionSection(change(current.android.sources))))
         }
 
-        fun setModule(module: CollectionModuleId, change: (CollectionModuleSetting) -> CollectionModuleSetting) =
+        fun setModule(module: AndroidCollectionSource, change: (AndroidSourceSetting) -> AndroidSourceSetting) =
             update { it + (module to change(it.getValue(module))) }
 
-        fun decide(accepted: Set<CollectionModuleId> = emptySet(), declined: Set<CollectionModuleId> = emptySet()) {
+        fun decide(accepted: Set<AndroidCollectionSource> = emptySet(), declined: Set<AndroidCollectionSource> = emptySet()) {
             seq++
             report(decision(accepted, declined, seq))
         }
 
-        fun decision(accepted: Set<CollectionModuleId>, declined: Set<CollectionModuleId>, decisionSeq: Long) =
-            CollectionAcknowledgment(acknowledgedModules = accepted, declinedModules = declined, acknowledgedAt = now(),
-                trigger = ConsentTrigger.PARTICIPANT_TOGGLE, settingsVersion = version(),
+        fun decision(accepted: Set<AndroidCollectionSource>, declined: Set<AndroidCollectionSource>, decisionSeq: Long) =
+            AndroidCollectionAcknowledgment(flavour = AndroidFlavour.research, acknowledgedSources = accepted, declinedSources = declined,
+                acknowledgedAt = now(), trigger = ConsentTrigger.PARTICIPANT_TOGGLE, settingsVersion = version(),
                 disclosureVersion = enrollment.acknowledgment.disclosureVersion,
                 manifestDigest = enrollment.acknowledgment.manifestDigest, decisionSeq = decisionSeq)
 
-        fun report(acknowledgment: CollectionAcknowledgment) {
+        fun report(acknowledgment: AndroidCollectionAcknowledgment) {
             enrollment.mobileApi.reportCollectionAcknowledgmentV4(studyId, participant.participantId, device.randomDeviceId,
                 acknowledgment)
         }
@@ -227,14 +229,14 @@ class ConsentCaptureAuthorizationTest : ChronicleServerTests() {
     /** An optional field is stripped from an event it was not authorized for; the event itself is stored. */
     @Test
     fun aFieldAcceptedAfterEnrollmentIsStrippedFromEarlierEventsAndKeptOnLaterOnes() = eachClock { phone ->
-        phone.enroll(declined = setOf(CollectionModuleId.IN_APP_ACTIVITY_CLASS))
+        phone.enroll(declined = setOf(AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS))
         val version = phone.version()
         val beforeUpload = phone.usage("BeforeActivity")
         val first = phone.uploadUsage(listOf(beforeUpload), version, phone.seq)
         assertEquals(setOf(beforeUpload.clientEventId), first.acceptedIds)
         val queuedBeforeAcceptance = phone.usage("QueuedActivity")
         val enrollmentSeq = phone.seq
-        phone.decide(accepted = setOf(CollectionModuleId.IN_APP_ACTIVITY_CLASS))
+        phone.decide(accepted = setOf(AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS))
         val afterAcceptance = phone.usage("AcceptedActivity")
         val queued = phone.uploadUsage(listOf(queuedBeforeAcceptance), version, enrollmentSeq)
         val after = phone.uploadUsage(listOf(afterAcceptance), version, phone.seq)
@@ -251,10 +253,10 @@ class ConsentCaptureAuthorizationTest : ChronicleServerTests() {
         val version = phone.version()
         val accepted = phone.battery()
         val acceptedSeq = phone.seq
-        phone.decide(declined = setOf(CollectionModuleId.BATTERY_TELEMETRY))
+        phone.decide(declined = setOf(AndroidCollectionSource.BATTERY))
         val declined = phone.battery()
         val declinedSeq = phone.seq
-        phone.decide(accepted = setOf(CollectionModuleId.BATTERY_TELEMETRY))
+        phone.decide(accepted = setOf(AndroidCollectionSource.BATTERY))
         val reaccepted = phone.battery()
         val first = phone.uploadBattery(listOf(accepted), version, acceptedSeq)
         val lastUpload = phone.lastUpload()
@@ -276,11 +278,11 @@ class ConsentCaptureAuthorizationTest : ChronicleServerTests() {
     @Test
     fun theSameAcknowledgmentDeliveredTwiceRecordsOneDecision() = eachClock { phone ->
         phone.enroll()
-        val toggle = phone.decision(emptySet(), setOf(CollectionModuleId.BATTERY_TELEMETRY), phone.seq + 1)
+        val toggle = phone.decision(emptySet(), setOf(AndroidCollectionSource.BATTERY), phone.seq + 1)
         phone.report(toggle)
         phone.report(toggle)
         assertEquals(2, phone.decisionRows())
-        val conflicting = toggle.copy(acknowledgedModules = setOf(CollectionModuleId.BATTERY_TELEMETRY), declinedModules = emptySet())
+        val conflicting = toggle.copy(acknowledgedSources = setOf(AndroidCollectionSource.BATTERY), declinedSources = emptySet())
         val refused = runCatching { phone.report(conflicting) }.exceptionOrNull() as RhizomeRetrofitCallException
         assertEquals(400, refused.code)
         assertEquals(2, phone.decisionRows())
@@ -291,7 +293,7 @@ class ConsentCaptureAuthorizationTest : ChronicleServerTests() {
     fun aBatteryIntervalEditKeepsBatteryAccepted() = eachClock { phone ->
         phone.enroll()
         val before = phone.version()
-        phone.setModule(CollectionModuleId.BATTERY_TELEMETRY) {
+        phone.setModule(AndroidCollectionSource.BATTERY) {
             it.copy(collectionCadence = CollectionCadence(intervalSeconds = 1800, jitterSeconds = 0))
         }
         val after = phone.version()
@@ -312,8 +314,8 @@ class ConsentCaptureAuthorizationTest : ChronicleServerTests() {
         val enrolled = phone.version()
         val battery = phone.battery()
         val usage = phone.usage("OfflineActivity")
-        phone.setModule(CollectionModuleId.BATTERY_TELEMETRY) { it.copy(enabled = false) }
-        phone.setModule(CollectionModuleId.IN_APP_ACTIVITY_CLASS) { it.copy(enabled = false) }
+        phone.setModule(AndroidCollectionSource.BATTERY) { it.copy(enabled = false) }
+        phone.setModule(AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS) { it.copy(enabled = false) }
         val disabled = phone.version()
         assertEquals(setOf(UUID.fromString(battery.id)), phone.uploadBattery(listOf(battery), enrolled, phone.seq).acceptedIds)
         val receipt = phone.uploadUsage(listOf(usage), enrolled, phone.seq)
@@ -323,12 +325,12 @@ class ConsentCaptureAuthorizationTest : ChronicleServerTests() {
         assertEquals(setOf(UUID.fromString(afterDisable.id)),
             phone.uploadBattery(listOf(afterDisable), disabled, phone.seq).discardedIds)
 
-        phone.setModule(CollectionModuleId.BATTERY_TELEMETRY) { it.copy(enabled = true) }
+        phone.setModule(AndroidCollectionSource.BATTERY) { it.copy(enabled = true) }
         val reenabled = phone.version()
         val unconsented = phone.battery()
         assertEquals(setOf(UUID.fromString(unconsented.id)),
             phone.uploadBattery(listOf(unconsented), reenabled, phone.seq).discardedIds)
-        phone.decide(accepted = setOf(CollectionModuleId.BATTERY_TELEMETRY))
+        phone.decide(accepted = setOf(AndroidCollectionSource.BATTERY))
         val consented = phone.battery()
         assertEquals(setOf(UUID.fromString(consented.id)),
             phone.uploadBattery(listOf(consented), reenabled, phone.seq).acceptedIds)
@@ -343,9 +345,9 @@ class ConsentCaptureAuthorizationTest : ChronicleServerTests() {
     fun aDecisionDeliveredAfterCompletionLandsAndItsRowsUpload() {
         for (status in listOf(ParticipationStatus.COLLECTION_COMPLETED, ParticipationStatus.PAUSED)) {
             val phone = Phone(Duration.ZERO)
-            phone.enroll(declined = setOf(CollectionModuleId.BATTERY_TELEMETRY))
+            phone.enroll(declined = setOf(AndroidCollectionSource.BATTERY))
             val version = phone.version()
-            val pending = phone.decision(setOf(CollectionModuleId.BATTERY_TELEMETRY), emptySet(), phone.seq + 1)
+            val pending = phone.decision(setOf(AndroidCollectionSource.BATTERY), emptySet(), phone.seq + 1)
             val held = phone.battery()
             studyApi.updateParticipationStatusAsRead(phone.studyId, phone.participant.participantId, status)
             phone.report(pending)
@@ -380,7 +382,7 @@ class ConsentCaptureAuthorizationTest : ChronicleServerTests() {
 
     private fun assertRefused(phone: Phone) {
         val rows = phone.decisionRows()
-        val refused = runCatching { phone.decide(declined = setOf(CollectionModuleId.BATTERY_TELEMETRY)) }.exceptionOrNull()
+        val refused = runCatching { phone.decide(declined = setOf(AndroidCollectionSource.BATTERY)) }.exceptionOrNull()
         assertTrue("expected a refusal, got $refused", refused is RhizomeRetrofitCallException && refused.code in 401..403)
         assertEquals(rows, phone.decisionRows())
     }
@@ -393,7 +395,7 @@ class ConsentCaptureAuthorizationTest : ChronicleServerTests() {
     fun theParticipantsListReportsARequiredDeclineAndModulesAwaitingReview() {
         val phone = Phone(Duration.ZERO)
         phone.enroll()
-        val battery = CollectionModuleId.BATTERY_TELEMETRY
+        val battery = AndroidCollectionSource.BATTERY
         fun state() = studyApi.getStudyParticipants(phone.studyId).single().consentState
         assertEquals(ParticipantConsentState(emptySet(), emptySet()), state())
         phone.setModule(battery) { it.copy(required = true) }
@@ -415,10 +417,10 @@ class ConsentCaptureAuthorizationTest : ChronicleServerTests() {
      */
     @Test
     fun lifecycleRowsInAMixedBatchFollowTheirOwnConsentAndKeepTheirState() {
-        val lifecycle = CollectionModuleId.DEVICE_LIFECYCLE
+        val lifecycle = AndroidCollectionSource.DEVICE_LIFECYCLE
         val phone = Phone(Duration.ZERO)
-        phone.enroll(declined = setOf(lifecycle, CollectionModuleId.IN_APP_ACTIVITY_CLASS),
-            extra = setOf(CollectionModuleId.BATTERY_TELEMETRY, lifecycle))
+        phone.enroll(declined = setOf(lifecycle, AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS),
+            extra = setOf(AndroidCollectionSource.BATTERY, lifecycle))
         val version = phone.version()
         val declinedSeq = phone.seq
         val usageWhileDeclined = phone.usage("org.example.Main")
@@ -450,7 +452,7 @@ class ConsentCaptureAuthorizationTest : ChronicleServerTests() {
      */
     @Test
     fun identificationLabelsAreKeptOnlyOnRowsCapturedUnderItsAcceptance() {
-        val identification = CollectionModuleId.USER_IDENTIFICATION
+        val identification = AndroidCollectionSource.USER_IDENTIFICATION
         val phone = Phone(Duration.ZERO)
         phone.enroll()
         val version = phone.version()
@@ -475,11 +477,16 @@ class ConsentCaptureAuthorizationTest : ChronicleServerTests() {
         assertEquals("each row is stored once", expectedUsers.keys, stored.mapTo(hashSetOf()) { it.clientEventId })
         assertEquals(expectedUsers.size, stored.size)
         assertEquals(expectedUsers, stored.associate { it.clientEventId to it.username })
-        val exported = chronicleClient.testStudyApi.getParticipantsData(phone.studyId, ParticipantDataType.UsageEvents,
+        fun export(type: ParticipantDataType) = chronicleClient.testStudyApi.getParticipantsData(phone.studyId, type,
             setOf(phone.participant.participantId), OffsetDateTime.now().minusDays(1), OffsetDateTime.now().plusDays(1), "json")
-        assertEquals(expectedUsers, exported.associate {
-            UUID.fromString(it.getValue("client_event_id").toString()) to it["username"]?.toString().orEmpty()
+        // The username column is android_user_identification's: its own export carries the labelled rows only, and the
+        // usage-events export carries every row without the label.
+        assertEquals(expectedUsers.filterValues { it.isNotEmpty() }, export(ParticipantDataType.AndroidUserIdentification).associate {
+            UUID.fromString(it.getValue("client_event_id").toString()) to it.getValue("username").toString()
         })
+        val usage = export(ParticipantDataType.AndroidUsageEvents)
+        assertEquals(expectedUsers.keys, usage.mapTo(hashSetOf()) { UUID.fromString(it.getValue("client_event_id").toString()) })
+        assertTrue("the usage-events export carries no username", usage.none { it.containsKey("username") })
     }
 
     /**
@@ -489,8 +496,8 @@ class ConsentCaptureAuthorizationTest : ChronicleServerTests() {
      */
     @Test
     fun eachDeviceOfOneParticipantIsJudgedByItsOwnDecisions() {
-        val battery = CollectionModuleId.BATTERY_TELEMETRY
-        val identification = CollectionModuleId.USER_IDENTIFICATION
+        val battery = AndroidCollectionSource.BATTERY
+        val identification = AndroidCollectionSource.USER_IDENTIFICATION
         val first = Phone(Duration.ZERO).apply { enroll() }
         val second = Phone(Duration.ZERO, sibling = first).apply { enroll(declined = setOf(battery, identification)) }
         val version = first.version()
@@ -551,7 +558,7 @@ class ConsentCaptureAuthorizationTest : ChronicleServerTests() {
     fun aRequiredDeclineAndAnUploadSerializeWhicheverWins() = listOf(true, false).forEach(::raceRequiredDecline)
 
     private fun raceRequiredDecline(uploadWins: Boolean) {
-        val battery = CollectionModuleId.BATTERY_TELEMETRY
+        val battery = AndroidCollectionSource.BATTERY
         val phone = Phone(Duration.ZERO).apply { enroll() }
         phone.setModule(battery) { it.copy(required = true) }
         val version = phone.version()

@@ -4,7 +4,9 @@ import com.openlattice.chronicle.collection.BatteryChargingState
 import com.openlattice.chronicle.collection.BatteryHealth
 import com.openlattice.chronicle.collection.BatteryPlugType
 import com.openlattice.chronicle.collection.BatterySample
-import com.openlattice.chronicle.collection.IosBatterySample
+import com.openlattice.chronicle.collection.IosBatteryEvent
+import com.openlattice.chronicle.collection.IosBatteryState
+import com.openlattice.chronicle.collection.IosObservation
 import com.openlattice.chronicle.services.delete.ServerSweepTestFixture
 import com.openlattice.chronicle.services.download.DataDownloadService
 import com.openlattice.chronicle.storage.StorageResolver
@@ -51,31 +53,45 @@ class BatteryProvenanceDbTest : ServerSweepTestFixture() {
             val android = BatterySample(UUID.randomUUID().toString(), captured, "UTC", 42,
                 BatteryChargingState.DISCHARGING, BatteryPlugType.UNPLUGGED, 220, 4000, BatteryHealth.GOOD,
                 producerVersion = "2026.10.01 (80)")
-            val ios = IosBatterySample(UUID.randomUUID().toString(), captured, "UTC", 42,
-                BatteryChargingState.DISCHARGING, producerVersion = "2026.10.01 (41)")
+            val ios = IosBatteryEvent(UUID.randomUUID(), captured, "UTC", producerVersion = "2026.10.01 (41)", level = 0.42,
+                state = IosBatteryState.unplugged, lowPowerMode = false, observedBy = IosObservation.notification)
             val legacyWire = android.copy(id = UUID.randomUUID().toString(), producerVersion = null)
             upload.upload(study, participant, androidDevice, listOf(android, legacyWire))
-            upload.uploadIos(study, participant, iosDevice, listOf(ios))
+            val iosUpload = IosBatteryUploadService(storage)
+            assertEquals(1, iosUpload.upload(study, participant, iosDevice, listOf(ios)))
             // A delayed retry cannot relabel the original capture with a newer build or another device.
             upload.upload(study, participant, UUID.randomUUID(), listOf(android.copy(producerVersion = "2026.11.01 (81)")))
-            upload.uploadIos(study, participant, UUID.randomUUID(), listOf(ios.copy(producerVersion = "2026.11.01 (42)")))
-            upload.uploadIos(study, participant, UUID.randomUUID(), listOf(ios.copy(id = android.id)))
-            upload.upload(study, participant, UUID.randomUUID(), listOf(android.copy(id = ios.id)))
+            assertEquals(1, iosUpload.upload(study, participant, iosDevice, listOf(ios)))
+            val relabelled = assertThrows(UploadRowRejectedException::class.java) {
+                iosUpload.upload(study, participant, iosDevice, listOf(ios.copy(producerVersion = "2026.11.01 (42)")))
+            }
+            assertEquals(listOf(com.openlattice.chronicle.android.RejectedUploadRow(ios.recordId.toString(),
+                com.openlattice.chronicle.android.UploadRowRejectionReason.CONTENT_DIFFERS, "producerVersion")), relabelled.rejectedRows)
+            val moved = assertThrows(UploadRowRejectedException::class.java) {
+                iosUpload.upload(study, participant, UUID.randomUUID(), listOf(ios))
+            }
+            assertEquals(com.openlattice.chronicle.android.UploadRowRejectionReason.ID_STORED_ELSEWHERE, moved.rejectedRows.single().reason)
 
             pool.connection.use { assertStoredProvenance(it, study, participant, android, androidDevice) }
-            val exported = DataDownloadService(storage).getParticipantsCollectionData(study, setOf(participant),
-                ParticipantDataType.BatteryTelemetry, captured.minusDays(1), captured.plusDays(1)).toList()
+            val download = DataDownloadService(storage)
+            val exported = download.getParticipantsCollectionData(study, setOf(participant),
+                ParticipantDataType.AndroidBattery, captured.minusDays(1), captured.plusDays(1)).toList()
                 .associateBy { it.getValue("sample_id").toString() }
             val expected = mapOf(
                 android.id to mapOf("random_device_id" to androidDevice.toString(), "device_type" to "Android",
                     "producer_version" to android.producerVersion),
-                ios.id to mapOf("random_device_id" to iosDevice.toString(), "device_type" to "Ios",
-                    "producer_version" to ios.producerVersion),
                 legacyWire.id to mapOf("random_device_id" to androidDevice.toString(), "device_type" to "Android",
                     "producer_version" to ""),
                 "historic" to mapOf("random_device_id" to "", "device_type" to "", "producer_version" to ""),
             )
             assertEquals(expected, exported.mapValues { (_, row) -> row.filterKeys { it in expected.getValue("historic") } })
+            // The iPhone's battery is its own table and export.
+            val iosExported = download.getParticipantsCollectionData(study, setOf(participant),
+                ParticipantDataType.IosBattery, captured.minusDays(1), captured.plusDays(1)).toList()
+            assertEquals(listOf(mapOf("record_id" to ios.recordId.toString(), "random_device_id" to iosDevice.toString(),
+                "producer_version" to ios.producerVersion)),
+                iosExported.map { row -> row.filterKeys { it in setOf("record_id", "random_device_id", "producer_version") }
+                    .mapValues { it.value.toString() } })
         }
     }
 
