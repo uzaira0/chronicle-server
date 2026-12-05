@@ -1,7 +1,5 @@
 package com.openlattice.chronicle.configuration
 
-import com.hazelcast.core.HazelcastInstance
-import com.hazelcast.map.IMap
 import com.openlattice.chronicle.auditing.AuditingManager
 import com.openlattice.chronicle.controllers.ChronicleServerExceptionHandler
 import com.openlattice.chronicle.controllers.StudyController
@@ -15,7 +13,6 @@ import java.util.zip.DeflaterOutputStream
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
-import org.mockito.Mockito.`when`
 import org.mockito.Mockito.mock
 import org.springframework.context.annotation.AnnotationConfigApplicationContext
 import org.springframework.context.annotation.Bean
@@ -61,7 +58,7 @@ class UploadBodyLimitTest {
             bytes[bytes.size - 2] = '['.code.toByte()
             bytes[bytes.size - 1] = ']'.code.toByte()
             val response = mvc.perform(post("/chronicle/v4/study/11111111-1111-1111-1111-111111111111/participant/test/android/battery")
-                .contextPath("/chronicle").header(MobileApiSignatureFilter.RANDOM_DEVICE_ID_HEADER, "test")
+                .contextPath("/chronicle").header(MobileApiRequestFilter.RANDOM_DEVICE_ID_HEADER, "test")
                 .contentType(MediaType.APPLICATION_JSON).content(bytes)
                 .with { it.protocol = protocol; it }).andReturn().response
             assertEquals("protocol=$protocol extra=$extra",
@@ -128,14 +125,8 @@ class UploadBodyLimitTest {
 
 }
 
-internal fun uploadSizeFilters(): List<Filter> {
-    val hz = mock(HazelcastInstance::class.java)
-    @Suppress("UNCHECKED_CAST")
-    val cache = mock(IMap::class.java) as IMap<String, Long>
-    `when`(hz.getMap<String, Long>(MobileApiSignatureFilter.NONCE_CACHE_MAP_NAME)).thenReturn(cache)
-    return listOf(SecurityHardeningConfig().requestSizeLimitFilter(),
-        MobileApiSignatureFilter(hz, "", signatureVerificationEnabled = false))
-}
+internal fun uploadSizeFilters(): List<Filter> =
+    listOf(SecurityHardeningConfig().requestSizeLimitFilter(), MobileApiRequestFilter())
 
 /** Parent hardening advice and child controller advice mirror ChronicleServerMvcPod discovery. */
 @Configuration(proxyBeanMethods = false)

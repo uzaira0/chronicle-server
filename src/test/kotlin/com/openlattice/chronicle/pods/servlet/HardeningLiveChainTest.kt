@@ -13,7 +13,7 @@ import org.junit.Assert.assertNotNull
 import com.openlattice.chronicle.services.apikeys.ApiKeyService
 import com.openlattice.chronicle.authorization.AuthorizationManager
 import com.openlattice.chronicle.configuration.PreAuthenticationRateLimitFilter
-import com.openlattice.chronicle.configuration.MobileApiSignatureFilter
+import com.openlattice.chronicle.configuration.MobileApiRequestFilter
 import org.mockito.Mockito
 import org.springframework.security.web.DefaultSecurityFilterChain
 import org.springframework.security.web.util.matcher.AnyRequestMatcher
@@ -75,7 +75,7 @@ class HardeningLiveChainTest : ChronicleServerTests() {
         assertTrue("Authentication failure limiter must be registered", limiter >= 0)
         val credentialFilters = filters.filter {
             it is MetricsAuthenticationFilter || it is ApiKeyAuthenticationFilter ||
-                it is BearerTokenAuthenticationFilter || it is MobileApiSignatureFilter || it is ParticipantFormAccessFilter
+                it is BearerTokenAuthenticationFilter || it is MobileApiRequestFilter || it is ParticipantFormAccessFilter
         }
         assertTrue(credentialFilters.isNotEmpty())
         credentialFilters.forEach { assertTrue(it.javaClass.simpleName, limiter < filters.indexOf(it)) }

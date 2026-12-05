@@ -19,7 +19,6 @@ import java.net.URI
  *   database  -> password, user
  *   jwt       -> secret
  *   hazelcast -> server-password, client-password
- *   mobile    -> signing-secret, app-key
  *   twilio    -> sid, token, from-phone
  *   crowdsec  -> bouncer-api-key
  *   grafana   -> admin-password
@@ -35,7 +34,6 @@ public open class VaultSecretProvider(private val config: VaultConfiguration) {
         private const val DATABASE_PATH = "database"
         private const val JWT_PATH = "jwt"
         private const val HAZELCAST_PATH = "hazelcast"
-        private const val MOBILE_PATH = "mobile"
         private const val TWILIO_PATH = "twilio"
         private const val CROWDSEC_PATH = "crowdsec"
         private const val GRAFANA_PATH = "grafana"
@@ -55,10 +53,8 @@ public open class VaultSecretProvider(private val config: VaultConfiguration) {
         }
     }
 
-    // reason: boundary catch — any Vault connect/seal/config failure must fail closed via IllegalStateException
-    @Suppress("TooGenericExceptionCaught")
     private fun initializeVault() {
-        try {
+        runCatching {
             val endpoint = VaultEndpoint.from(URI.create(config.address))
             val authentication = buildAuthentication(endpoint)
             vaultTemplate = VaultTemplate(endpoint, authentication)
@@ -71,12 +67,13 @@ public open class VaultSecretProvider(private val config: VaultConfiguration) {
                 "Vault secret provider initialized successfully at {} (auth={})",
                 config.address, config.authMethod
             )
-        } catch (e: Exception) {
+        }.getOrElse { failure ->
+            if (failure !is Exception) throw failure
             vaultTemplate = null
             available = false
             throw IllegalStateException(
                 "Vault is enabled but unavailable at ${config.address}; refusing to fall back to static secrets",
-                e
+                failure
             )
         }
     }
@@ -126,10 +123,6 @@ public open class VaultSecretProvider(private val config: VaultConfiguration) {
     public fun getHazelcastServerPassword(): String? = getSecret(HAZELCAST_PATH, "server-password")
     public fun getHazelcastClientPassword(): String? = getSecret(HAZELCAST_PATH, "client-password")
 
-    // ── Mobile secrets ───────────────────────────────────────────────────────
-    public fun getMobileSigningSecret(): String? = getSecret(MOBILE_PATH, "signing-secret")
-    public fun getMobileAppKey(): String? = getSecret(MOBILE_PATH, "app-key")
-
     // ── Twilio secrets ───────────────────────────────────────────────────────
     public fun getTwilioSid(): String? = getSecret(TWILIO_PATH, "sid")
     public fun getTwilioToken(): String? = getSecret(TWILIO_PATH, "token")
@@ -145,19 +138,19 @@ public open class VaultSecretProvider(private val config: VaultConfiguration) {
      * Read a single field from a Vault KV v2 secret.
      * Returns null if Vault is unavailable or the field doesn't exist.
      */
-    // reason: boundary catch — a missing field or transient Vault error must degrade to a null secret
-    @Suppress("TooGenericExceptionCaught")
     public fun getSecret(path: String, field: String): String? {
-        if (!available || vaultTemplate == null) return null
+        if (!available) return null
+        val template = vaultTemplate ?: return null
 
-        return try {
-            val response: Versioned<Map<String, Any>>? = vaultTemplate!!
+        return runCatching {
+            val response: Versioned<Map<String, Any>>? = template
                 .opsForVersionedKeyValue(config.secretBasePath)
                 .get(path)
 
             response?.data?.get(field)?.toString()
-        } catch (e: Exception) {
-            logger.warn("Failed to read secret {}/{}: {}", path, field, e.message)
+        }.getOrElse { failure ->
+            if (failure !is Exception) throw failure
+            logger.warn("Failed to read secret {}/{}: {}", path, field, failure.message)
             null
         }
     }

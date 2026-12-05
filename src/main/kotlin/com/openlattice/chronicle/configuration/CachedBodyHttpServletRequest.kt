@@ -29,13 +29,7 @@ import jakarta.servlet.http.HttpServletRequestWrapper
 /**
  * A wrapper for HttpServletRequest that caches the request body for multiple reads.
  *
- * This is necessary for HMAC signature verification because:
- * 1. The request body (InputStream) can typically only be read once
- * 2. We need to read the body to compute the HMAC signature
- * 3. The downstream controller/handler also needs to read the body
- *
- * By caching the body bytes, we can provide the body content multiple times
- * through the overridden getInputStream() and getReader() methods.
+ * The transport decoder reads the encoded bytes and supplies a fresh stream for the decoded body.
  *
  * Security considerations:
  * - The cached body is stored in memory, so this should only be used for
@@ -51,7 +45,6 @@ public open class CachedBodyHttpServletRequest(
 
     /**
      * Returns the cached request body as a byte array.
-     * This is used by the signature verification filter to compute the HMAC.
      */
     public fun getCachedBody(): ByteArray = cachedBody.copyOf()
 

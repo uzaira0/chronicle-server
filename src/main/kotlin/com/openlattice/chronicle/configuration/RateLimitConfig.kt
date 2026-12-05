@@ -48,7 +48,7 @@ import jakarta.servlet.Filter
  *
  * The filter runs at HIGHEST_PRECEDENCE + 20, after:
  * - Security filters (TRACE blocking, headers, validation)
- * - Mobile API signature verification
+ * - Mobile API request handling
  *
  * But before:
  * - Spring Security authentication

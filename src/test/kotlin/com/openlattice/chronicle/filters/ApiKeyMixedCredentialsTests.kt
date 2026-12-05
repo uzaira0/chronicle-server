@@ -25,7 +25,6 @@ import com.openlattice.chronicle.study.StudyLifecycleApi
 import com.openlattice.chronicle.webhooks.WebhookApi
 import com.openlattice.chronicle.webhooks.WebhookCreateRequest
 import com.openlattice.chronicle.webhooks.WebhookEventType
-import com.openlattice.chronicle.configuration.MobileApiSignatureFilterTest
 import com.openlattice.chronicle.util.API_KEY_HEADER
 import java.net.URI
 import java.net.http.HttpClient
@@ -120,7 +119,7 @@ class ApiKeyMixedCredentialsTests : ChronicleServerTests() {
     @Test fun webhookAndCloneCreatesReplayTheCommittedResultAndRequireAnIntentKey() {
         val study = clientUser1.studyApi.createStudy(Study(title = "replayed creates", contact = "test@openlattice.com"))
         val creates = mapOf(
-            WebhookApi.WEBHOOKS_PATH to WebhookCreateRequest("https://example.org/fixture", MobileApiSignatureFilterTest.SECRET,
+            WebhookApi.WEBHOOKS_PATH to WebhookCreateRequest("https://example.org/fixture", "webhook-test-fixture-secret-32-bytes",
                 setOf(WebhookEventType.DATA_SUBMITTED)),
             StudyLifecycleApi.CLONE_PATH to StudyCloneRequest(),
         )

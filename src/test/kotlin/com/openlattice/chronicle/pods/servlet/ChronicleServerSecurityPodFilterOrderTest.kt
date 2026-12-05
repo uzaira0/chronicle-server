@@ -1,6 +1,6 @@
 package com.openlattice.chronicle.pods.servlet
 
-import com.openlattice.chronicle.configuration.MobileApiSignatureFilter
+import com.openlattice.chronicle.configuration.MobileApiRequestFilter
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.mockito.Mockito
@@ -9,7 +9,7 @@ import org.springframework.security.web.authentication.AnonymousAuthenticationFi
 class ChronicleServerSecurityPodFilterOrderTest {
     @Test
     fun `rate limiter runs after device authentication when mobile filtering exists`() {
-        val mobileFilter = Mockito.mock(MobileApiSignatureFilter::class.java)
+        val mobileFilter = Mockito.mock(MobileApiRequestFilter::class.java)
 
         assertEquals(AnonymousAuthenticationFilter::class.java, rateLimitFilterAnchor(mobileFilter))
     }

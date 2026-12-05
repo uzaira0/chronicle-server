@@ -6,7 +6,6 @@ import com.openlattice.chronicle.authorization.Principal
 import com.openlattice.chronicle.authorization.SecurableObjectType
 import com.openlattice.chronicle.authorization.principals.Principals
 import com.openlattice.chronicle.filters.ApiKeyAuthenticationToken
-import com.openlattice.chronicle.filters.MobileApiHmacAuthenticationToken
 import com.openlattice.chronicle.filters.MobileEnrollmentAuthenticationToken
 import com.openlattice.chronicle.filters.MobileReviewerAuthenticationToken
 import org.slf4j.LoggerFactory
@@ -66,7 +65,6 @@ public open class RLSContextManager(
         val scopedAuthentication = authentication ?: return null
         val studyId = when (scopedAuthentication) {
             is ApiKeyAuthenticationToken -> scopedAuthentication.studyId
-            is MobileApiHmacAuthenticationToken -> scopedAuthentication.studyId
             is MobileEnrollmentAuthenticationToken -> scopedAuthentication.studyId
             is MobileReviewerAuthenticationToken -> scopedAuthentication.studyId
             else -> null
@@ -83,10 +81,8 @@ public open class RLSContextManager(
      * Gets the IDs of securable objects of [type] the given principals can READ
      * for the corresponding study or organization session setting.
      */
-    // reason: boundary catch — any authorization-lookup failure must fail closed via RLSContextException
-    @Suppress("TooGenericExceptionCaught")
     private fun getAuthorizedIds(principals: Set<Principal>, type: SecurableObjectType): Set<UUID> {
-        return try {
+        return runCatching {
             authorizationManager.getAuthorizedObjectsOfType(
                 principals,
                 type,
@@ -94,9 +90,10 @@ public open class RLSContextManager(
             ).map { aclKey -> aclKey.first() }
                 .toList()
                 .toSet()
-        } catch (e: Exception) {
-            logger.error("Failed to get authorized {} ids for principals; failing closed", type, e)
-            throw RLSContextException("Failed to resolve authorized ${type.name.lowercase()} ids", e)
+        }.getOrElse { failure ->
+            if (failure !is Exception) throw failure
+            logger.error("Failed to get authorized {} ids for principals; failing closed", type, failure)
+            throw RLSContextException("Failed to resolve authorized ${type.name.lowercase()} ids", failure)
         }
     }
 

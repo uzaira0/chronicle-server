@@ -134,7 +134,7 @@ invalid:
   # I15: Exact Mobile family-discovery ancestor.
   - |
     fun fixture() {
-        val prefixes = MobileApiSignatureFilter::class.java.getDeclaredField("MOBILE_API_PREFIXES").let {
+        val prefixes = MobileApiRequestFilter::class.java.getDeclaredField("MOBILE_API_PREFIXES").let {
             it.isAccessible = true
             (it.get(null) as List<*>).map { prefix -> prefix as String }
         }

@@ -21,29 +21,6 @@ import org.springframework.security.core.authority.SimpleGrantedAuthority
 import java.util.UUID
 
 /**
- * Authentication established only after a mobile enrollment request passes
- * the shared HMAC, timestamp, and nonce checks.
- *
- * Enrollment is the credential-bootstrap boundary, so it cannot present a
- * per-device API key yet. This token gives the database request exactly the
- * study scope encoded in the verified enrollment path; it grants no
- * organization or administrator scope.
- */
-public class MobileApiHmacAuthenticationToken(
-    public val studyId: UUID,
-) : AbstractAuthenticationToken(
-    listOf(SimpleGrantedAuthority("ROLE_MOBILE_HMAC_BOOTSTRAP"))
-) {
-    init {
-        isAuthenticated = true
-    }
-
-    override fun getCredentials(): Any = ""
-
-    override fun getPrincipal(): Any = "mobile-hmac-bootstrap"
-}
-
-/**
  * Study-scoped bootstrap identity established after validating a one-time enrollment code.
  * V4 consumption happens only after the accepted manifest digest matches; the raw code is
  * never retained in the authentication object.

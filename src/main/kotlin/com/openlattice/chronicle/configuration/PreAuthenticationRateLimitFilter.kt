@@ -48,7 +48,7 @@ public class PreAuthenticationRateLimitFilter(
             checked { ParticipantFormAccessFilter.hasAdmittedSession(request, participantForms) }
 
     private fun hasLiveApiKey(request: HttpServletRequest): Boolean =
-        MobileApiSignatureFilter.enrollmentMetricEndpoint(request) == null &&
+        MobileApiRequestFilter.enrollmentMetricEndpoint(request) == null &&
             ApiKeyAuthenticationFilter.presentedApiKey(request)?.let(apiKeyService::findLiveApiKey) != null
 
     /**

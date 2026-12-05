@@ -1,7 +1,7 @@
 package com.openlattice.chronicle.util
 
 import com.openlattice.chronicle.controllers.TestSecurityUtils
-import com.openlattice.chronicle.filters.MobileApiHmacAuthenticationToken
+import com.openlattice.chronicle.filters.MobileEnrollmentAuthenticationToken
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -34,7 +34,7 @@ class ClientIpPrivacyGuardTest {
         assertNull(ClientIpRecord.staffReference(request()))
         assertEquals(ClientIpRecord.WITHHELD, ClientIpRecord.logReference(request()))
 
-        SecurityContextHolder.getContext().authentication = MobileApiHmacAuthenticationToken(UUID.randomUUID())
+        SecurityContextHolder.getContext().authentication = MobileEnrollmentAuthenticationToken(UUID.randomUUID())
         assertNull(ClientIpRecord.staffReference(request()))
     }
 

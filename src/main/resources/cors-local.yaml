@@ -28,9 +28,6 @@ allowed-headers:
   - "Origin"
   - "Access-Control-Request-Method"
   - "Access-Control-Request-Headers"
-  - "X-Chronicle-Signature"
-  - "X-Chronicle-Timestamp"
-  - "X-Chronicle-Nonce"
   - "If-Match"
 
 exposed-headers:

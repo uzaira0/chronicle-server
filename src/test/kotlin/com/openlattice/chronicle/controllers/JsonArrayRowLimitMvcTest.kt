@@ -10,14 +10,13 @@ import com.fasterxml.jackson.databind.deser.SettableBeanProperty
 import com.fasterxml.jackson.databind.deser.ValueInstantiator
 import com.fasterxml.jackson.databind.deser.impl.PropertyValueBuffer
 import com.fasterxml.jackson.databind.module.SimpleModule
-import com.hazelcast.core.HazelcastInstance
 import com.openlattice.chronicle.android.ChronicleData
 import com.openlattice.chronicle.android.ChronicleUsageEvent
 import com.openlattice.chronicle.apikey.ApiKeyScope
 import com.openlattice.chronicle.auditing.AuditingManager
 import com.openlattice.chronicle.configuration.ErrorSanitizationConfig
 import com.openlattice.chronicle.configuration.JacksonSecurityConfig
-import com.openlattice.chronicle.configuration.MobileApiSignatureFilter
+import com.openlattice.chronicle.configuration.MobileApiRequestFilter
 import com.openlattice.chronicle.configuration.RateLimitFilter
 import com.openlattice.chronicle.configuration.SecurityHardeningConfig
 import com.openlattice.chronicle.configuration.RequestBodyTooLargeException
@@ -113,10 +112,7 @@ class JsonArrayRowLimitMvcTest {
                 }
                 refresh()
             }
-            val mobile = MobileApiSignatureFilter(
-                Mockito.mock(HazelcastInstance::class.java, Mockito.RETURNS_DEEP_STUBS),
-                signingSecret = "", signatureVerificationEnabled = false,
-            )
+            val mobile = MobileApiRequestFilter()
             mvc = MockMvcBuilders.webAppContextSetup(child).apply {
                 addFilters<DefaultMockMvcBuilder>(
                     SecurityHardeningConfig().requestSizeLimitFilter(), mobile,

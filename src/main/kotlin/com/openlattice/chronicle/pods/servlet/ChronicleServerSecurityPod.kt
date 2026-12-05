@@ -316,7 +316,7 @@ public open class ChronicleServerSecurityPod(
     }
 }
 
-internal fun rateLimitFilterAnchor(@Suppress("UNUSED_PARAMETER") mobileApiSignatureFilter: Filter?): Class<out Filter> =
+internal fun rateLimitFilterAnchor(@Suppress("UNUSED_PARAMETER") mobileApiRequestFilter: Filter?): Class<out Filter> =
     AnonymousAuthenticationFilter::class.java
 
 /**

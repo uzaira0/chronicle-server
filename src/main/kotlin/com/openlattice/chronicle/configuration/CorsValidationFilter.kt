@@ -49,7 +49,7 @@ import jakarta.servlet.http.HttpServletResponse
  * FILTER ORDER:
  * This filter runs at HIGHEST_PRECEDENCE + 4, which is:
  * - After: TRACE blocking, security headers, request validation, size limits
- * - Before: Parameter pollution filter, mobile API signature filter, Spring Security
+ * - Before: Parameter pollution filter, mobile API request filter, Spring Security
  *
  * BEHAVIOR:
  * - Same-origin requests (no Origin header): Allowed to pass through

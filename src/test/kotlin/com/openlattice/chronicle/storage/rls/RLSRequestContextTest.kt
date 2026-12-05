@@ -4,7 +4,6 @@ import com.openlattice.chronicle.apikey.ApiKeyScope
 import com.openlattice.chronicle.contract.ChronicleContractTestSchema
 import com.openlattice.chronicle.authorization.AuthorizationManager
 import com.openlattice.chronicle.filters.ApiKeyAuthenticationToken
-import com.openlattice.chronicle.filters.MobileApiHmacAuthenticationToken
 import com.openlattice.chronicle.filters.MobileEnrollmentAuthenticationToken
 import com.zaxxer.hikari.HikariDataSource
 import org.junit.Assert.assertEquals
@@ -301,21 +300,6 @@ class RLSRequestContextTest : RLSConnectionFixture() {
     }
 
     @Test
-    fun `verified mobile enrollment HMAC maps RLS context to exactly the signed path study`() {
-        val studyId = UUID.randomUUID()
-        SecurityContextHolder.getContext().authentication = MobileApiHmacAuthenticationToken(studyId)
-
-        val manager = RLSContextManager(Mockito.mock(AuthorizationManager::class.java))
-        val context = manager.getCurrentUserContext()
-
-        assertEquals("mobile-hmac-bootstrap", context.principalId)
-        assertEquals(null, context.receiptOwnerKind)
-        assertEquals(setOf(studyId), context.authorizedStudyIds)
-        assertTrue(context.authorizedOrganizationIds.isEmpty())
-        assertFalse(context.isAdmin)
-    }
-
-    @Test
     fun `one time mobile enrollment maps RLS context to exactly the code study`() {
         val studyId = UUID.randomUUID()
         SecurityContextHolder.getContext().authentication = MobileEnrollmentAuthenticationToken(studyId)
@@ -344,17 +328,7 @@ class RLSRequestContextTest : RLSConnectionFixture() {
                 )
                 val original = settings.map { currentSetting(connection, it) }
                 for (fail in listOf(false, true)) {
-                    val action = {
-                        RLSConnectionCustomizer.withWithdrawalEnrollmentContext(connection) {
-                            assertEquals(RLSConnectionCustomizer.DELETION_WORKER_ID, currentSetting(connection, "app.current_user_id"))
-                            assertEquals("true", currentSetting(connection, "app.is_admin"))
-                            assertEquals("true", currentSetting(connection, "app.is_deletion_worker"))
-                            if (fail) throw IllegalArgumentException("caller failure")
-                            "result"
-                        }
-                    }
-                    if (fail) assertThrows(IllegalArgumentException::class.java) { action() }
-                    else assertEquals("result", action())
+                    assertWithdrawalResult(connection, fail)
                     assertEquals(original, settings.map { currentSetting(connection, it) })
                     assertFalse(connection.autoCommit)
                 }
@@ -364,6 +338,20 @@ class RLSRequestContextTest : RLSConnectionFixture() {
                 RLSConnectionSql.clear(connection)
             }
         }
+    }
+
+    private fun assertWithdrawalResult(connection: Connection, fail: Boolean) {
+        val action = {
+            RLSConnectionCustomizer.withWithdrawalEnrollmentContext(connection) {
+                assertEquals(RLSConnectionCustomizer.DELETION_WORKER_ID, currentSetting(connection, "app.current_user_id"))
+                assertEquals("true", currentSetting(connection, "app.is_admin"))
+                assertEquals("true", currentSetting(connection, "app.is_deletion_worker"))
+                require(!fail) { "caller failure" }
+                "result"
+            }
+        }
+        if (fail) assertThrows(IllegalArgumentException::class.java) { action() }
+        else assertEquals("result", action())
     }
 
     /**

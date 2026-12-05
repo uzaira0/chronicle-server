@@ -1,6 +1,6 @@
 package com.openlattice.chronicle.controllers
 
-import com.openlattice.chronicle.filters.MobileApiHmacAuthenticationToken
+import org.springframework.security.authentication.TestingAuthenticationToken
 import com.openlattice.chronicle.filters.MobileEnrollmentAuthenticationToken
 import org.junit.Assert.assertThrows
 import org.junit.Test
@@ -40,10 +40,11 @@ class V4EnrollmentCredentialsTest {
     }
 
     @Test
-    fun `deployment signatures cannot enroll without a one time invitation`() {
+    fun `other authentication cannot substitute for a one time invitation`() {
+        val researcher = TestingAuthenticationToken("test", "unused", "ROLE_USER")
         assertThrows(ResponseStatusException::class.java) {
             requireV4EnrollmentCredentials(
-                MobileApiHmacAuthenticationToken(studyId),
+                researcher,
                 null,
                 null,
                 null,
@@ -52,7 +53,7 @@ class V4EnrollmentCredentialsTest {
         }
         assertThrows(ResponseStatusException::class.java) {
             requireV4EnrollmentCredentials(
-                MobileApiHmacAuthenticationToken(studyId),
+                researcher,
                 "a".repeat(64),
                 "b".repeat(64),
                 UUID.randomUUID().toString(),

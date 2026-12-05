@@ -16,11 +16,7 @@ class ChronicleConfigurationPodTest {
     @Test
     fun testMobileSecurityConfigurationIsLoadedFromConfigurationLoader() {
         val loader = Mockito.mock(ConfigurationLoader::class.java)
-        val expected = MobileSecurityConfiguration(
-            enabled = true,
-            signingSecret = "0123456789abcdef0123456789abcdef",
-            signingRequired = true
-        )
+        val expected = MobileSecurityConfiguration(publicBaseUrl = "https://chronicle.example")
         `when`(
             loader.logAndLoad(
                 "Mobile Security Configuration",

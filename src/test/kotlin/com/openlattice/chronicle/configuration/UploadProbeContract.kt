@@ -8,15 +8,12 @@ import org.junit.Test
 
 /** Generated inputs let live probes use the same bound and rejection code as the server. */
 internal data class MobileProbeHeaders(
-    val randomDeviceId: String = MobileApiSignatureFilter.RANDOM_DEVICE_ID_HEADER,
+    val randomDeviceId: String = MobileApiRequestFilter.RANDOM_DEVICE_ID_HEADER,
     val apiKey: String = API_KEY_HEADER,
-    val enrollmentCode: String = MobileApiSignatureFilter.HEADER_ENROLLMENT_CODE,
-    val manifestDigest: String = MobileApiSignatureFilter.HEADER_MANIFEST_DIGEST,
-    val enrollmentAttemptId: String = MobileApiSignatureFilter.HEADER_ENROLLMENT_ATTEMPT_ID,
-    val proposedApiKey: String = MobileApiSignatureFilter.HEADER_PROPOSED_API_KEY,
-    val signature: String = MobileApiSignatureFilter.HEADER_SIGNATURE,
-    val timestamp: String = MobileApiSignatureFilter.HEADER_TIMESTAMP,
-    val nonce: String = MobileApiSignatureFilter.HEADER_NONCE,
+    val enrollmentCode: String = MobileApiRequestFilter.HEADER_ENROLLMENT_CODE,
+    val manifestDigest: String = MobileApiRequestFilter.HEADER_MANIFEST_DIGEST,
+    val enrollmentAttemptId: String = MobileApiRequestFilter.HEADER_ENROLLMENT_ATTEMPT_ID,
+    val proposedApiKey: String = MobileApiRequestFilter.HEADER_PROPOSED_API_KEY,
 )
 
 internal data class UploadProbeContract(

@@ -28,9 +28,7 @@ class PublicDistributionDefaultsTest {
         assertEquals("{}", resources.getValue("/mail.yaml").trim())
         assertTrue(resources.getValue("/cors.yaml").contains("allowed-origins: []"))
         val mobileSecurity = resources.getValue("/mobile-security.yaml")
-        assertTrue(mobileSecurity.contains("enabled: false"))
-        assertTrue(mobileSecurity.contains("signing-secret: \"\""))
-        assertTrue(mobileSecurity.contains("signing-required: false"))
+        assertTrue(mobileSecurity.contains("internal-web-secret: \"\""))
         val packagedAuth = packagedResource("/chronicle-auth.yaml")
         assertTrue(
             "packaged auth must have no usable configuration",
