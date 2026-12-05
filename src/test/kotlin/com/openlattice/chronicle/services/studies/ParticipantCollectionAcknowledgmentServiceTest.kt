@@ -389,7 +389,7 @@ class ParticipantCollectionAcknowledgmentServiceTest {
         verify(fixture.statement, never()).executeUpdate()
     }
 
-    // An Android build collects battery on every phone, so no decision may call it unavailable: the acknowledgment cannot
+    // An Android build collects battery on every device, so no decision may call it unavailable: the acknowledgment cannot
     // be read at all, on either path, including a body whose repeated JSON key rewrote the field during decoding.
     @Test
     fun `an android acknowledgment cannot call a source its build always collects unavailable`() {
@@ -415,10 +415,8 @@ class ParticipantCollectionAcknowledgmentServiceTest {
         }
     }
 
-    // An iPhone decides iOS sources only. The App Store build collects Screen Time and reports the research-build
-    // sources unavailable; a required source it collects must still be accepted, and Android decisions are refused.
     @Test
-    fun `an iphone decides its own platform's sources and reports research build sources unavailable`() {
+    fun `an iphone cannot enroll with a required research build source unavailable but can when it is optional`() {
         val enabled = setOf<CollectionSource>(IosCollectionSource.SCREEN_TIME, IosCollectionSource.BATTERY,
             IosCollectionSource.MOTION_ACTIVITY)
         val required = setOf<CollectionSource>(IosCollectionSource.SCREEN_TIME, IosCollectionSource.BATTERY)
@@ -441,7 +439,21 @@ class ParticipantCollectionAcknowledgmentServiceTest {
             manifestDigest = digest,
         )
 
-        val entry = fixture(iphone).service.recordAcknowledgment(
+        val requiredFixture = fixture(iphone)
+        val unavailable = assertThrows(CollectionAcknowledgmentRejectedException::class.java) {
+            requiredFixture.service.recordAcknowledgment(studyId, participantId, sourceRandomDeviceId, apiKeyId, acknowledgment)
+        }
+        assertEquals(
+            "Required source(s) ios_battery cannot be collected on this device; it cannot enroll in this study",
+            unavailable.message,
+        )
+        verify(requiredFixture.statement, never()).executeUpdate()
+
+        val optional = iphone.copy(
+            enrollmentRequiredSources = setOf(IosCollectionSource.SCREEN_TIME),
+            decisionRequiredSources = setOf(IosCollectionSource.SCREEN_TIME),
+        )
+        val entry = fixture(optional).service.recordAcknowledgment(
             studyId, participantId, sourceRandomDeviceId, apiKeyId, acknowledgment,
         )
 
@@ -455,9 +467,9 @@ class ParticipantCollectionAcknowledgmentServiceTest {
             declinedSources = setOf(IosCollectionSource.SCREEN_TIME),
         )
         val refused = assertThrows(CollectionAcknowledgmentRejectedException::class.java) {
-            fixture(iphone).service.recordAcknowledgment(studyId, participantId, sourceRandomDeviceId, apiKeyId, withheld)
+            fixture(optional).service.recordAcknowledgment(studyId, participantId, sourceRandomDeviceId, apiKeyId, withheld)
         }
-        assertEquals("Every available required source must be accepted at enrollment", refused.message)
+        assertEquals("Every required source must be accepted at enrollment", refused.message)
 
         val android = assertThrows(CollectionAcknowledgmentRejectedException::class.java) {
             fixture(iphone).service.recordAcknowledgment(
@@ -465,6 +477,100 @@ class ParticipantCollectionAcknowledgmentServiceTest {
             )
         }
         assertEquals("A ios device cannot report android collection decisions", android.message)
+    }
+
+    @Test
+    fun `enrollment refuses required unavailable sources on both platforms and accepts them as optional`() {
+        val android = enrollmentAcknowledgment().copy(
+            flavour = AndroidFlavour.open,
+            declinedSources = emptySet(),
+            unavailableSources = setOf(AndroidCollectionSource.HEALTH_CONNECT),
+        )
+        val ios = IosCollectionAcknowledgment(
+            build = IosBuild.app_store,
+            acknowledgedSources = setOf(IosCollectionSource.SCREEN_TIME),
+            unavailableSources = setOf(IosCollectionSource.BATTERY),
+            acknowledgedAt = android.acknowledgedAt,
+            trigger = ConsentTrigger.ENROLLMENT,
+            appVersion = android.appVersion,
+            settingsVersion = android.settingsVersion,
+            disclosureVersion = android.disclosureVersion,
+            manifestDigest = android.manifestDigest,
+        )
+        val cases = listOf(
+            android,
+            android.copy(unavailableSources = setOf(AndroidCollectionSource.SENSOR_ACCELEROMETER)),
+            ios,
+            ios.copy(build = IosBuild.research, unavailableSources = setOf(IosCollectionSource.MOTION_ACTIVITY)),
+        )
+        for (acknowledgment in cases) {
+            val sources = acknowledgment.acknowledgedSources + acknowledgment.unavailableSources
+            val required = authority().copy(
+                enrollmentEnabledSources = sources,
+                enrollmentRequiredSources = sources,
+                decisionEnabledSources = sources,
+                decisionRequiredSources = sources,
+                devicePlatform = acknowledgment.platform,
+            )
+            val requiredFixture = fixture(required)
+            val refused = assertThrows(CollectionAcknowledgmentRejectedException::class.java) {
+                requiredFixture.service.recordAcknowledgment(
+                    studyId, participantId, sourceRandomDeviceId, apiKeyId, acknowledgment,
+                )
+            }
+            assertTrue(refused.message.orEmpty().contains(acknowledgment.unavailableSources.single().id))
+            verify(requiredFixture.statement, never()).executeUpdate()
+
+            val optionalFixture = fixture(required.copy(
+                enrollmentRequiredSources = acknowledgment.acknowledgedSources,
+                decisionRequiredSources = acknowledgment.acknowledgedSources,
+            ))
+            val entry = optionalFixture.service.recordAcknowledgment(
+                studyId, participantId, sourceRandomDeviceId, apiKeyId, acknowledgment,
+            )
+            verify(optionalFixture.statement).executeUpdate()
+            assertEquals(acknowledgment.unavailableSources, entry.unavailableSources)
+        }
+    }
+
+    @Test
+    fun `required unavailable refusal lists sorted ids before checking required acceptance`() {
+        val unavailable = linkedSetOf(AndroidCollectionSource.SENSOR_GYROSCOPE, AndroidCollectionSource.SENSOR_ACCELEROMETER)
+        val required = unavailable + AndroidCollectionSource.BATTERY
+        val acknowledgment = enrollmentAcknowledgment().copy(
+            acknowledgedSources = emptySet(),
+            declinedSources = setOf(AndroidCollectionSource.BATTERY),
+            unavailableSources = unavailable,
+        )
+        val fixture = fixture(authority().copy(enrollmentEnabledSources = required, enrollmentRequiredSources = required))
+
+        val refused = assertThrows(CollectionAcknowledgmentRejectedException::class.java) {
+            fixture.service.recordAcknowledgment(studyId, participantId, sourceRandomDeviceId, apiKeyId, acknowledgment)
+        }
+
+        assertEquals(
+            "Required source(s) android_sensor_accelerometer, android_sensor_gyroscope cannot be collected on this " +
+                "device; it cannot enroll in this study",
+            refused.message,
+        )
+        verify(fixture.statement, never()).executeUpdate()
+    }
+
+    @Test
+    fun `settings change still accepts a required source reported unavailable after enrollment`() {
+        val acknowledgment = enrollmentAcknowledgment().copy(trigger = ConsentTrigger.SETTINGS_CHANGE)
+        val required = authority().copy(
+            decisionRequiredSources = setOf(AndroidCollectionSource.BATTERY, AndroidCollectionSource.SENSOR_ACCELEROMETER),
+        )
+        val fixture = fixture(required)
+
+        val entry = fixture.service.recordAcknowledgment(
+            studyId, participantId, sourceRandomDeviceId, apiKeyId, acknowledgment,
+        )
+
+        verify(fixture.statement).executeUpdate()
+        assertEquals(ConsentTrigger.SETTINGS_CHANGE, entry.trigger)
+        assertEquals(acknowledgment.unavailableSources, entry.unavailableSources)
     }
 
     private fun decodeWithRepeatedUnavailableKey(acknowledgment: AndroidCollectionAcknowledgment): AndroidCollectionAcknowledgment {

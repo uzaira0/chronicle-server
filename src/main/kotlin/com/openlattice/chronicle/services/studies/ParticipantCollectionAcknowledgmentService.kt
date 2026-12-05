@@ -554,6 +554,7 @@ private fun validateAcknowledgment(
     }
 }
 
+/** Every required source in the enrollment receipt must be accepted; an unavailable one prevents enrollment. */
 private fun validateEnrollmentAcknowledgment(
     acknowledgment: PlatformCollectionAcknowledgment,
     authority: CollectionAcknowledgmentAuthority,
@@ -570,9 +571,13 @@ private fun validateEnrollmentAcknowledgment(
     requireAcceptable(partition == authority.enrollmentEnabledSources) {
         "Enrollment decision must partition the authoritative enabled source set"
     }
-    val requiredAvailable = authority.enrollmentRequiredSources - acknowledgment.unavailableSources
-    requireAcceptable(acknowledgment.acknowledgedSources.containsAll(requiredAvailable)) {
-        "Every available required source must be accepted at enrollment"
+    val requiredUnavailable = authority.enrollmentRequiredSources.intersect(acknowledgment.unavailableSources)
+    requireAcceptable(requiredUnavailable.isEmpty()) {
+        val ids = requiredUnavailable.map { it.id }.sorted().joinToString(", ")
+        "Required source(s) $ids cannot be collected on this device; it cannot enroll in this study"
+    }
+    requireAcceptable(acknowledgment.acknowledgedSources.containsAll(authority.enrollmentRequiredSources)) {
+        "Every required source must be accepted at enrollment"
     }
 }
 
