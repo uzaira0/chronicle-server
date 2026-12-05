@@ -23,22 +23,14 @@ import java.util.concurrent.TimeUnit
  * `chronicle.playwright.backend.doneFile` and `chronicle.playwright.backend.maxWaitSeconds`; the
  * harness then exits naturally when the absent completion file is created or fails at the bound.
  */
-class PlaywrightBackendServer : ChronicleServerTests() {
+class PlaywrightBackendServer {
     private val logger = LoggerFactory.getLogger(PlaywrightBackendServer::class.java)
 
     @Test
     fun bootAndBlock() {
         assumeTrue("Playwright backend harness requires explicit opt-in",
             System.getProperty("chronicle.playwright.backend") == "true")
-        check(hazelcastInstance.cluster.members.size == 1) {
-            "Playwright backend must use an isolated one-member Hazelcast cluster; found " +
-                    "${hazelcastInstance.cluster.members.size} members"
-        }
-        check(hazelcastInstance.cluster.localMember.address.port == testHazelcastPort) {
-            "Playwright backend Hazelcast port auto-incremented from $testHazelcastPort to " +
-                    hazelcastInstance.cluster.localMember.address.port
-        }
-        logger.info("===== Chronicle test backend ready on http://localhost:{} =====", testHttpPort)
+        logger.info("===== Chronicle test backend ready on http://localhost:{} =====", ChronicleServerTests.testHttpPort)
         logger.info("===== Test users: test_user1, test_user2, test_user3, test_admin =====")
 
         val doneFileValue = System.getProperty("chronicle.playwright.backend.doneFile")

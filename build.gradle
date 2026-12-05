@@ -319,6 +319,12 @@ def androidReplayClass = '**/AndroidReplayTest*.class'
 test {
     exclude uploadBodyLimitEdgeClass
     exclude androidReplayClass
+    // The Playwright harness exposes one endpoint, and captureJfr writes one recording.
+    if (System.getProperty('chronicle.playwright.backend') != 'true' && !project.hasProperty('captureJfr')) {
+        def processors = Runtime.runtime.availableProcessors()
+        maxParallelForks = Math.max(2, processors.intdiv(5))
+        jvmArgs "-XX:ActiveProcessorCount=${Math.max(1, processors.intdiv(maxParallelForks))}"
+    }
     // Jazzer @FuzzTest targets are JUnit 5: the fuzz job (JAZZER_FUZZ=1) runs on the platform, JUnit 4 suites via vintage.
     if (providers.environmentVariable('JAZZER_FUZZ').isPresent()) useJUnitPlatform()
 }

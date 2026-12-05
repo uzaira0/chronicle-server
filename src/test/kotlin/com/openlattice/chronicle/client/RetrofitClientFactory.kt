@@ -5,11 +5,11 @@ import com.geekbeast.mappers.mappers.ObjectMappers
 import com.geekbeast.retrofit.RhizomeByteConverterFactory
 import com.geekbeast.retrofit.RhizomeCallAdapterFactory
 import com.geekbeast.retrofit.RhizomeJacksonConverterFactory
+import com.openlattice.chronicle.ChronicleServerTests
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import retrofit2.CallAdapter
 import retrofit2.Retrofit
-import java.net.ServerSocket
 import java.util.concurrent.TimeUnit
 import java.util.function.Consumer
 import java.util.function.Supplier
@@ -23,16 +23,7 @@ class RetrofitClientFactory private constructor() {
         const val BASE_URL = "https://api.openlattice.com/"
         const val LOCAL_BASE_URL = "http://localhost:40320/"
         const val STAGING_BASE_URL = "https://api.staging.openlattice.com/"
-        /**
-         * The one reading of CHRONICLE_TEST_HTTP_PORT: the test server listens here and every test client calls here.
-         * Unset, the OS picks a free port, so two test JVMs on one host never race for a fixed one.
-         */
-        val testingHttpPort: Int = System.getenv("CHRONICLE_TEST_HTTP_PORT")
-            ?.toIntOrNull()
-            ?.takeIf { it in 1..65535 }
-            ?: ServerSocket(0).use { it.localPort }
-        val TESTING_BASE_URL: String = "http://localhost:$testingHttpPort/"
-        val TESTING_CHRONICLE_URL: String = "http://localhost:$testingHttpPort/"
+        val TESTING_BASE_URL: String get() = "http://localhost:${ChronicleServerTests.testHttpPort}/"
 
         private val jsonMapper = ObjectMappers.getJsonMapper()
         /**
@@ -120,10 +111,12 @@ class RetrofitClientFactory private constructor() {
     
 }
 
-enum class Environment(val baseUrl: String) {
-    PRODUCTION(RetrofitClientFactory.BASE_URL),
-    STAGING(RetrofitClientFactory.STAGING_BASE_URL),
-    LOCAL(RetrofitClientFactory.LOCAL_BASE_URL),
-    TESTING(RetrofitClientFactory.TESTING_BASE_URL),
-    TESTING_CHRONICLE(RetrofitClientFactory.TESTING_CHRONICLE_URL);
+enum class Environment(private val resolveBaseUrl: () -> String) {
+    PRODUCTION({ RetrofitClientFactory.BASE_URL }),
+    STAGING({ RetrofitClientFactory.STAGING_BASE_URL }),
+    LOCAL({ RetrofitClientFactory.LOCAL_BASE_URL }),
+    TESTING({ RetrofitClientFactory.TESTING_BASE_URL }),
+    TESTING_CHRONICLE({ RetrofitClientFactory.TESTING_BASE_URL });
+
+    val baseUrl: String get() = resolveBaseUrl()
 }

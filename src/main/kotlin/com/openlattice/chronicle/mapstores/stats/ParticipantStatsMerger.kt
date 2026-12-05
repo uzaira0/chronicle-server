@@ -19,8 +19,8 @@ public open class ParticipantStatsMerger(public val statsToMerge: ParticipantSta
 internal fun mergeParticipantStats(
     current: ParticipantStats?,
     statsToMerge: ParticipantStats,
+    at: OffsetDateTime = OffsetDateTime.now(),
 ): ParticipantStats {
-    val at = OffsetDateTime.now()
     val androidLastPing = latestReceipt(current?.androidLastPing, statsToMerge.androidLastPing, at)
     val iosLastPing = latestReceipt(current?.iosLastPing, statsToMerge.iosLastPing, at)
     if (current == null) {

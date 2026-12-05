@@ -30,7 +30,6 @@ class HazelcastIdNetworkDeadlineTest {
         val config = isolatedHazelcastConfig("id-network").apply {
             setProperty("hazelcast.operation.thread.count", "2")
             setProperty("hazelcast.operation.generic.thread.count", "2")
-            networkConfig.setPort(ServerSocket(0).use { it.localPort }).setPortAutoIncrement(false)
             addQueueConfig(QueueConfig("ID_GENERATION").setMaxSize(1))
             serializationConfig.addSerializerConfig(SerializerConfig()
                 .setTypeClass(Range::class.java).setImplementation(RangeStreamSerializer()))

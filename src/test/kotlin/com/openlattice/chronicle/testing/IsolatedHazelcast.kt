@@ -10,6 +10,7 @@ import java.util.UUID
  */
 fun isolatedHazelcastConfig(prefix: String): Config = Config().apply {
     clusterName = "$prefix-${UUID.randomUUID()}"
+    networkConfig.setPort(0).setPortAutoIncrement(false)
     networkConfig.join.multicastConfig.isEnabled = false
     networkConfig.join.autoDetectionConfig.isEnabled = false
     setProperty("hazelcast.phone.home.enabled", "false")
