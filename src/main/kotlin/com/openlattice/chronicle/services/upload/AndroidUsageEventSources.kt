@@ -4,14 +4,13 @@ import com.openlattice.chronicle.android.ChronicleUsageEvent
 import com.openlattice.chronicle.android.ChronicleUsageEventType
 import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.CollectionSource
-import com.openlattice.chronicle.storage.PostgresEventColumns
 
 /**
  * The one rule for which Android sources a `chronicle_usage_events` row belongs to. Four sources share the usage upload
  * and the table: a device-lifecycle row (package `android`, a power, battery, network or memory event type) is
  * android_device_lifecycle; every other row is android_usage_events, whose activity_class column is
- * android_usage_events_activity_class; a non-empty username column is android_user_identification. Upload consent and
- * the four exports both read this object.
+ * android_usage_events_activity_class; a non-empty username column is android_user_identification. The upload uses
+ * these distinctions when applying consent to rows and optional columns.
  */
 internal object AndroidUsageEventSources {
     private const val LIFECYCLE_PACKAGE = "android"
@@ -28,10 +27,6 @@ internal object AndroidUsageEventSources {
         ChronicleUsageEventType.NETWORK_DISCONNECTED,
         ChronicleUsageEventType.LOW_MEMORY,
     ).mapTo(linkedSetOf()) { it.value }
-
-    /** SQL true exactly for a stored lifecycle row and false (never null) for every other row. */
-    val LIFECYCLE_ROW_SQL: String = "COALESCE(${PostgresEventColumns.APP_PACKAGE_NAME.name} = '$LIFECYCLE_PACKAGE' AND " +
-        "${PostgresEventColumns.EVENT_TYPE.name} IN (${LIFECYCLE_EVENT_TYPES.sorted().joinToString(", ")}), false)"
 
     /** The source of the row itself: device lifecycle or usage events. */
     fun rowSource(event: ChronicleUsageEvent): AndroidCollectionSource =

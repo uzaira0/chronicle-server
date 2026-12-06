@@ -12,6 +12,8 @@ import com.openlattice.chronicle.UsageEnrollmentFixtures.enrollUsageFixture
 import com.openlattice.chronicle.UsageEnrollmentFixtures.prepareUsageFixture
 import com.openlattice.chronicle.UsageEnrollmentFixtures.storedUsageTimestamps
 import com.openlattice.chronicle.android.ChronicleData
+import com.openlattice.chronicle.android.AndroidSensorSample
+import com.openlattice.chronicle.android.AndroidSensorType
 import com.openlattice.chronicle.android.ChronicleUsageEvent
 import com.openlattice.chronicle.client.ChronicleClient
 import com.openlattice.chronicle.collection.BatteryChargingState
@@ -21,6 +23,8 @@ import com.openlattice.chronicle.collection.BatterySample
 import com.openlattice.chronicle.controllers.AuthTokenController
 import com.openlattice.chronicle.data.ParticipationStatus
 import com.openlattice.chronicle.generated.BrowserDownloadContracts
+import com.openlattice.chronicle.services.download.DataDownloadService
+import com.openlattice.chronicle.storage.ScreenTimeUsageCaptures
 import com.openlattice.chronicle.services.upload.AppDataUploadService
 import com.openlattice.chronicle.storage.rls.RLSRequestContext
 import com.openlattice.chronicle.util.tests.TestDataFactory
@@ -47,6 +51,79 @@ class ParticipantExportBoundsTest : ChronicleServerTests() {
         ParticipantDataType.AndroidBattery to ("sample_id" to "sample_timestamp"),
         ParticipantDataType.AndroidSensorAvailability to ("random_device_id" to "reported_at"),
     )
+
+    @Test
+    fun androidUsageExportIncludesEveryPreprocessingColumnInCsvAndJson() {
+        val study = chronicleClient.studyApi.createStudy(Study(title = "Preprocessing export", contact = "test@openlattice.com"))
+        prepareUsageFixture(chronicleClient, study)
+        val (participant, _) = uploadedExportParticipant(study, listOf(OffsetDateTime.parse("2026-09-06T01:00:00-03:00")))
+        val required = setOf("event_timestamp", "timezone", "app_package_name", "interaction_type",
+            "application_label", "study_id", "participant_id", "username")
+        val missing = listOf("csv", "json").associateWith { format ->
+            val response = downloadParticipantData(study, ExportBoundsCase(listOf(participant), null, null, format, "GET"))
+            Assert.assertEquals(format, 200, response.statusCode())
+            val columns = exportRows(format, response.body()).single().keys
+            required - columns
+        }
+        Assert.assertEquals("CSV and JSON preprocessing columns", emptyMap<String, Set<String>>(), missing.filterValues { it.isNotEmpty() })
+    }
+
+    @Test
+    fun everyExportTableHasOneDownloadWithAllResearchColumns() {
+        val study = chronicleClient.studyApi.createStudy(Study(title = "Export tables", contact = "test@example.org"))
+        val participant = TestDataFactory.participant()
+        chronicleClient.studyApi.registerParticipant(study, participant)
+        val exports = ParticipantDataType.entries.associateWith { DataDownloadService.exportRows(it) }
+        val byTable = exports.entries.groupBy { it.value.table.name }
+        Assert.assertEquals(emptyMap<String, List<ParticipantDataType>>(), byTable.filterValues { it.size != 1 }
+            .mapValues { (_, entries) -> entries.map { it.key } })
+        hds.connection.use { connection ->
+            for ((type, export) in exports) {
+                val table = export.table.name
+                val expected = connection.metaData.getColumns(null, "public", table, null).use { columns ->
+                    buildSet { while (columns.next()) add(columns.getString("COLUMN_NAME")) }
+                }
+                Assert.assertTrue("Database columns for $table", expected.isNotEmpty())
+                val request = ExportBoundsCase(listOf(participant.participantId), null, null, "csv", "GET", type)
+                val response = downloadParticipantData(study, request)
+                Assert.assertEquals(type.name, 200, response.statusCode())
+                val header = response.body().lineSequence().first().split(',').toSet()
+                // Screen Time's newest-capture query uses these storage fields internally.
+                val storageOnly = if (type == ParticipantDataType.IosScreenTime) setOf(
+                    ScreenTimeUsageCaptures.CAPTURE_ORDER_COLUMN, ScreenTimeUsageCaptures.LABELS_HASH_COLUMN,
+                    ScreenTimeUsageCaptures.CAPTURE_SEQUENCE_GENERATION_COLUMN, ScreenTimeUsageCaptures.CAPTURE_SEQUENCE_COLUMN,
+                ) else emptySet()
+                Assert.assertEquals("Missing $table columns in $type", storageOnly, expected - header)
+            }
+        }
+    }
+
+    @Test
+    fun androidSensorDownloadIncludesBothSensorsAndAcceptsAnOptionalFilter() {
+        val api = chronicleClient.studyApi
+        val study = api.createStudy(Study(title = "Sensor export", contact = "test@openlattice.com"))
+        prepareUsageFixture(chronicleClient, study, setOf(AndroidCollectionSource.SENSOR_ACCELEROMETER,
+            AndroidCollectionSource.SENSOR_GYROSCOPE))
+        val participant = TestDataFactory.participant(ParticipationStatus.ENROLLED)
+        api.registerParticipant(study, participant)
+        val device = TestDataFactory.androidDevice()
+        val mobile = enrollUsageFixture(study, participant.participantId, device).mobileApi
+        val sensors = setOf(AndroidSensorType.accelerometer, AndroidSensorType.gyroscope)
+        val samples = sensors.map { AndroidSensorSample(UUID.randomUUID(), it, OffsetDateTime.now(), "America/Santiago", x = 1f) }
+        Assert.assertEquals(samples.size, mobile.uploadAndroidSensorDataReceiptV4(
+            study, participant.participantId, device.randomDeviceId, samples).acceptedIds.size)
+        val selected = setOf(AndroidSensorType.gyroscope.name)
+        for (format in listOf("csv", "json")) for (method in listOf("GET", "POST")) {
+            val request = ExportBoundsCase(listOf(participant.participantId), null, null, format, method)
+            for (filter in listOf(emptySet(), selected)) {
+                val response = downloadParticipantData(study, request, "AndroidSensor", filter)
+                val label = "$format $method sensors=$filter"
+                Assert.assertEquals(label, 200, response.statusCode())
+                val expected = samples.filter { filter.isEmpty() || it.sensor.name in filter }.map { it.sensor.name }
+                Assert.assertEquals(label, expected.sorted(), exportRows(format, response.body()).map { it.getValue("sensor_type") }.sorted())
+            }
+        }
+    }
 
     @Test
     fun synchronousExportBoundsAreIndependentlyOptionalAcrossGetAndBrowserPost() {
@@ -101,11 +178,17 @@ class ParticipantExportBoundsTest : ChronicleServerTests() {
         return participant.participantId to events
     }
 
-    private fun downloadParticipantData(study: UUID, case: ExportBoundsCase): HttpResponse<String> {
+    private fun downloadParticipantData(
+        study: UUID,
+        case: ExportBoundsCase,
+        dataType: String = case.dataType.name,
+        sensorTypes: Set<String> = emptySet(),
+    ): HttpResponse<String> {
         val token = activeFixtureToken(testUser1)
         val csrf = "fixture-csrf"
-        val parameters = mutableListOf(StudyApi.DATA_TYPE to case.dataType.name, StudyApi.RESPONSE_TYPE to case.format)
+        val parameters = mutableListOf(StudyApi.DATA_TYPE to dataType, StudyApi.RESPONSE_TYPE to case.format)
         parameters += case.scope.map { StudyApi.PARTICIPANT_ID to it }
+        parameters += sensorTypes.map { "sensorTypes" to it }
         case.start?.let { parameters += StudyApi.START_DATE to it.toString() }
         case.end?.let { parameters += StudyApi.END_DATE to it.toString() }
         if (case.method == "POST") parameters += BrowserDownloadContracts.BROWSER_DOWNLOAD_CSRF_FIELD to csrf

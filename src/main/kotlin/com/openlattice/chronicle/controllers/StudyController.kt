@@ -2100,9 +2100,8 @@ public open class StudyController @Inject constructor(
                     )
                     ParticipantPurgeCutoff.requireResolvedCutoff(accepted, retained, "android_sensor") { it.id.toString() }
                 }
-                androidSensorDataUploadService.uploadWithExactReceipt(studyId, participantId, randomDeviceId, accepted)
-                accepted.groupingBy { AndroidCollectionSource.forSensor(it.sensor) }.eachCount().forEach { (source, count) ->
-                    webhookService.withDataSubmission(studyId, participantId, checkNotNull(source.exportType)) { count }
+                webhookService.withDataSubmission(studyId, participantId, ParticipantDataType.AndroidSensor) {
+                    androidSensorDataUploadService.uploadWithExactReceipt(studyId, participantId, randomDeviceId, accepted)
                 }
                 val acceptedIds = accepted.mapTo(linkedSetOf()) { it.id }
                 UploadReceipt(acceptedIds, data.mapTo(linkedSetOf()) { it.id } - acceptedIds, authorization.settingsVersion)
@@ -2151,13 +2150,9 @@ public open class StudyController @Inject constructor(
                     val stored = if (accepted.isEmpty()) emptySet() else appDataUploadService.uploadAndroidUsageEvents(
                         realStudyId, participantId, randomDeviceId, accepted,
                     )
-                    // One submission per source the stored rows carry, under that source's export type.
-                    accepted.filter { it.clientEventId in stored }
-                        .flatMap { AndroidUsageEventSources.uploadSources(listOf(it)) }
-                        .groupingBy { it }.eachCount()
-                        .forEach { (source, count) ->
-                            webhookService.withDataSubmission(realStudyId, participantId, checkNotNull(source.exportType)) { count }
-                        }
+                    webhookService.withDataSubmission(realStudyId, participantId, ParticipantDataType.AndroidUsageEvents) {
+                        stored.size
+                    }
                     UploadReceipt(stored, ids.toSet() - stored, authorization.settingsVersion)
                 }
             }
@@ -2536,30 +2531,26 @@ public open class StudyController @Inject constructor(
                 StudySettings(studyService.getStudySettings(studyId)).timeZone(),
             )
 
-            in DataDownloadService.USAGE_EVENT_EXPORTS -> downloadService.getParticipantsUsageEventsData(
-                studyId, participantIds, startDateTime, endDateTime, dataType,
+            ParticipantDataType.AndroidUsageEvents -> downloadService.getParticipantsUsageEventsData(
+                studyId, participantIds, startDateTime, endDateTime,
             )
 
-            in DataDownloadService.SENSOR_EXPORTS -> downloadService.getParticipantsAndroidSensorData(
-                studyId, participantIds, dataType, startDateTime, endDateTime,
+            ParticipantDataType.AndroidSensor -> downloadService.getParticipantsAndroidSensorData(
+                studyId, participantIds, startDateTime, endDateTime,
             )
 
             else -> downloadService.getParticipantsCollectionData(studyId, participantIds, dataType, startDateTime, endDateTime)
         }
     }
 
-    /**
-     * Each sensor has its own export type, so `sensorTypes` can only name the sensor of the requested export: any
-     * other value, or a filter on an export that is not a sensor's, is refused rather than answered with no rows.
-     */
     private fun getParticipantsDataWithSensorFilter(
         studyId: UUID, request: SynchronousExportRequest, window: SynchronousExportWindow,
     ): Iterable<Map<String, Any>> {
-        request.sensorTypes?.takeIf { it.isNotEmpty() }?.let { sensorTypes ->
-            val sensor = DataDownloadService.SENSOR_EXPORTS[request.dataType]
-            require(sensor != null && sensorTypes == setOf(sensor.name)) {
-                "sensorTypes can only name the sensor of the ${request.dataType.name} export"
-            }
+        if (request.dataType == ParticipantDataType.AndroidSensor && !request.sensorTypes.isNullOrEmpty()) {
+            ensureReadAccess(AclKey(studyId))
+            return downloadService.getParticipantsAndroidSensorData(
+                studyId, request.participantId, window.start, window.end, request.sensorTypes,
+            )
         }
         return participantsData(studyId, request.dataType, request.participantId, window)
     }

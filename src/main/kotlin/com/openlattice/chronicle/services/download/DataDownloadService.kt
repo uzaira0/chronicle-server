@@ -20,15 +20,11 @@ import com.openlattice.chronicle.storage.PostgresColumns.Companion.SURVEY_DATE
 import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.APPLICATION_LABEL
 import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.EVENT_TYPE
 import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.UPLOADED_AT
-import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.CLIENT_EVENT_ID
-import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.ACTIVITY_CLASS
 import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.APP_PACKAGE_NAME
-import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.INTERACTION_TYPE
 import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.PARTICIPANT_ID
 import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.STUDY_ID
 import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.TIMESTAMP
 import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.TIMEZONE
-import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.USERNAME
 import com.openlattice.chronicle.storage.ChroniclePostgresTables.Companion.ANDROID_SENSOR_DATA
 import com.openlattice.chronicle.storage.ChroniclePostgresTables.Companion.ACTIVITY_RECOGNITION_EVENTS
 import com.openlattice.chronicle.storage.ChroniclePostgresTables.Companion.ANDROID_DEVICE_SENSOR_AVAILABILITY
@@ -47,9 +43,6 @@ import com.openlattice.chronicle.storage.ScreenTimeUsageCaptures
 import com.openlattice.chronicle.storage.PostgresEventTables.Companion.CHRONICLE_USAGE_EVENTS
 import com.openlattice.chronicle.storage.StorageResolver
 import com.openlattice.chronicle.storage.IosSourceTables
-import com.openlattice.chronicle.android.AndroidSensorType
-import com.openlattice.chronicle.collection.AndroidCollectionSource
-import com.openlattice.chronicle.services.upload.AndroidUsageEventSources
 import com.openlattice.chronicle.study.ParticipantDataType as StudyParticipantDataType
 import java.sql.PreparedStatement
 import java.sql.ResultSet
@@ -66,115 +59,6 @@ public open class DataDownloadService(
     private val storageResolver: StorageResolver,
 ) : DataDownloadManager {
     internal companion object {
-        /**
-         * One usage-event export: the columns it carries and the rows of `chronicle_usage_events` that are its
-         * source's, by [AndroidUsageEventSources] (the rule uploads are consented by).
-         */
-        internal class UsageEventExport(val columns: List<PostgresColumnDefinition>, val rowFilter: String)
-
-        private fun usageColumns(vararg names: PostgresColumnDefinition): List<PostgresColumnDefinition> =
-            names.map { name -> CHRONICLE_USAGE_EVENTS.columns.single { it.name == name.name } }
-
-        private fun usageColumnsExcept(vararg excluded: PostgresColumnDefinition): List<PostgresColumnDefinition> =
-            CHRONICLE_USAGE_EVENTS.columns.filter { column -> excluded.none { it.name == column.name } }
-
-        private val NOT_LIFECYCLE = "NOT ${AndroidUsageEventSources.LIFECYCLE_ROW_SQL}"
-
-        /** The four exports of the four sources that share the usage upload and table. */
-        internal val USAGE_EVENT_EXPORTS: Map<StudyParticipantDataType, UsageEventExport> = mapOf(
-            StudyParticipantDataType.AndroidUsageEvents to
-                UsageEventExport(usageColumnsExcept(ACTIVITY_CLASS, USERNAME), NOT_LIFECYCLE),
-            StudyParticipantDataType.AndroidUsageEventsActivityClass to UsageEventExport(
-                usageColumns(STUDY_ID, PARTICIPANT_ID, CLIENT_EVENT_ID, APP_PACKAGE_NAME, INTERACTION_TYPE, EVENT_TYPE,
-                    TIMESTAMP, TIMEZONE, ACTIVITY_CLASS),
-                "$NOT_LIFECYCLE AND COALESCE(${ACTIVITY_CLASS.name}, '') <> ''",
-            ),
-            StudyParticipantDataType.AndroidDeviceLifecycle to
-                UsageEventExport(usageColumnsExcept(USERNAME), AndroidUsageEventSources.LIFECYCLE_ROW_SQL),
-            StudyParticipantDataType.AndroidUserIdentification to UsageEventExport(
-                usageColumns(STUDY_ID, PARTICIPANT_ID, CLIENT_EVENT_ID, APP_PACKAGE_NAME, EVENT_TYPE, TIMESTAMP,
-                    TIMEZONE, USERNAME),
-                "COALESCE(${USERNAME.name}, '') <> ''",
-            ),
-        )
-
-        private fun usageEventExport(dataType: StudyParticipantDataType): UsageEventExport =
-            USAGE_EVENT_EXPORTS[dataType]
-                ?: throw IllegalArgumentException("Participant data type $dataType is not a usage-event export")
-
-        internal fun usageEventSql(dataType: StudyParticipantDataType, filterParticipants: Boolean): String {
-            val export = usageEventExport(dataType)
-            return """
-                SELECT ${export.columns.joinToString(",") { it.name }}
-                FROM ${CHRONICLE_USAGE_EVENTS.name}
-                WHERE ${STUDY_ID.name} = ?
-                ${participantFilterSql(filterParticipants)}
-                AND ${TIMESTAMP.name} >= ?
-                AND ${TIMESTAMP.name} < ?
-                AND ${export.rowFilter}
-                ORDER BY ${TIMESTAMP.name} ASC
-            """.trimIndent()
-        }
-
-        private val APP_USAGE_SURVEY_COLS = APP_USAGE_SURVEY.columns.joinToString { it.name }
-
-        /** Seconds from the end of the answered survey day to the answer; null on rows without a survey day. */
-        internal const val ANSWER_LAG_SECONDS = "answer_lag_seconds"
-
-        internal fun appUsageSurveySql(filterParticipants: Boolean): String = """
-             SELECT $APP_USAGE_SURVEY_COLS,
-                 EXTRACT(EPOCH FROM ${SUBMISSION_DATE.name} - (((${SURVEY_DATE.name} + 1)::timestamp) AT TIME ZONE ${TIMEZONE.name}))::bigint
-                     AS $ANSWER_LAG_SECONDS
-             FROM ${APP_USAGE_SURVEY.name}
-             WHERE ${STUDY_ID.name} = ?
-             ${participantFilterSql(filterParticipants)}
-             AND ${SURVEY_DATE.name} >= COALESCE(?::date, '-infinity'::date)
-             AND ${SURVEY_DATE.name} < COALESCE(?::date, 'infinity'::date)
-        """.trimIndent()
-
-        /**
-         * The first survey day starting at or after [instant] in the study's current [zone]. A range of days selects
-         * the survey days that start inside it, judged by `survey_date` rather than the stored `event_timestamp`,
-         * which keeps the day start of the zone in force when the answer was written.
-         */
-        internal fun firstSurveyDayFrom(instant: OffsetDateTime, zone: ZoneId): LocalDate? = when (instant) {
-            OffsetDateTime.MIN, OffsetDateTime.MAX -> null // open bound
-            else -> dayStartingAtOrAfter(instant, zone)
-        }
-
-        private fun dayStartingAtOrAfter(instant: OffsetDateTime, zone: ZoneId): LocalDate =
-            instant.atZoneSameInstant(zone).toLocalDate().let { day ->
-                if (day.atStartOfDay(zone).toInstant() < instant.toInstant()) day.plusDays(1) else day
-            }
-
-        private val ANDROID_SENSOR_DATA_COLS = ANDROID_SENSOR_DATA.columns.map { it.name }
-        private val ANDROID_SENSOR_DATA_COLS_STR = ANDROID_SENSOR_DATA_COLS.joinToString(",")
-
-        /** One export per sensor source: the rows of `android_sensor_data` its sensor wrote. */
-        internal val SENSOR_EXPORTS: Map<StudyParticipantDataType, AndroidSensorType> =
-            AndroidCollectionSource.entries.mapNotNull { source ->
-                source.sensorType?.let { sensor -> checkNotNull(source.exportType) to sensor }
-            }.toMap()
-
-        internal fun sensorExport(dataType: StudyParticipantDataType): AndroidSensorType =
-            SENSOR_EXPORTS[dataType]
-                ?: throw IllegalArgumentException("Participant data type $dataType is not a sensor export")
-
-        /** The stored rows of one sensor; sensor names are the generated enum's, so they inline safely. */
-        internal fun sensorRowFilter(sensor: AndroidSensorType): String =
-            "${PostgresColumns.SENSOR_TYPE.name} = '${sensor.name}'"
-
-        private fun androidSensorDataSql(filterParticipants: Boolean, sensor: AndroidSensorType): String = """
-            SELECT $ANDROID_SENSOR_DATA_COLS_STR
-            FROM ${ANDROID_SENSOR_DATA.name}
-            WHERE ${STUDY_ID.name} = ?
-            ${participantFilterSql(filterParticipants)}
-            AND ${PostgresColumns.SAMPLE_TIMESTAMP.name} >= ?
-            AND ${PostgresColumns.SAMPLE_TIMESTAMP.name} < ?
-            AND ${sensorRowFilter(sensor)}
-            ORDER BY ${PostgresColumns.SAMPLE_TIMESTAMP.name} ASC
-        """.trimIndent()
-
         internal class CollectionExportDefinition(
             val table: PostgresTableDefinition,
             val timestampColumn: PostgresColumnDefinition,
@@ -219,18 +103,17 @@ public open class DataDownloadService(
             checkNotNull(table.source.exportType) to CollectionExportDefinition(table.definition, table.observedAt)
         }
 
-        /** Where one export type's rows are stored: the table, whether it is event storage, and which of its rows. */
+        /** The storage table and connection type for an export. */
         internal data class ExportRows(
             val table: PostgresTableDefinition,
             val eventStorage: Boolean = false,
-            val rowFilter: String? = null,
         )
 
         internal fun exportRows(dataType: StudyParticipantDataType): ExportRows {
             COLLECTION_EXPORTS[dataType]?.let { return ExportRows(it.table) }
-            USAGE_EVENT_EXPORTS[dataType]?.let { return ExportRows(CHRONICLE_USAGE_EVENTS, true, it.rowFilter) }
-            SENSOR_EXPORTS[dataType]?.let { return ExportRows(ANDROID_SENSOR_DATA, rowFilter = sensorRowFilter(it)) }
             return when (dataType) {
+                StudyParticipantDataType.AndroidUsageEvents -> ExportRows(CHRONICLE_USAGE_EVENTS, eventStorage = true)
+                StudyParticipantDataType.AndroidSensor -> ExportRows(ANDROID_SENSOR_DATA)
                 StudyParticipantDataType.AppUsageSurvey -> ExportRows(APP_USAGE_SURVEY)
                 StudyParticipantDataType.AndroidUploadDiagnostics ->
                     ExportRows(PostgresTableDefinition(UploadDiagnosticsUploadService.TABLE))
@@ -247,24 +130,6 @@ public open class DataDownloadService(
 
         internal fun diagnosticsExclusiveEndDay(endDateTime: OffsetDateTime, studyZone: ZoneId = endDateTime.offset): LocalDate =
             dayStartingAtOrAfter(endDateTime, studyZone)
-
-        internal fun retainedDiagnosticsSql(
-            filterParticipants: Boolean,
-            filterStart: Boolean,
-            filterEnd: Boolean,
-        ): String = """
-            SELECT study_id, participant_id, random_device_id, event_id, diagnostic_day, module_family,
-                   issue_code, occurrence_count, first_occurred_at, last_occurred_at,
-                   http_status, error_type, uploaded_at, capture_hold_reason
-            FROM upload_diagnostics
-            WHERE study_id = ?
-              ${participantFilterSql(filterParticipants)}
-              ${if (filterStart) "AND diagnostic_day >= ?::date" else ""}
-              ${if (filterEnd) "AND diagnostic_day < ?::date" else ""}
-            ORDER BY diagnostic_day, participant_id, random_device_id, module_family, issue_code, event_id
-        """.trimIndent()
-
-        
 
         internal fun collectionDataSql(dataType: StudyParticipantDataType, filterParticipants: Boolean): String {
             val definition = COLLECTION_EXPORTS[dataType]
@@ -315,9 +180,6 @@ public open class DataDownloadService(
             return timestampColumn.name to odt.toInstant().atZone(zone).toOffsetDateTime()
         }
 
-        public fun associateObject(rs: ResultSet, pcd: PostgresColumnDefinition, clazz: Class<*>) =
-            pcd.name to rs.getObject(pcd.name, clazz)
-
         /**
          * The row's own `timezone` column as a zone, or null when the table has none or the
          * value is not a valid zone id. Module and sensor exports render every TIMESTAMPTZ in
@@ -334,9 +196,6 @@ public open class DataDownloadService(
             val odt = rs.getObject(column.name, OffsetDateTime::class.java) ?: return ""
             return if (zone == null) odt else odt.toInstant().atZone(zone).toOffsetDateTime()
         }
-
-        private fun participantFilterSql(enabled: Boolean): String =
-            if (enabled) "AND ${PARTICIPANT_ID.name} = ANY(?)" else ""
 
     }
 
@@ -384,15 +243,14 @@ public open class DataDownloadService(
         participantIds: Set<String>,
         startDateTime: OffsetDateTime,
         endDateTime: OffsetDateTime,
-        dataType: StudyParticipantDataType,
     ): Iterable<Map<String, Any>> {
-        val export = usageEventExport(dataType)
+        val columns = CHRONICLE_USAGE_EVENTS.columns.toList()
         val hds = storageResolver.resolveAndGetFlavor(studyId).dataSource
         val filterParticipants = participantIds.isNotEmpty()
         val pgIter = BasePostgresIterable<Map<String, Any>>(
             StreamingReadTransaction(
                 hds,
-                usageEventSql(dataType, filterParticipants),
+                usageEventSql(filterParticipants),
                 FETCH_SIZE,
                 studyScope = storageResolver.studyReadScope(studyId),
             ) { ps ->
@@ -400,32 +258,34 @@ public open class DataDownloadService(
                 ps.setObject(++index, startDateTime)
                 ps.setObject(++index, endDateTime)
             }) { rs ->
-            usageEventRow(rs, export.columns)
+            usageEventRow(rs, columns)
         }
 
-        return PostgresDownloadWrapper(pgIter).withColumnAdvice(export.columns.map { it.name })
+        return PostgresDownloadWrapper(pgIter).withColumnAdvice(columns.map { it.name })
     }
 
     override fun getParticipantsAndroidSensorData(
         studyId: UUID,
         participantIds: Set<String>,
-        dataType: StudyParticipantDataType,
         startDateTime: OffsetDateTime,
         endDateTime: OffsetDateTime,
+        sensorTypes: Set<String>?,
     ): Iterable<Map<String, Any>> {
-        val sensor = sensorExport(dataType)
         val hds = storageResolver.getPlatformStorage()
         val filterParticipants = participantIds.isNotEmpty()
         val iterable = BasePostgresIterable<Map<String, Any>>(
             StreamingReadTransaction(
                 hds,
-                androidSensorDataSql(filterParticipants, sensor),
+                androidSensorDataSql(filterParticipants, !sensorTypes.isNullOrEmpty()),
                 FETCH_SIZE,
                 studyScope = storageResolver.studyReadScope(studyId),
             ) { ps ->
                 var index = bindDownloadScope(ps, studyId, participantIds)
                 ps.setObject(++index, startDateTime)
                 ps.setObject(++index, endDateTime)
+                if (!sensorTypes.isNullOrEmpty()) {
+                    ps.setArray(++index, PostgresArrays.createTextArray(ps.connection, sensorTypes))
+                }
             }
         ) { rs ->
             val zone = rowZone(rs, ANDROID_SENSOR_DATA.columns)
@@ -588,3 +448,80 @@ public open class DataDownloadService(
         return PostgresDownloadWrapper(iterable).withColumnAdvice(cols.map { it.name })
     }
 }
+
+private fun usageEventSql(filterParticipants: Boolean): String = """
+    SELECT ${CHRONICLE_USAGE_EVENTS.columns.joinToString(",") { it.name }}
+    FROM ${CHRONICLE_USAGE_EVENTS.name}
+    WHERE ${STUDY_ID.name} = ?
+    ${participantFilterSql(filterParticipants)}
+    AND ${TIMESTAMP.name} >= ?
+    AND ${TIMESTAMP.name} < ?
+    ORDER BY ${TIMESTAMP.name} ASC
+""".trimIndent()
+
+private val APP_USAGE_SURVEY_COLS = APP_USAGE_SURVEY.columns.joinToString { it.name }
+
+/** Seconds from the end of the answered survey day to the answer; null on rows without a survey day. */
+private const val ANSWER_LAG_SECONDS = "answer_lag_seconds"
+
+private fun appUsageSurveySql(filterParticipants: Boolean): String = """
+     SELECT $APP_USAGE_SURVEY_COLS,
+         EXTRACT(EPOCH FROM ${SUBMISSION_DATE.name} - (((${SURVEY_DATE.name} + 1)::timestamp) AT TIME ZONE ${TIMEZONE.name}))::bigint
+             AS $ANSWER_LAG_SECONDS
+     FROM ${APP_USAGE_SURVEY.name}
+     WHERE ${STUDY_ID.name} = ?
+     ${participantFilterSql(filterParticipants)}
+     AND ${SURVEY_DATE.name} >= COALESCE(?::date, '-infinity'::date)
+     AND ${SURVEY_DATE.name} < COALESCE(?::date, 'infinity'::date)
+""".trimIndent()
+
+/**
+ * The first survey day starting at or after [instant] in the study's current [zone]. A range of days selects
+ * the survey days that start inside it, judged by `survey_date` rather than the stored `event_timestamp`,
+ * which keeps the day start of the zone in force when the answer was written.
+ */
+private fun firstSurveyDayFrom(instant: OffsetDateTime, zone: ZoneId): LocalDate? = when (instant) {
+    OffsetDateTime.MIN, OffsetDateTime.MAX -> null // open bound
+    else -> dayStartingAtOrAfter(instant, zone)
+}
+
+private fun dayStartingAtOrAfter(instant: OffsetDateTime, zone: ZoneId): LocalDate =
+    instant.atZoneSameInstant(zone).toLocalDate().let { day ->
+        if (day.atStartOfDay(zone).toInstant() < instant.toInstant()) day.plusDays(1) else day
+    }
+
+private val ANDROID_SENSOR_DATA_COLS = ANDROID_SENSOR_DATA.columns.map { it.name }
+private val ANDROID_SENSOR_DATA_COLS_STR = ANDROID_SENSOR_DATA_COLS.joinToString(",")
+
+private fun androidSensorDataSql(filterParticipants: Boolean, filterSensors: Boolean): String = """
+    SELECT $ANDROID_SENSOR_DATA_COLS_STR
+    FROM ${ANDROID_SENSOR_DATA.name}
+    WHERE ${STUDY_ID.name} = ?
+    ${participantFilterSql(filterParticipants)}
+    AND ${PostgresColumns.SAMPLE_TIMESTAMP.name} >= ?
+    AND ${PostgresColumns.SAMPLE_TIMESTAMP.name} < ?
+    ${if (filterSensors) "AND ${PostgresColumns.SENSOR_TYPE.name} = ANY(?)" else ""}
+    ORDER BY ${PostgresColumns.SAMPLE_TIMESTAMP.name} ASC
+""".trimIndent()
+
+private fun retainedDiagnosticsSql(
+    filterParticipants: Boolean,
+    filterStart: Boolean,
+    filterEnd: Boolean,
+): String = """
+    SELECT study_id, participant_id, random_device_id, event_id, diagnostic_day, module_family,
+           issue_code, occurrence_count, first_occurred_at, last_occurred_at,
+           http_status, error_type, uploaded_at, capture_hold_reason
+    FROM upload_diagnostics
+    WHERE study_id = ?
+      ${participantFilterSql(filterParticipants)}
+      ${if (filterStart) "AND diagnostic_day >= ?::date" else ""}
+      ${if (filterEnd) "AND diagnostic_day < ?::date" else ""}
+    ORDER BY diagnostic_day, participant_id, random_device_id, module_family, issue_code, event_id
+""".trimIndent()
+
+private fun associateObject(rs: ResultSet, pcd: PostgresColumnDefinition, clazz: Class<*>) =
+    pcd.name to rs.getObject(pcd.name, clazz)
+
+private fun participantFilterSql(enabled: Boolean): String =
+    if (enabled) "AND ${PARTICIPANT_ID.name} = ANY(?)" else ""

@@ -20,22 +20,21 @@ public interface DataDownloadManager {
         studyZone: ZoneId,
     ): Iterable<Map<String, Any>>
 
-    /** One of the four usage-event exports ([DataDownloadService.USAGE_EVENT_EXPORTS]). */
+    /** Full Android usage-event export, including device lifecycle rows. */
     public fun getParticipantsUsageEventsData(
         studyId: UUID,
         participantIds: Set<String>,
         startDateTime: OffsetDateTime,
         endDateTime: OffsetDateTime,
-        dataType: StudyParticipantDataType = StudyParticipantDataType.AndroidUsageEvents,
     ): Iterable<Map<String, Any>>
 
-    /** One sensor's export ([DataDownloadService.SENSOR_EXPORTS]). */
+    /** All Android sensor samples in scope, optionally restricted to the requested sensor names. */
     public fun getParticipantsAndroidSensorData(
         studyId: UUID,
         participantIds: Set<String>,
-        dataType: StudyParticipantDataType,
         startDateTime: OffsetDateTime,
         endDateTime: OffsetDateTime,
+        sensorTypes: Set<String>? = null,
     ): Iterable<Map<String, Any>>
 
     /** Exports one of the dedicated collection tables through a bounded, study-scoped query. */

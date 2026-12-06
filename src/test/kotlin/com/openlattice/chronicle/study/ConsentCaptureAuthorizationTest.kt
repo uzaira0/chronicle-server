@@ -477,16 +477,11 @@ class ConsentCaptureAuthorizationTest : ChronicleServerTests() {
         assertEquals("each row is stored once", expectedUsers.keys, stored.mapTo(hashSetOf()) { it.clientEventId })
         assertEquals(expectedUsers.size, stored.size)
         assertEquals(expectedUsers, stored.associate { it.clientEventId to it.username })
-        fun export(type: ParticipantDataType) = chronicleClient.testStudyApi.getParticipantsData(phone.studyId, type,
+        val usage = chronicleClient.testStudyApi.getParticipantsData(phone.studyId, ParticipantDataType.AndroidUsageEvents,
             setOf(phone.participant.participantId), OffsetDateTime.now().minusDays(1), OffsetDateTime.now().plusDays(1), "json")
-        // The username column is android_user_identification's: its own export carries the labelled rows only, and the
-        // usage-events export carries every row without the label.
-        assertEquals(expectedUsers.filterValues { it.isNotEmpty() }, export(ParticipantDataType.AndroidUserIdentification).associate {
+        assertEquals(expectedUsers, usage.associate {
             UUID.fromString(it.getValue("client_event_id").toString()) to it.getValue("username").toString()
         })
-        val usage = export(ParticipantDataType.AndroidUsageEvents)
-        assertEquals(expectedUsers.keys, usage.mapTo(hashSetOf()) { UUID.fromString(it.getValue("client_event_id").toString()) })
-        assertTrue("the usage-events export carries no username", usage.none { it.containsKey("username") })
     }
 
     /**

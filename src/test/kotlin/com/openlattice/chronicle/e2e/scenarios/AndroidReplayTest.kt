@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode
 import com.geekbeast.mappers.mappers.ObjectMappers
 import com.openlattice.chronicle.ChronicleServerTests
 import com.openlattice.chronicle.UsageEnrollmentFixtures
+import com.openlattice.chronicle.pilotExportColumns
 import com.openlattice.chronicle.collection.ConsentTrigger
 import com.openlattice.chronicle.generated.ChronicleHeaders
 import com.openlattice.chronicle.services.upload.AppDataUploadService
@@ -244,6 +245,7 @@ class AndroidReplayTest : ChronicleServerTests() {
         assertEquals(PILOT_USAGE.keys, usage.keys)
         for ((id, expected) in PILOT_USAGE) {
             val row = usage.getValue(id)
+            assertEquals(id, pilotExportColumns.getValue(ParticipantDataType.AndroidUsageEvents), row.keys)
             assertEquals(id, expected.first, row.filterKeys { it in expected.first.keys })
             assertEquals(id, expected.second, OffsetDateTime.parse(row["event_timestamp"]).toInstant())
         }

@@ -1,5 +1,6 @@
 package com.openlattice.chronicle.contract
 
+import com.openlattice.chronicle.services.download.DataDownloadService
 import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.CollectionSource
 import com.openlattice.chronicle.collection.IosCollectionSource
@@ -520,53 +521,9 @@ internal object CollectionModuleContractMatrix {
                 "uploadIosUserIdentificationV4", "prompted_at"),
         )
 
-    /**
-     * The export lanes as implemented today: ParticipantDataType -> physical table
-     * (the StudyController export's exhaustive `when` dispatches each lane to DataDownloadService).
-     * Test D pins this map against the enum, then derives every row's exportEligible from it.
-     */
-    val exportLaneToTable: Map<String, String> = mapOf(
-        // Four usage-event sources share chronicle_usage_events, each with its own row filter.
-        "AndroidUsageEvents" to "chronicle_usage_events",
-        "AndroidUsageEventsActivityClass" to "chronicle_usage_events",
-        "AndroidDeviceLifecycle" to "chronicle_usage_events",
-        "AndroidUserIdentification" to "chronicle_usage_events",
-        "AndroidUploadDiagnostics" to "upload_diagnostics",
-        "AndroidSensorAvailability" to "android_device_sensor_availability",
-        "AndroidBattery" to "battery_telemetry",
-        // One export per sensor, each reading its own sensor_type rows of android_sensor_data.
-        "AndroidSensorAccelerometer" to "android_sensor_data",
-        "AndroidSensorGyroscope" to "android_sensor_data",
-        "AndroidSensorMagnetometer" to "android_sensor_data",
-        "AndroidSensorGravity" to "android_sensor_data",
-        "AndroidSensorLinearAcceleration" to "android_sensor_data",
-        "AndroidSensorRotationVector" to "android_sensor_data",
-        "AndroidSensorStepCounter" to "android_sensor_data",
-        "AndroidSensorLight" to "android_sensor_data",
-        "AndroidSensorProximity" to "android_sensor_data",
-        "AndroidSensorSignificantMotion" to "android_sensor_data",
-        "AndroidSensorTiltDetector" to "android_sensor_data",
-        "AndroidSensorScreenOrientation" to "android_sensor_data",
-        "AndroidAccessibilityInteraction" to "interaction_events",
-        "AndroidAudioActivity" to "app_audio_activity",
-        "AndroidAudioContent" to "app_audio_content",
-        "AndroidNotificationActivity" to "notification_activity",
-        "AndroidSleepSegments" to "sleep_events",
-        "AndroidActivityRecognition" to "activity_recognition_events",
-        "AndroidHealthConnect" to "health_metrics",
-        "AndroidConnectivity" to "connectivity_state_events",
-        "AndroidAppNetworkUsage" to "app_network_usage",
-        "AndroidDeviceSettings" to "device_settings",
-        "IosScreenTime" to "ios_screen_time_usage",
-        "IosScreenState" to "ios_screen_state_events",
-        "IosMotionActivity" to "ios_motion_activity",
-        "IosPedometer" to "ios_pedometer",
-        "IosBattery" to "ios_battery",
-        "IosNetworkPath" to "ios_network_path_events",
-        "IosSoundClassification" to "ios_sound_classification",
-        "IosUserIdentification" to "ios_user_identification",
-        "AppUsageSurvey" to "app_usage_survey",
-    )
+    val exportLaneToTable: Map<String, String> = ParticipantDataType.entries.associate { type ->
+        type.name to DataDownloadService.exportRows(type).table.name
+    }
 
     /** Public method names the compiled class declares or inherits. */
     fun methodNames(className: String): Set<String> = Class.forName(className).methods.mapTo(mutableSetOf()) { it.name }
@@ -726,8 +683,8 @@ class CollectionModuleCoverageMatrixTest {
 
     @Test
     fun `controllers are constructed with the handler that ingests their modules`() {
-        for (row in rows) {
-            val handler = Class.forName(row.handlerClass ?: continue)
+        for (row in rows.filter { it.handlerClass != null }) {
+            val handler = Class.forName(checkNotNull(row.handlerClass))
             val controller = Class.forName(row.controllerClass)
             // StudyController is itself the handler for sensor_availability.
             if (controller == handler) continue
@@ -752,14 +709,11 @@ class CollectionModuleCoverageMatrixTest {
 
     @Test
     fun `participant data type lanes match the declared lane-table map`() {
-        // If a new ParticipantDataType lane is added (or one is removed) this fails, forcing the
-        // exportLaneToTable map — and every row's exportEligible flag — to be revisited.
-        assertEquals(
-            "ParticipantDataType enum drifted from the matrix's export-lane map — update " +
-                "CollectionModuleContractMatrix.exportLaneToTable and re-derive exportEligible flags",
-            CollectionModuleContractMatrix.exportLaneToTable.keys,
-            ParticipantDataType.entries.map { it.name }.toSet(),
-        )
+        CollectionSource.entries.forEach { source ->
+            source.exportType?.let { type ->
+                assertEquals(source.id, source.table, CollectionModuleContractMatrix.exportLaneToTable.getValue(type.name))
+            }
+        }
 
         // Pin each lane's table-definition symbol to its physical table name at runtime, so the
         // lane->table map cannot silently rot if a table is renamed.
@@ -881,8 +835,7 @@ class CollectionModuleCoverageMatrixDbTest {
             ps.executeQuery().use { rs ->
                 val out = mutableListOf<Set<String>>()
                 while (rs.next()) {
-                    @Suppress("UNCHECKED_CAST")
-                    val cols = (rs.getArray("cols").array as Array<String>).toSet()
+                    val cols = (rs.getArray("cols").array as Array<*>).map { it as String }.toSet()
                     out += cols
                 }
                 out
@@ -907,8 +860,7 @@ class CollectionModuleCoverageMatrixDbTest {
             ps.executeQuery().use { rs ->
                 val out = mutableListOf<Set<String>>()
                 while (rs.next()) {
-                    @Suppress("UNCHECKED_CAST")
-                    out += (rs.getArray("cols").array as Array<String>).toSet()
+                    out += (rs.getArray("cols").array as Array<*>).map { it as String }.toSet()
                 }
                 out
             }

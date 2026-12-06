@@ -6,6 +6,7 @@ import com.openlattice.chronicle.UsageEnrollmentFixtures
 import com.openlattice.chronicle.android.AndroidSensorSample
 import com.openlattice.chronicle.android.AndroidSensorType
 import com.openlattice.chronicle.android.ChronicleUsageEvent
+import com.openlattice.chronicle.android.ChronicleData
 import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.study.ParticipantDataType
 import com.openlattice.chronicle.study.Study
@@ -27,7 +28,8 @@ class UploadOutboxIntegrationTest : ChronicleServerTests() {
         clientUser1.studyApi.registerParticipant(study, subject)
         val device = TestDataFactory.androidDevice()
         val enrollment = UsageEnrollmentFixtures.enrollUsageFixture(study, participant, device)
-        val batch = TestDataFactory.chronicleUsageEvents(study, participant, count = 1)
+        val event = TestDataFactory.chronicleUsageEvents(study, participant, count = 1).single() as ChronicleUsageEvent
+        val batch = ChronicleData(listOf(event.copy(activityClass = "example.Main", user = "Target Child")))
         installFault(study)
         try {
             val failed = assertThrows(RhizomeRetrofitCallException::class.java) {
@@ -43,20 +45,7 @@ class UploadOutboxIntegrationTest : ChronicleServerTests() {
             }
             assertEquals(1, enrollment.mobileApi.uploadAndroidUsageEventDataV4(study, participant, device.randomDeviceId, batch).acceptedIds.size)
             assertEquals(1, UsageEnrollmentFixtures.storedUsageTimestamps(study, participant).size)
-            // One delivery per source the stored row carries, under that source's export type: the row itself, and its
-            // activity class and user label when the phone accepted those sources.
-            val event = batch.single() as ChronicleUsageEvent
-            val accepted = enrollment.acknowledgment.acknowledgedSources
-            val expected = listOfNotNull(
-                ParticipantDataType.AndroidUsageEvents,
-                ParticipantDataType.AndroidUsageEventsActivityClass.takeIf {
-                    event.activityClass != null && AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS in accepted
-                },
-                ParticipantDataType.AndroidUserIdentification.takeIf {
-                    event.user.isNotEmpty() && AndroidCollectionSource.USER_IDENTIFICATION in accepted
-                },
-            )
-            assertEquals(expected.map { it.name }.sorted(), deliveredDataTypes(study))
+            assertEquals(listOf(ParticipantDataType.AndroidUsageEvents.name to 1), deliveredSubmissions(study))
         } finally {
             hds.connection.use { connection -> connection.createStatement().use {
                 it.execute("DROP TRIGGER fixture_upload_outbox_fault ON webhook_deliveries; " +
@@ -65,14 +54,7 @@ class UploadOutboxIntegrationTest : ChronicleServerTests() {
         }
     }
 
-    /**
-     * The receipt route stores a sensor batch and queues one DATA_SUBMITTED per sensor source it stored, under that
-     * source's export type. No webhook document states an order; the old /android/sensors route (41b321e6) queued one
-     * AndroidSensor event per upload, so a receiver got uploads in the order they were stored. The dispatcher claims
-     * deliveries by (available_at, created_at), so that order holds when each upload's events carry those keys in the
-     * order the upload first stored each source, all before the next upload's, and no two deliveries share them.
-     */
-    @Test fun sensorReceiptUploadsQueueTheirSourceEventsInTheOrderTheyWereStored() {
+    @Test fun sensorReceiptUploadsQueueOneEventWithTheStoredRowCount() {
         val study = clientUser1.studyApi.createStudy(Study(title = "sensor webhook order", contact = "test@example.org"))
         UsageEnrollmentFixtures.prepareUsageFixture(clientUser1, study, alsoEnabled = setOf(
             AndroidCollectionSource.SENSOR_GYROSCOPE, AndroidCollectionSource.SENSOR_ACCELEROMETER,
@@ -94,11 +76,7 @@ class UploadOutboxIntegrationTest : ChronicleServerTests() {
 
             val held = heldDeliveries(study)
             assertEquals("no two deliveries share a claim position", held.size, held.map { it.claimKey }.toSet().size)
-            assertEquals(listOf(
-                ParticipantDataType.AndroidSensorGyroscope to 2, ParticipantDataType.AndroidSensorAccelerometer to 1,
-                ParticipantDataType.AndroidSensorLight to 1,
-                ParticipantDataType.AndroidSensorLight to 1, ParticipantDataType.AndroidSensorAccelerometer to 1,
-            ).map { (type, count) -> type.name to count }, held.map { it.dataType to it.recordCount })
+            assertEquals(listOf("AndroidSensor" to 4, "AndroidSensor" to 2), held.map { it.dataType to it.recordCount })
         } finally {
             hds.connection.use { connection -> connection.createStatement().use {
                 it.execute("DROP TRIGGER fixture_hold_delivery ON webhook_deliveries; " +
@@ -185,12 +163,12 @@ class UploadOutboxIntegrationTest : ChronicleServerTests() {
         }
     }
 
-    private fun deliveredDataTypes(study: UUID): List<String> = hds.connection.use { connection ->
+    private fun deliveredSubmissions(study: UUID): List<Pair<String, Int>> = hds.connection.use { connection ->
         connection.prepareStatement(
-            "SELECT payload->'data'->>'dataType' FROM webhook_deliveries WHERE study_id = ?",
+            "SELECT payload->'data'->>'dataType', (payload->'data'->>'recordCount')::int FROM webhook_deliveries WHERE study_id = ?",
         ).use {
             it.setObject(1, study)
-            it.executeQuery().use { rows -> buildList { while (rows.next()) add(rows.getString(1)) }.sorted() }
+            it.executeQuery().use { rows -> buildList { while (rows.next()) add(rows.getString(1) to rows.getInt(2)) } }
         }
     }
 

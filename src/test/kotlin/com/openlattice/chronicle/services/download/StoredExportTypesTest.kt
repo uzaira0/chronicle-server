@@ -14,8 +14,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.mockito.Mockito
 import org.mockito.kotlin.any
-import org.mockito.kotlin.anyOrNull
-import org.mockito.kotlin.isNull
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.whenever
 import java.util.UUID
@@ -38,7 +36,7 @@ class StoredExportTypesTest {
 
         assertEquals(ParticipantDataType.entries, availability.dataTypes)
         assertFalse(availability.timeUseDiary)
-        Mockito.verify(storedData, Mockito.never()).hasRows(any(), any(), eq(true), anyOrNull())
+        Mockito.verify(storedData, Mockito.never()).hasRows(any(), any(), eq(true))
     }
 
     /**
@@ -49,15 +47,15 @@ class StoredExportTypesTest {
     @Test
     fun studyNoLongerCollectingOffersOnlyWhatWasStored() {
         whenever(studies.getStudy(studyId)).thenReturn(study())
-        whenever(storedData.hasRows(any(), any(), anyOrNull(), anyOrNull())).thenReturn(false)
-        whenever(storedData.hasRows(eq(studyId), eq(PostgresEventTables.CHRONICLE_USAGE_EVENTS), eq(true),
-            eq(types.rowsFor(ParticipantDataType.AndroidUsageEvents).rowFilter))).thenReturn(true)
-        whenever(storedData.hasRows(eq(studyId), eq(ChroniclePostgresTables.APP_USAGE_SURVEY), eq(false), isNull())).thenReturn(true)
+        whenever(storedData.hasRows(any(), any(), any())).thenReturn(false)
+        whenever(storedData.hasRows(eq(studyId), eq(PostgresEventTables.CHRONICLE_USAGE_EVENTS), eq(true))).thenReturn(true)
+        whenever(storedData.hasRows(eq(studyId), eq(ChroniclePostgresTables.APP_USAGE_SURVEY), eq(false))).thenReturn(true)
 
+        whenever(storedData.hasRows(eq(studyId), eq(ChroniclePostgresTables.ANDROID_SENSOR_DATA), eq(false))).thenReturn(true)
         val availability = types.availability(studyId)
 
         // Offered in the export list's own order.
-        val stored = setOf(ParticipantDataType.AndroidUsageEvents, ParticipantDataType.AppUsageSurvey,
+        val stored = setOf(ParticipantDataType.AndroidUsageEvents, ParticipantDataType.AndroidSensor, ParticipantDataType.AppUsageSurvey,
             ParticipantDataType.AndroidUploadDiagnostics)
         assertEquals(ParticipantDataType.entries.filter { it in stored }, availability.dataTypes)
         assertFalse(availability.timeUseDiary)
@@ -66,8 +64,8 @@ class StoredExportTypesTest {
     @Test
     fun storedDiarySubmissionsKeepTheDiaryExportAfterTheFeatureIsOff() {
         whenever(studies.getStudy(studyId)).thenReturn(study())
-        whenever(storedData.hasRows(any(), any(), anyOrNull(), anyOrNull())).thenReturn(false)
-        whenever(storedData.hasRows(eq(studyId), eq(ChroniclePostgresTables.TIME_USE_DIARY_SUBMISSIONS), eq(false), isNull()))
+        whenever(storedData.hasRows(any(), any(), any())).thenReturn(false)
+        whenever(storedData.hasRows(eq(studyId), eq(ChroniclePostgresTables.TIME_USE_DIARY_SUBMISSIONS), eq(false)))
             .thenReturn(true)
 
         assertTrue(types.availability(studyId).timeUseDiary)
@@ -78,30 +76,11 @@ class StoredExportTypesTest {
     fun everyExportTypeNamesItsStorageTable() {
         val tables = ParticipantDataType.entries.associateWith { types.rowsFor(it).table.name }
         assertEquals(PostgresEventTables.CHRONICLE_USAGE_EVENTS.name, tables[ParticipantDataType.AndroidUsageEvents])
-        assertEquals(ChroniclePostgresTables.ANDROID_SENSOR_DATA.name, tables[ParticipantDataType.AndroidSensorAccelerometer])
+        assertEquals(ChroniclePostgresTables.ANDROID_SENSOR_DATA.name, tables[ParticipantDataType.AndroidSensor])
         assertEquals(ChroniclePostgresTables.APP_USAGE_SURVEY.name, tables[ParticipantDataType.AppUsageSurvey])
         assertEquals(PostgresTableDefinition(UploadDiagnosticsUploadService.TABLE).name,
             tables[ParticipantDataType.AndroidUploadDiagnostics])
         DataDownloadService.COLLECTION_EXPORTS.forEach { (type, export) -> assertEquals(export.table.name, tables[type]) }
     }
 
-    /** Sources that share a table are told apart by their rows, so each export probes (and returns) only its own. */
-    @Test
-    fun sourcesSharingATableHaveDistinctRowFilters() {
-        val usage = DataDownloadService.USAGE_EVENT_EXPORTS.keys.associateWith { types.rowsFor(it) }
-        assertEquals(setOf(ParticipantDataType.AndroidUsageEvents, ParticipantDataType.AndroidUsageEventsActivityClass,
-            ParticipantDataType.AndroidDeviceLifecycle, ParticipantDataType.AndroidUserIdentification), usage.keys)
-        assertTrue(usage.values.all { it.table == PostgresEventTables.CHRONICLE_USAGE_EVENTS && it.eventStorage })
-        assertEquals(usage.size, usage.values.mapNotNull { it.rowFilter }.toSet().size)
-        val sensors = DataDownloadService.SENSOR_EXPORTS.entries.associate { (type, sensor) -> sensor to types.rowsFor(type) }
-        assertEquals(com.openlattice.chronicle.android.AndroidSensorType.entries.toSet(), sensors.keys)
-        sensors.forEach { (sensor, rows) ->
-            assertEquals(ChroniclePostgresTables.ANDROID_SENSOR_DATA, rows.table)
-            assertEquals("sensor_type = '${sensor.name}'", rows.rowFilter)
-        }
-        // Every row-producing source of either platform has exactly one export type.
-        val sourceTypes = (com.openlattice.chronicle.collection.AndroidCollectionSource.entries +
-            com.openlattice.chronicle.collection.IosCollectionSource.entries).mapNotNull { it.exportType }
-        assertEquals(sourceTypes.size, sourceTypes.toSet().size)
-    }
 }

@@ -972,7 +972,7 @@
     },
     "AndroidCollectionSource": {
       "type": "string",
-      "description": "Android collection source id, from the ontology's AndroidCollectionSource. Each id is one Android API with its own upload path, request schema, table and export type (ontology annotations; docs/design/per-platform-collection-sources.md).",
+      "description": "Android collection source id, from the ontology's AndroidCollectionSource. Each id is one Android API with its own collection contract. Sources that share a table share its download (ontology annotations; docs/design/per-platform-collection-sources.md).",
       "enum": [
         "android_usage_events",
         "android_usage_events_activity_class",
@@ -6126,27 +6126,14 @@
       }
     },
     "ParticipantDataType": {
+      "description": "AndroidUsageEvents returns every Android usage-table column and row in the selected range, including device lifecycle events. The activity_class and username columns stay present in CSV and JSON, with blank values where the study did not collect them. AndroidSensor returns all Android sensor samples in the selected range, optionally filtered by sensorTypes.",
       "type": "string",
       "enum": [
         "AndroidUsageEvents",
-        "AndroidUsageEventsActivityClass",
-        "AndroidDeviceLifecycle",
-        "AndroidUserIdentification",
         "AndroidUploadDiagnostics",
         "AndroidSensorAvailability",
         "AndroidBattery",
-        "AndroidSensorAccelerometer",
-        "AndroidSensorGyroscope",
-        "AndroidSensorMagnetometer",
-        "AndroidSensorGravity",
-        "AndroidSensorLinearAcceleration",
-        "AndroidSensorRotationVector",
-        "AndroidSensorStepCounter",
-        "AndroidSensorLight",
-        "AndroidSensorProximity",
-        "AndroidSensorSignificantMotion",
-        "AndroidSensorTiltDetector",
-        "AndroidSensorScreenOrientation",
+        "AndroidSensor",
         "AndroidAccessibilityInteraction",
         "AndroidAudioActivity",
         "AndroidAudioContent",
@@ -10577,6 +10564,7 @@
           {
             "name": "sensorTypes",
             "in": "query",
+            "description": "Sensor names to include in AndroidSensor. Omit to include all sensors.",
             "style": "form",
             "explode": true,
             "schema": {
@@ -10712,6 +10700,7 @@
                     "maxLength": 64
                   },
                   "sensorTypes": {
+                    "description": "Sensor names to include in AndroidSensor. Omit to include all sensors.",
                     "type": "array",
                     "items": {
                       "type": "string"

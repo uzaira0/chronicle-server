@@ -17,7 +17,7 @@ public class StoredExportTypes(private val storedData: StoredDataRepository, pri
         val types = if (StudyFeature.CHRONICLE_DATA_COLLECTION in modules) ParticipantDataType.entries else {
             ParticipantDataType.entries.filter { type ->
                 type == ParticipantDataType.AndroidUploadDiagnostics || rowsFor(type).let { rows ->
-                    storedData.hasRows(studyId, rows.table, rows.eventStorage, rows.rowFilter)
+                    storedData.hasRows(studyId, rows.table, rows.eventStorage)
                 }
             }
         }
