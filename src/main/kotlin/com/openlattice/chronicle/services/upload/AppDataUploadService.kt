@@ -8,6 +8,7 @@ import com.geekbeast.postgres.PostgresColumnDefinition
 import com.geekbeast.postgres.PostgresDatatype
 import com.geekbeast.util.StopWatch
 import com.openlattice.chronicle.postgres.postgresText
+import com.openlattice.chronicle.android.ANDROID_USAGE_IDENTITY_VERSION
 import com.openlattice.chronicle.android.ChronicleUsageEvent
 import com.openlattice.chronicle.participants.ParticipantStats
 import com.openlattice.chronicle.postgres.ResultSetAdapters
@@ -27,6 +28,8 @@ import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.PARTICIP
 import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.STUDY_ID
 import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.TIMESTAMP
 import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.TIMEZONE
+import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.UNCERTAIN_REREAD
+import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.USAGE_IDENTITY_VERSION
 import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.USERNAME
 import com.openlattice.chronicle.storage.PostgresEventTables.Companion.getInsertUsageEventColumnIndex
 import com.openlattice.chronicle.storage.StorageResolver
@@ -87,18 +90,7 @@ public open class AppDataUploadService(
 //        }
     }
 
-    /**
-     * This routine implements once and only once append of client data.
-     *
-     * Assumptions:
-     * - Client generates a UUID uniformly at random for each event and stores it in the id field.
-     * - Client will retry upload until receives successful acknowledgement from the server.
-     *
-     * Data is first written into a postgres table which is periodically flushed to Postgres event storage for long term storage.
-     *
-     * The probability of the same UUID being generated twice for the same organization id/participant id/device
-     * id/timestamp is unlikely to happen in the lifetime of our universe.
-     */
+    /** Admits the batch under its authenticated device. The receipt confirms the durable buffer write. */
     // reason: boundary catch — logs upload metrics for any failure type then rethrows; must not leak any failure type past this point
     @Suppress("TooGenericExceptionCaught")
     override fun uploadAndroidUsageEvents(
@@ -122,6 +114,10 @@ public open class AppDataUploadService(
             // A zone id this server's time-zone data does not know (a newer phone's) is stored as given.
             requireUploadRow(listOf(event.timestamp, uploadedAt).all { it.year in 1..9999 }) {
                 "Upload timestamp is outside the supported range"
+            }
+            requireUploadRow(event.usageIdentityVersion == ANDROID_USAGE_IDENTITY_VERSION &&
+                    event.uncertainReread != null && event.clientEventId != null) {
+                "Unsupported or incomplete Android usage identity"
             }
         }
         val participantRef = LogSanitizer.stableFingerprint(participantId, "participant")
@@ -288,9 +284,7 @@ public open class AppDataUploadService(
         val subjectBytes = bytes(studyId.toString(), participantId)
         val (malformed, wellFormed) = events.partition { '[' in it.appPackageName }
         val (accepted, oversized) = wellFormed.partition {
-            // chronicle_usage_events_identity (V1) indexes all of these text fields in one key.
-            subjectBytes + bytes(it.appPackageName, it.activityClass, it.interactionType, it.timezone, it.user,
-                it.applicationLabel) <= MAX_USAGE_EVENT_KEY_TEXT_BYTES
+            subjectBytes + bytes(it.activityClass) <= MAX_USAGE_EVENT_KEY_TEXT_BYTES
         }
         for ((discarded, reason) in listOf(malformed to "malformed_package_name", oversized to "index_key_too_large")) {
             if (discarded.isEmpty()) continue
@@ -327,6 +321,8 @@ public open class AppDataUploadService(
                 getUsageEventColumn(USERNAME) { usageEvent.user },
                 getUsageEventColumn(APPLICATION_LABEL) { usageEvent.applicationLabel },
                 getUsageEventColumn(CLIENT_EVENT_ID) { usageEvent.clientEventId?.toString() },
+                getUsageEventColumn(USAGE_IDENTITY_VERSION) { usageEvent.usageIdentityVersion },
+                getUsageEventColumn(UNCERTAIN_REREAD) { usageEvent.uncertainReread },
             )
         }
     }
@@ -391,22 +387,12 @@ internal fun Semaphore.tryRunWithPermit(block: () -> Unit): Boolean {
     }
 }
 
-public data class UsageEventQueueEntries(
-    val studyId: UUID,
-    val participantId: String,
-    val data: List<Map<String, UsageEventColumn>>,
-    val uploadedAt: OffsetDateTime,
-) {
-    public fun toEntryList(): List<UsageEventQueueEntry> {
-        return data.map { UsageEventQueueEntry(studyId, participantId, it, uploadedAt) }
-    }
-}
-
 public data class UsageEventQueueEntry(
     val studyId: UUID,
     val participantId: String,
     val data: Map<String, UsageEventColumn>,
     val uploadedAt: OffsetDateTime,
+    val randomDeviceId: UUID? = null,
 )
 
 public data class UsageEventColumn(

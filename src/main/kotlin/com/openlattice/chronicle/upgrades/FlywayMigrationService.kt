@@ -47,6 +47,7 @@ public class FlywayMigrationService(
             // that rewrites a large table must never be cancelled halfway through an upgrade.
             .initSql(MIGRATION_SESSION_SQL)
             .validateMigrationNaming(true)
+            .ignoreMigrationPatterns("")
             .baselineOnMigrate(true)
             .baselineVersion("0")
             .baselineDescription("framework-bootstrap")

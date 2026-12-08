@@ -34,6 +34,8 @@ class StudyErasureFinalizerConcurrencyTest {
     @After fun restoreFixtureContext() = context.restoreContext()
 
     companion object {
+        private const val BUFFER_DRAIN_NAME = "buffer-drain-lock-order"
+        private const val BUFFER_DRAIN_BARRIER_KEY = 82420L
         private lateinit var postgres: PostgreSQLContainer<*>
 
         @BeforeClass
@@ -130,11 +132,9 @@ class StudyErasureFinalizerConcurrencyTest {
         val erasedStudy = UUID.randomUUID()
         val bufferedStudy = UUID.randomUUID()
         val participant = "buffer-lock-order"
-        val barrierKey = UUID.randomUUID().mostSignificantBits
         val finalizerName = "buffer-finalizer-${UUID.randomUUID()}"
-        val drainName = "buffer-drain-${UUID.randomUUID()}"
         val executor = Executors.newFixedThreadPool(2)
-        pool(finalizerName).use { finalizerPool -> pool(drainName).use { drainPool ->
+        withPoolsAndBarrier(finalizerName, BUFFER_DRAIN_NAME) { finalizerPool, drainPool, observer ->
             seedStudy(erasedStudy); seedStudy(bufferedStudy)
             postgres.createConnection("").use { seedEnrolledParticipant(it, bufferedStudy, participant) }
             val finalizer = DataDeletionOrchestrator(resolver(finalizerPool), mock<AuditingManager>(),
@@ -144,50 +144,56 @@ class StudyErasureFinalizerConcurrencyTest {
             val event = com.openlattice.chronicle.android.ChronicleUsageEvent(studyId = bufferedStudy,
                 participantId = participant, appPackageName = "com.example.order", interactionType = "Move to Foreground",
                 timestamp = java.time.OffsetDateTime.now(), timezone = "UTC", user = "", applicationLabel = "Order",
-                clientEventId = UUID.randomUUID())
+                clientEventId = UUID.randomUUID(), usageIdentityVersion = 2, uncertainReread = false)
             assertEquals(setOf(event.clientEventId),
                 drain.uploadAndroidUsageEvents(bufferedStudy, participant, UUID.randomUUID(), listOf(event)))
-            postgres.createConnection("").use { observer ->
-                observer.createStatement().use { statement ->
-                    statement.execute("""CREATE FUNCTION hold_buffer_drain() RETURNS trigger LANGUAGE plpgsql AS ${'$'}${'$'}
-                        BEGIN IF current_setting('application_name') = '$drainName' THEN
-                            PERFORM pg_advisory_xact_lock($barrierKey);
-                        END IF; RETURN NULL; END ${'$'}${'$'}""")
-                    statement.execute(
-                        "CREATE TRIGGER hold_buffer_drain AFTER DELETE ON upload_buffer FOR EACH STATEMENT EXECUTE FUNCTION hold_buffer_drain()")
-                    statement.execute("SELECT pg_advisory_lock($barrierKey)")
-                }
-                val draining = executor.submit {
-                    com.openlattice.chronicle.storage.rls.RLSRequestContext.withSystemContext {
-                        drain.drainEventStorage()
-                    }
-                }
-                var worker: java.util.concurrent.Future<Int>? = null
-                try {
-                    awaitQueryLock(observer, drainName, "%DELETE FROM upload_buffer%")
-                    worker = executor.submit<Int> { finalizer.eraseNow(operation, erasedStudy, "order-test"); 1 }
-                    assertEquals("An unrelated drain must not block erasure", 1, worker.get(10, TimeUnit.SECONDS))
-                    observer.createStatement().use { it.execute("SELECT pg_advisory_unlock($barrierKey)") }
-                    draining.get(10, TimeUnit.SECONDS)
-                    assertEquals(1, worker.get(10, TimeUnit.SECONDS))
-                    assertEquals("COMPLETED", finalizer.getOperation(operation).status)
-                    observer.createStatement().use { it.executeQuery(
-                        "SELECT count(*) FROM chronicle_usage_events WHERE study_id = '$bufferedStudy'").use { rows ->
-                        assertTrue(rows.next()); assertEquals(1L, rows.getLong(1))
-                    } }
-                } finally {
-                    observer.createStatement().use { it.execute("SELECT pg_advisory_unlock($barrierKey)") }
-                    try { draining.get(20, TimeUnit.SECONDS) } catch (_: Exception) { }
-                    try { worker?.get(20, TimeUnit.SECONDS) } catch (_: Exception) { }
-                    observer.createStatement().use {
-                        it.execute("DROP TRIGGER hold_buffer_drain ON upload_buffer")
-                        it.execute("DROP FUNCTION hold_buffer_drain()")
-                    }
-                    executor.shutdownNow()
-                    assertTrue(executor.awaitTermination(20, TimeUnit.SECONDS))
+            installBufferDrainBarrier(observer)
+            val draining = executor.submit {
+                com.openlattice.chronicle.storage.rls.RLSRequestContext.withSystemContext {
+                    drain.drainEventStorage()
                 }
             }
-        } }
+            try {
+                awaitQueryLock(observer, BUFFER_DRAIN_NAME, "%DELETE FROM upload_buffer%")
+                val worker = executor.submit<Int> { finalizer.eraseNow(operation, erasedStudy, "order-test"); 1 }
+                assertEquals("An unrelated drain must not block erasure", 1, worker.get(10, TimeUnit.SECONDS))
+                observer.createStatement().use { it.execute("SELECT pg_advisory_unlock($BUFFER_DRAIN_BARRIER_KEY)") }
+                draining.get(10, TimeUnit.SECONDS)
+                assertEquals(1, worker.get(10, TimeUnit.SECONDS))
+                assertEquals("COMPLETED", finalizer.getOperation(operation).status)
+                assertUsageDrained(observer, bufferedStudy)
+            } finally {
+                observer.createStatement().use { it.execute("SELECT pg_advisory_unlock($BUFFER_DRAIN_BARRIER_KEY)") }
+                executor.shutdownNow()
+                assertTrue("drain and finalizer did not stop", executor.awaitTermination(20, TimeUnit.SECONDS))
+                observer.createStatement().use { statement ->
+                    statement.execute("DROP TRIGGER hold_buffer_drain ON upload_buffer")
+                    statement.execute("DROP FUNCTION hold_buffer_drain()")
+                }
+            }
+        }
+    }
+
+    private fun installBufferDrainBarrier(connection: Connection) {
+        connection.createStatement().use { statement ->
+            statement.execute("""CREATE FUNCTION hold_buffer_drain() RETURNS trigger LANGUAGE plpgsql AS ${'$'}${'$'}
+                BEGIN IF current_setting('application_name') = '$BUFFER_DRAIN_NAME' THEN
+                    PERFORM pg_advisory_xact_lock($BUFFER_DRAIN_BARRIER_KEY);
+                END IF; RETURN NULL; END ${'$'}${'$'}""")
+            statement.execute("""CREATE TRIGGER hold_buffer_drain AFTER DELETE ON upload_buffer
+                FOR EACH STATEMENT EXECUTE FUNCTION hold_buffer_drain()""")
+            statement.execute("SELECT pg_advisory_lock($BUFFER_DRAIN_BARRIER_KEY)")
+        }
+    }
+
+    private fun assertUsageDrained(connection: Connection, study: UUID) {
+        connection.prepareStatement("SELECT count(*) FROM chronicle_usage_events WHERE study_id = ?").use { statement ->
+            statement.setString(1, study.toString())
+            statement.executeQuery().use { rows ->
+                assertTrue(rows.next())
+                assertEquals(1L, rows.getLong(1))
+            }
+        }
     }
 
     @Test

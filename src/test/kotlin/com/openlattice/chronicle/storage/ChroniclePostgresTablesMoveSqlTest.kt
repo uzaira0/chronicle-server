@@ -34,5 +34,7 @@ class ChroniclePostgresTablesMoveSqlTest {
         assertTrue(sql.contains("claimed_bytes <= ${ChroniclePostgresTables.MAX_ANDROID_CLAIM_BYTES}"))
         assertTrue(sql.contains("OR claim_order = 1"))
         assertTrue(sql.contains("ELSE NULL END AS data"))
+        assertTrue(sql.contains("claimed.random_device_id"))
+        assertTrue(ChroniclePostgresTables.getMoveSql(128, UploadType.AndroidSensor).contains("RETURNING claimed.*"))
     }
 }

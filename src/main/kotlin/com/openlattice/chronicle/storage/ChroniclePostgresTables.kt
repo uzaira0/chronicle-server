@@ -1086,6 +1086,7 @@ public class ChroniclePostgresTables private constructor() {
             } else ""
             val returning = if (uploadType == UploadType.Android) {
                 """claimed.${STUDY_ID.name}, claimed.${PARTICIPANT_ID.name}, claimed.${UPLOADED_AT.name}, claimed.enqueue_order,
+                    claimed.${RANDOM_DEVICE_ID.name},
                     octet_length(claimed.${UPLOAD_DATA.name}::text) AS $CLAIM_PAYLOAD_BYTES,
                     CASE WHEN octet_length(claimed.${UPLOAD_DATA.name}::text) <= $MAX_ANDROID_CLAIM_BYTES
                          THEN claimed.${UPLOAD_DATA.name} ELSE NULL END AS ${UPLOAD_DATA.name}"""

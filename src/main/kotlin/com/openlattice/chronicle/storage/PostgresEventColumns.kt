@@ -44,9 +44,10 @@ public class PostgresEventColumns private constructor() {
 
         @JvmField val RECORDED_DATE_TIME = PostgresColumnDefinition(EdmConstants.RECORDED_DATE_TIME_FQN.name, PostgresDatatype.TIMESTAMPTZ)
         @JvmField val UPLOADED_AT = PostgresColumnDefinition("uploaded_at", PostgresDatatype.TIMESTAMPTZ).withDefault("now()")
-        // Durable device queue-write time; defaults to receipt time for clients that predate it.
-        // Phone-assigned usage event identity; UNIQUE per study participant so retried uploads insert once.
         @JvmField val CLIENT_EVENT_ID = PostgresColumnDefinition("client_event_id", PostgresDatatype.TEXT)
+        @JvmField val USAGE_RANDOM_DEVICE_ID = PostgresColumnDefinition("random_device_id", PostgresDatatype.UUID)
+        @JvmField val USAGE_IDENTITY_VERSION = PostgresColumnDefinition("usage_identity_version", PostgresDatatype.SMALLINT)
+        @JvmField val UNCERTAIN_REREAD = PostgresColumnDefinition("uncertain_reread", PostgresDatatype.BOOLEAN)
         @JvmField val START_DATE_TIME = PostgresColumnDefinition(EdmConstants.START_DATE_TIME_FQN.name, PostgresDatatype.TIMESTAMPTZ)
         @JvmField val STATUS = PostgresColumnDefinition(EdmConstants.STATUS_FQN.name, PostgresDatatype.TEXT)
 

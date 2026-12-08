@@ -198,15 +198,11 @@ class AndroidUsageErasureReplayTest {
             val recorded = OffsetDateTime.parse("2026-09-01T00:00:00Z")
             val original = ChronicleUsageEvent(studyId = studyId, participantId = "usage-erasure-replay",
                 appPackageName = "com.example.replay", interactionType = "Move to Foreground",
-                timestamp = recorded, timezone = "UTC", user = "", applicationLabel = "Replay")
+                timestamp = recorded, timezone = "UTC", user = "", applicationLabel = "Replay",
+                clientEventId = UUID.randomUUID(), usageIdentityVersion = 2, uncertainReread = false)
             val device = UUID.randomUUID()
             upload.uploadAndroidUsageEvents(studyId, original.participantId, device, listOf(original))
-            val raw = postgres.createConnection("").use { connection ->
-                connection.prepareStatement("SELECT data::text FROM upload_buffer WHERE study_id = ?").use {
-                    it.setObject(1, studyId)
-                    it.executeQuery().use { rows -> assertTrue(rows.next()); rows.getString(1) }
-                }
-            }
+            val raw = bufferedUsagePayload(studyId)
             if (!bufferedOnly) {
                 upload.drainEventStorage()
                 assertEquals(1, count(studyId, "chronicle_usage_events"))
@@ -222,6 +218,13 @@ class AndroidUsageErasureReplayTest {
                 connection.createStatement().use { it.executeUpdate("DELETE FROM upload_buffer") }
             }
             TestSecurityUtils.clearSecurityContext()
+        }
+    }
+
+    private fun bufferedUsagePayload(studyId: UUID): String = postgres.createConnection("").use { connection ->
+        connection.prepareStatement("SELECT data::text FROM upload_buffer WHERE study_id = ?").use {
+            it.setObject(1, studyId)
+            it.executeQuery().use { rows -> assertTrue(rows.next()); rows.getString(1) }
         }
     }
 

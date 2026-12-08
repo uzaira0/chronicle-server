@@ -7,6 +7,9 @@ import com.openlattice.chronicle.authorization.mapstores.UserMapstore
 import com.openlattice.chronicle.mapstores.stats.ParticipantKey
 import com.openlattice.chronicle.mapstores.stats.ParticipantStatsMapstore
 import com.openlattice.chronicle.participants.ParticipantStats
+import com.openlattice.chronicle.services.upload.UsageEventColumn
+import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.TIMESTAMP
+import com.openlattice.chronicle.storage.PostgresEventTables
 import com.openlattice.chronicle.users.ChronicleUserProfile
 import com.openlattice.chronicle.storage.StorageResolver
 import com.zaxxer.hikari.HikariDataSource
@@ -36,7 +39,7 @@ import org.slf4j.LoggerFactory
 class LogPrivacyRegressionTest {
     private class Credential { override fun toString() = "credential-sentinel" }
 
-    @Test fun duplicateTableLogsOnlyKeyedParticipantReferences() {
+    @Test fun usageStorageAndDuplicateCleanupLogOnlyKeyedParticipantReferences() {
         val pool = mock<HikariDataSource>()
         val connection = mock<Connection>()
         val prepared = mock<PreparedStatement>()
@@ -51,12 +54,16 @@ class LogPrivacyRegressionTest {
         whenever(permitted.next()).thenReturn(false)
         whenever(permitted.getInt(1)).thenReturn(1)
         val participant = "duplicate-table-participant-sentinel"
-        val entry = UsageEventQueueEntry(UUID.randomUUID(), participant, emptyMap(), OffsetDateTime.now())
+        val receivedAt = OffsetDateTime.now()
+        val timestamp = UsageEventColumn(
+            TIMESTAMP.name, TIMESTAMP.datatype, PostgresEventTables.getInsertUsageEventColumnIndex(TIMESTAMP), receivedAt.minusSeconds(1),
+        )
+        val entry = UsageEventQueueEntry(UUID.randomUUID(), participant, mapOf(timestamp.name to timestamp), receivedAt)
         val logs = capture(UsageEventStorageWriter::class.java) {
             assertEquals(1, UsageEventStorageWriter.write(pool, listOf(entry),
                 LoggerFactory.getLogger(UsageEventStorageWriter::class.java)) {})
         }
-        assertTrue(logs.contains("Deleting duplicates"))
+        assertTrue(logs.contains("Removed 1 logical duplicate usage events"))
         assertTrue(logs.contains(LogSanitizer.stableFingerprints(setOf(participant), "participant")))
         assertFalse(logs.contains(participant))
     }

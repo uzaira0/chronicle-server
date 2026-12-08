@@ -16,7 +16,9 @@ import com.geekbeast.configuration.postgres.PostgresConfiguration
 import com.geekbeast.configuration.postgres.PostgresFlavor
 import com.geekbeast.jdbc.DataSourceManager
 import com.geekbeast.mappers.mappers.ObjectMappers
+import com.geekbeast.postgres.PostgresDatatype
 import com.openlattice.chronicle.ScopedLogCapture
+import com.openlattice.chronicle.android.ANDROID_USAGE_IDENTITY_VERSION
 import com.openlattice.chronicle.android.AndroidSensorSample
 import com.openlattice.chronicle.android.AndroidSensorType
 import com.openlattice.chronicle.android.ChronicleUsageEvent
@@ -37,6 +39,7 @@ import com.openlattice.chronicle.controllers.TestSecurityUtils
 import com.openlattice.chronicle.services.studies.StudyManager
 import com.openlattice.chronicle.services.upload.AndroidSensorDataUploadService
 import com.openlattice.chronicle.services.upload.AppDataUploadService
+import com.openlattice.chronicle.services.upload.UsageEventColumn
 import com.openlattice.chronicle.services.upload.BatteryTelemetryUploadService
 import com.openlattice.chronicle.services.upload.UploadDiagnosticsUploadService
 import com.openlattice.chronicle.storage.PinnedPlatformConnection
@@ -139,7 +142,8 @@ class AndroidUploadRetryTest {
         val received = OffsetDateTime.parse("2026-09-01T12:00:00Z")
         val event = ChronicleUsageEvent(studyId = study, participantId = participant, appPackageName = "com.example.receipt",
             interactionType = "Move to Foreground", timestamp = received.minusDays(1),
-            timezone = "UTC", user = "", applicationLabel = "Receipt", clientEventId = UUID.randomUUID())
+            timezone = "UTC", user = "", applicationLabel = "Receipt", clientEventId = UUID.randomUUID(),
+            usageIdentityVersion = 2, uncertainReread = false)
 
         upload.uploadAndroidUsageEvents(study, participant, device, listOf(event), received)
         assertEquals(received.toInstant(), cache.get(study, participant)?.androidLastPing?.toInstant())
@@ -204,7 +208,8 @@ class AndroidUploadRetryTest {
         val upload = AppDataUploadService(storage, Mockito.mock(StudyManager::class.java))
         val event = ChronicleUsageEvent(studyId = study, participantId = participant, appPackageName = "com.example.retry",
             interactionType = "Move to Foreground", timestamp = OffsetDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.MICROS),
-            timezone = "UTC", user = "", applicationLabel = "Retry", clientEventId = UUID.randomUUID())
+            timezone = "UTC", user = "", applicationLabel = "Retry", clientEventId = UUID.randomUUID(),
+            usageIdentityVersion = 2, uncertainReread = false)
         upload.uploadAndroidUsageEvents(study, participant, device, listOf(event))
         upload.drainEventStorage()
         // The phone re-serializes the queued row; its resolved label changed after an app update.
@@ -220,13 +225,12 @@ class AndroidUploadRetryTest {
         val upload = AppDataUploadService(storage, Mockito.mock(StudyManager::class.java))
         val event = ChronicleUsageEvent(studyId = study, participantId = participant, appPackageName = "com.example.twice",
             interactionType = "Move to Foreground", timestamp = OffsetDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.MICROS),
-            timezone = "UTC", user = "", applicationLabel = "Twice", clientEventId = UUID.randomUUID())
-        // A same-batch copy is dropped by the production key at insert; the sweep removes a copy whose later
-        // upload gives it a different receipt.
-        upload.uploadAndroidUsageEvents(study, participant, device, listOf(event))
+            timezone = "UTC", user = "", applicationLabel = "Twice", clientEventId = UUID.randomUUID(),
+            usageIdentityVersion = 2, uncertainReread = false)
+        val received = OffsetDateTime.now()
+        seedPublishedBuffer(device, received, listOf(event))
         upload.drainEventStorage()
-        upload.uploadAndroidUsageEvents(study, participant, device, listOf(event.copy(clientEventId = UUID.randomUUID())),
-            OffsetDateTime.now().plusSeconds(1))
+        seedPublishedBuffer(device, received.plusSeconds(1), listOf(event.copy(clientEventId = UUID.randomUUID())))
         ScopedLogCapture(AppDataUploadService::class.java, Level.INFO).use { logs ->
             upload.drainEventStorage()
             assertTrue(logs.messages.toString(), logs.messages.any { it.startsWith("Removed 1 logical duplicate usage events") })
@@ -395,17 +399,18 @@ class AndroidUploadRetryTest {
         assertEquals(0, bufferedRows())
     }
 
-    private fun historicalUsageJson(at: String, id: UUID, zoneMember: String) = """[{
+    private fun usageJson(at: String, id: UUID, zoneMember: String) = """[{
         "@class":"com.openlattice.chronicle.android.ChronicleUsageEvent",
         "studyId":"$study","participantId":"$participant","appPackageName":"com.example.travel",
         "interactionType":"Move to Foreground","eventType":1,"timestamp":"$at",$zoneMember
-        "user":"","applicationLabel":"Travel","clientEventId":"$id"
+        "user":"","applicationLabel":"Travel","clientEventId":"$id",
+        "usageIdentityVersion":2,"uncertainReread":false
     }]"""
 
     @Test fun usageWireDistinguishesUndisclosedZoneFromAnInvalidEnvelope() {
         val mapper = JacksonSecurityConfig().secureObjectMapper()
         val event = UUID.randomUUID()
-        fun read(zone: String) = mapper.readValue(historicalUsageJson("2026-11-29T14:18:40.335Z", event, zone),
+        fun read(zone: String) = mapper.readValue(usageJson("2026-11-29T14:18:40.335Z", event, zone),
             ChronicleData::class.java)
         for (zone in listOf("", """"timezone":null,""")) {
             assertThrows(JsonMappingException::class.java) { read(zone) }
@@ -414,12 +419,12 @@ class AndroidUploadRetryTest {
     }
 
     private fun wireUsageEvent(at: String, zone: String) = JacksonSecurityConfig().secureObjectMapper()
-        .readValue(historicalUsageJson(at, UUID.randomUUID(), """"timezone":"$zone","""), ChronicleData::class.java)
+        .readValue(usageJson(at, UUID.randomUUID(), """"timezone":"$zone","""), ChronicleData::class.java)
         .single() as ChronicleUsageEvent
 
     /**
      * Export contract: an Android usage row exports the zone it was recorded in. Android build 92 sent UsageStats rows
-     * with a blank zone; such a row takes the participant's nearest-in-time recorded zone, else the study time zone.
+     * with a blank zone; such a row takes the device's nearest-in-time recorded zone, else the study time zone.
      */
     @Test fun exportContractAndroidUsageRowsCarryTheRecordedZone() {
         postgres.createConnection("").use { connection ->
@@ -431,20 +436,21 @@ class AndroidUploadRetryTest {
         val service = AppDataUploadService(storage, Mockito.mock(StudyManager::class.java))
         val received = OffsetDateTime.parse("2026-11-30T02:00Z")
         val alone = wireUsageEvent("2026-11-20T12:00:00Z", "")
-        service.uploadAndroidUsageEvents(study, participant, device, listOf(alone), received)
+        seedPublishedBuffer(device, received, listOf(alone))
         service.drainEventStorage()
         val santiago = wireUsageEvent("2026-11-29T14:00:00Z", "America/Santiago")
         val auckland = wireUsageEvent("2026-11-30T00:00:00Z", "Pacific/Auckland")
         val nearSantiago = wireUsageEvent("2026-11-29T15:00:00Z", "")
         val nearAuckland = wireUsageEvent("2026-11-29T23:00:00Z", "")
-        service.uploadAndroidUsageEvents(study, participant, device, listOf(santiago, auckland, nearSantiago, nearAuckland),
-            received.plusMinutes(1))
+        val otherDevice = wireUsageEvent("2026-11-29T15:00:00Z", "Europe/Berlin")
+        seedPublishedBuffer(UUID.randomUUID(), received.plusMinutes(1), listOf(otherDevice))
+        seedPublishedBuffer(device, received.plusMinutes(1), listOf(santiago, auckland, nearSantiago, nearAuckland))
         service.drainEventStorage()
 
         val rows = DataDownloadService(storage).getParticipantsUsageEventsData(study, setOf(participant),
             OffsetDateTime.parse("2026-11-01T00:00Z"), OffsetDateTime.parse("2026-12-01T00:00Z")).toList()
         val expected = mapOf(alone to "America/Bogota", santiago to "America/Santiago", auckland to "Pacific/Auckland",
-            nearSantiago to "America/Santiago", nearAuckland to "Pacific/Auckland")
+            nearSantiago to "America/Santiago", nearAuckland to "Pacific/Auckland", otherDevice to "Europe/Berlin")
         assertEquals(expected.map { (event, zone) -> event.clientEventId.toString() to zone }.toMap(),
             rows.associate { it["client_event_id"] to it["timezone"] })
         for ((event, zone) in expected) {
@@ -480,20 +486,100 @@ class AndroidUploadRetryTest {
 
         val exports = DataDownloadService(storage)
         fun near(at: OffsetDateTime) = exports.getParticipantsUsageEventsData(study, setOf(participant),
-            at.minusSeconds(1), at.plusSeconds(1)).toList()
+            at.minusSeconds(1), at.plusSeconds(1), typed = true).toList()
         val row = near(captured).single()
         assertEquals(event.clientEventId.toString(), row["client_event_id"])
         assertEquals(captured.toInstant(), (row["event_timestamp"] as OffsetDateTime).toInstant())
         assertEquals(received.toInstant(), (row["uploaded_at"] as OffsetDateTime).toInstant())
-        // No recorded zone and no study zone: the blank zone takes the study default, UTC.
-        assertEquals("UTC", row["timezone"])
+        assertEquals("", row["timezone"])
+        assertEquals("unknown", row["timezone_provenance"])
         assertTrue(near(received).isEmpty())
     }
 
     private fun usageEvent(packageName: String) = ChronicleUsageEvent(studyId = study, participantId = participant,
         appPackageName = packageName, interactionType = "Move to Foreground",
         timestamp = OffsetDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.MICROS), timezone = "UTC", user = "",
-        applicationLabel = packageName, clientEventId = UUID.randomUUID())
+        applicationLabel = packageName, clientEventId = UUID.randomUUID(),
+            usageIdentityVersion = 2, uncertainReread = false)
+
+    @Test fun modernOccurrencesKeepDeviceScopeAndLegacyCleanupCannotCollapseThem() {
+        val service = AppDataUploadService(storage, Mockito.mock(StudyManager::class.java))
+        val secondDevice = UUID.randomUUID()
+        val receipt = OffsetDateTime.parse("2026-11-30T14:25:04.131Z")
+        val a = usageEvent("org.example.identical").copy(timezone = "", usageIdentityVersion = ANDROID_USAGE_IDENTITY_VERSION,
+            uncertainReread = false)
+        val b = a.copy(clientEventId = UUID.randomUUID())
+        val c = a.copy(clientEventId = UUID.randomUUID(), uncertainReread = true)
+        service.uploadAndroidUsageEvents(study, participant, device, listOf(a, b), receipt)
+        service.uploadAndroidUsageEvents(study, participant, secondDevice, listOf(a, c), receipt)
+        service.uploadAndroidUsageEvents(study, participant, device, listOf(a), receipt.plusMinutes(1))
+        service.drainEventStorage()
+        assertEquals(setOf(
+            StoredUsageIdentity(device, requireNotNull(a.clientEventId), receipt, 2, false),
+            StoredUsageIdentity(device, requireNotNull(b.clientEventId), receipt, 2, false),
+            StoredUsageIdentity(secondDevice, requireNotNull(a.clientEventId), receipt, 2, false),
+            StoredUsageIdentity(secondDevice, requireNotNull(c.clientEventId), receipt, 2, true),
+        ), storedUsageIdentity())
+
+        val later = a.copy(clientEventId = UUID.randomUUID())
+        seedPublishedBuffer(device, receipt, listOf(a))
+        seedPublishedBuffer(secondDevice, receipt, listOf(a))
+        seedPublishedBuffer(device, receipt.plusMinutes(1), listOf(later))
+        service.drainEventStorage()
+        val stored = storedUsageIdentity()
+        assertEquals(6, stored.size)
+        assertEquals(setOf(device, secondDevice), stored.filter { it.version == null }.map { it.device }.toSet())
+        assertTrue(stored.all { it.receipt == receipt })
+        assertEquals(mapOf("" to 4, "UTC" to 2), column("chronicle_usage_events", "timezone").groupingBy { it }.eachCount())
+    }
+
+    // The previous release wrote this packed column list before the app reported occurrence identities.
+    private fun seedPublishedBuffer(sourceDevice: UUID, receipt: OffsetDateTime, events: List<ChronicleUsageEvent>) {
+        val packed = events.map { event ->
+            listOf(
+                UsageEventColumn("app_package_name", PostgresDatatype.TEXT, 3, event.appPackageName),
+                UsageEventColumn("activity_class", PostgresDatatype.TEXT, 4, event.activityClass),
+                UsageEventColumn("interaction_type", PostgresDatatype.TEXT, 5, event.interactionType),
+                UsageEventColumn("event_type", PostgresDatatype.INTEGER, 6, event.eventType),
+                UsageEventColumn("event_timestamp", PostgresDatatype.TIMESTAMPTZ, 7, event.timestamp),
+                UsageEventColumn("timezone", PostgresDatatype.TEXT, 8, event.timezone),
+                UsageEventColumn("username", PostgresDatatype.TEXT, 9, event.user),
+                UsageEventColumn("application_label", PostgresDatatype.TEXT, 10, event.applicationLabel),
+                UsageEventColumn("client_event_id", PostgresDatatype.TEXT, 12, event.clientEventId.toString()),
+            ).associateBy { it.name }
+        }
+        postgres.createConnection("").use { connection ->
+            connection.prepareStatement("""
+                INSERT INTO upload_buffer (study_id, participant_id, random_device_id, upload_type, uploaded_at, data)
+                VALUES (?, ?, ?, 'Android', ?, ?::jsonb)
+            """.trimIndent()).use {
+                it.setObject(1, study)
+                it.setString(2, participant)
+                it.setObject(3, sourceDevice)
+                it.setObject(4, receipt)
+                it.setString(5, mapper.writeValueAsString(packed))
+                it.executeUpdate()
+            }
+        }
+    }
+
+    private data class StoredUsageIdentity(
+        val device: UUID, val eventId: UUID, val receipt: OffsetDateTime, val version: Int?, val uncertain: Boolean?,
+    )
+
+    private fun storedUsageIdentity(): Set<StoredUsageIdentity> = postgres.createConnection("").use { connection ->
+        connection.prepareStatement("""
+            SELECT random_device_id, client_event_id, uploaded_at, usage_identity_version, uncertain_reread
+            FROM chronicle_usage_events WHERE study_id = ?
+        """.trimIndent()).use {
+            it.setString(1, study.toString())
+            it.executeQuery().use { rows -> buildSet {
+                while (rows.next()) add(StoredUsageIdentity(rows.getObject(1, UUID::class.java), UUID.fromString(rows.getString(2)),
+                    rows.getObject(3, OffsetDateTime::class.java), rows.getObject(4)?.let { version -> (version as Number).toInt() },
+                    rows.getBoolean(5).takeUnless { rows.wasNull() }))
+            } }
+        }
+    }
 
     /** Runs [body] while every insert the trigger [create] watches terminates its own database session. */
     private fun killingInserts(create: String, drop: String, body: () -> Unit) {
@@ -542,7 +628,8 @@ class AndroidUploadRetryTest {
         val start = OffsetDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.MICROS)
         fun event(n: Long) = ChronicleUsageEvent(studyId = study, participantId = participant, appPackageName = "com.example.logs",
             interactionType = "Move to Foreground", timestamp = start.plusSeconds(n), timezone = "UTC", user = "",
-            applicationLabel = "Logs", clientEventId = UUID.randomUUID())
+            applicationLabel = "Logs", clientEventId = UUID.randomUUID(),
+            usageIdentityVersion = 2, uncertainReread = false)
         val logs = ScopedLogCapture("com.openlattice.chronicle").use { capture ->
             upload.uploadAndroidUsageEvents(study, participant, device, listOf(event(0)))
             scheduled.runTask()
@@ -563,7 +650,8 @@ class AndroidUploadRetryTest {
         val foreignStudy = UUID.randomUUID()
         val event = ChronicleUsageEvent(studyId = foreignStudy, participantId = "someone-else", appPackageName = "com.example.subject",
             interactionType = "Move to Foreground", timestamp = OffsetDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.MICROS),
-            timezone = "UTC", user = "", applicationLabel = "Subject", clientEventId = UUID.randomUUID())
+            timezone = "UTC", user = "", applicationLabel = "Subject", clientEventId = UUID.randomUUID(),
+            usageIdentityVersion = 2, uncertainReread = false)
         upload.uploadAndroidUsageEvents(study, participant, device, listOf(event))
         upload.drainEventStorage()
         assertEquals(listOf(participant), column("chronicle_usage_events", "participant_id"))
@@ -594,7 +682,8 @@ class AndroidUploadRetryTest {
             val events = (0 until 300).map { n ->
                 ChronicleUsageEvent(studyId = study, participantId = participant, appPackageName = "com.example.overlap",
                     interactionType = "Move to Foreground", timestamp = start.plusSeconds(n.toLong()),
-                    timezone = "UTC", user = "", applicationLabel = "Overlap", clientEventId = UUID.randomUUID())
+                    timezone = "UTC", user = "", applicationLabel = "Overlap", clientEventId = UUID.randomUUID(),
+                    usageIdentityVersion = 2, uncertainReread = false)
             }
             upload.uploadAndroidUsageEvents(study, participant, device, events)
             val scheduled = object : MoveToEventStorageTask() {

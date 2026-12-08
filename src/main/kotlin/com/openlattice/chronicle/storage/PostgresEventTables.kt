@@ -2,6 +2,7 @@ package com.openlattice.chronicle.storage
 
 import com.geekbeast.postgres.PostgresColumnDefinition
 import com.geekbeast.postgres.PostgresTableDefinition
+import com.openlattice.chronicle.android.ANDROID_USAGE_IDENTITY_VERSION
 import com.openlattice.chronicle.storage.ChroniclePostgresTables.Companion.MAX_BIND_PARAMETERS
 import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.ACL_KEY
 import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.ACTIVITY_CLASS
@@ -28,7 +29,10 @@ import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.START_TI
 import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.STUDY_ID
 import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.TIMESTAMP
 import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.TIMEZONE
+import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.UNCERTAIN_REREAD
 import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.UPLOADED_AT
+import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.USAGE_IDENTITY_VERSION
+import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.USAGE_RANDOM_DEVICE_ID
 import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.USERNAME
 import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.USER_AGENT
 
@@ -58,11 +62,17 @@ public class PostgresEventTables private constructor() {
                 USERNAME,
                 APPLICATION_LABEL,
                 UPLOADED_AT,
-                // UsageEventColumn.colIndex values are serialized into upload_buffer rows, so
-                // new columns append at the end.
                 CLIENT_EVENT_ID,
+                // V13's columns, last: a fresh install creates them here and V13 adds them (IF NOT EXISTS) to an
+                // upgraded one, so both end with the same columns in the same order.
+                USAGE_RANDOM_DEVICE_ID,
+                USAGE_IDENTITY_VERSION,
+                UNCERTAIN_REREAD,
             )
             .addDataSourceNames(POSTGRES_EVENT_DATASOURCE_NAME)
+
+        // Keep historical UsageEventColumn.colIndex values in the buffer stable: the stored columns, in table order.
+        internal val USAGE_EVENT_INSERT_COLUMNS = CHRONICLE_USAGE_EVENTS.columns.toList()
 
         @JvmField
         public val CHRONICLE_USAGE_STATS = PostgresTableDefinition("chronicle_usage_stats")
@@ -102,8 +112,11 @@ public class PostgresEventTables private constructor() {
             )
             .addDataSourceNames(POSTGRES_EVENT_DATASOURCE_NAME)
 
-        public fun buildMultilineInsertUsageEvents(numLines: Int, includeOnConflict: Boolean): String =
-            buildMultilineInsert(CHRONICLE_USAGE_EVENTS, numLines, includeOnConflict)
+        public fun buildMultilineInsertUsageEvents(numLines: Int, modern: Boolean): String =
+            buildMultilineInsert(CHRONICLE_USAGE_EVENTS, numLines, !modern, USAGE_EVENT_INSERT_COLUMNS).let { sql ->
+                if (modern) "$sql ON CONFLICT (study_id, participant_id, random_device_id, (client_event_id::uuid)) " +
+                    "WHERE usage_identity_version = $ANDROID_USAGE_IDENTITY_VERSION DO NOTHING" else sql
+            }
 
         public fun buildInsertAuditBufferEvents(): String =
             buildMultilineInsert(ChroniclePostgresTables.AUDIT_BUFFER, 1, false)
@@ -115,13 +128,14 @@ public class PostgresEventTables private constructor() {
             table: PostgresTableDefinition,
             numLines: Int,
             includeOnConflict: Boolean,
+            insertColumns: List<PostgresColumnDefinition> = table.columns.toList(),
         ): String {
-            check((table.columns.size * numLines) < MAX_BIND_PARAMETERS) {
+            check((insertColumns.size * numLines) < MAX_BIND_PARAMETERS) {
                 "Maximum number of postgres bind parameters would be exceeded with this amount of lines"
             }
-            val columns = table.columns.joinToString(",") { it.name }
+            val columns = insertColumns.joinToString(",") { it.name }
             val header = "INSERT INTO ${table.name} ($columns) VALUES"
-            val params = table.columns.joinToString(",") { "?" }
+            val params = insertColumns.joinToString(",") { "?" }
             val line = "($params)"
             val lines = (1..numLines).joinToString(",\n") { line }
 
@@ -136,15 +150,15 @@ public class PostgresEventTables private constructor() {
             }
         }
 
-        /**
-         * Deletes logical duplicates of the usage events in one study/participant/time window. Transport metadata
-         * (uploaded_at, client_event_id) is not part of logical identity: a retry or re-read of the same event stays
-         * one research event. The row received first is kept (physical identity breaks ties).
-         * Parameters: study ids, participant ids, event_timestamp lower and upper bound.
-         */
+        // The legacy receipt key adds uploaded_at. The cleanup keeps the first receipt across uploads.
+        internal val LEGACY_USAGE_LOGICAL_COLUMNS = listOf(
+            STUDY_ID, PARTICIPANT_ID, USAGE_RANDOM_DEVICE_ID, APP_PACKAGE_NAME, ACTIVITY_CLASS,
+            INTERACTION_TYPE, EVENT_TYPE, TIMESTAMP, TIMEZONE, USERNAME, APPLICATION_LABEL,
+        )
+
+        /** Deletes legacy duplicates in one study/participant/device and event_timestamp window. */
         public val DELETE_LOGICAL_DUPLICATE_USAGE_EVENTS: String = run {
-            val logicalIdentityCols =
-                (CHRONICLE_USAGE_EVENTS.columns - UPLOADED_AT - CLIENT_EVENT_ID).joinToString(",") { it.name }
+            val logicalIdentityCols = LEGACY_USAGE_LOGICAL_COLUMNS.joinToString(",") { it.name }
             """
             DELETE FROM ${CHRONICLE_USAGE_EVENTS.name} event
                 USING (
@@ -155,8 +169,10 @@ public class PostgresEventTables private constructor() {
                                 ORDER BY ${UPLOADED_AT.name} ASC, tableoid, ctid
                             ) AS duplicate_rank
                         FROM ${CHRONICLE_USAGE_EVENTS.name}
-                        WHERE ${STUDY_ID.name} = ANY(?) AND ${PARTICIPANT_ID.name} = ANY(?) AND
-                            ${TIMESTAMP.name} >= ? AND ${TIMESTAMP.name} <= ?
+                        WHERE ${USAGE_IDENTITY_VERSION.name} IS NULL
+                            AND ${STUDY_ID.name} = ? AND ${PARTICIPANT_ID.name} = ?
+                            AND ${USAGE_RANDOM_DEVICE_ID.name} IS NOT DISTINCT FROM ?::uuid
+                            AND ${TIMESTAMP.name} BETWEEN ? AND ?
                     ) ranked
                     WHERE duplicate_rank > 1
                 ) duplicate
@@ -165,7 +181,7 @@ public class PostgresEventTables private constructor() {
         }
 
         internal val INSERT_USAGE_EVENT_COLUMN_INDICES: Map<String, Int> =
-            CHRONICLE_USAGE_EVENTS.columns.mapIndexed { index, pcd -> pcd.name to (index + 1) }
+            USAGE_EVENT_INSERT_COLUMNS.mapIndexed { index, pcd -> pcd.name to (index + 1) }
                 .toMap() //remeber postgres is 1 based index
 
         public const val UNIQUE_DATES = "unique_dates"

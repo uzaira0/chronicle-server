@@ -57,6 +57,7 @@ class AppDataUploadServiceTest {
         timezone = "UTC",
         user = "",
         applicationLabel = "Example",
+        clientEventId = UUID.randomUUID(), usageIdentityVersion = 2, uncertainReread = false,
     )
 
     @Test
@@ -65,6 +66,10 @@ class AppDataUploadServiceTest {
         val invalid = listOf(
             valid.copy(timezone = "UTC\u0000"),
             valid.copy(timestamp = OffsetDateTime.MAX),
+            valid.copy(usageIdentityVersion = null, uncertainReread = null),
+            valid.copy(usageIdentityVersion = 1),
+            valid.copy(clientEventId = null),
+            valid.copy(uncertainReread = null),
         )
         for (event in invalid) {
             assertThrows(UploadRowRejectedException::class.java) {
@@ -128,20 +133,15 @@ class AppDataUploadServiceTest {
         Mockito.`when`(permitted.getInt(1)).thenReturn(1)
 
         val kept = usageEvent().copy(clientEventId = UUID.randomUUID())
-        val longLabel = kept.copy(applicationLabel = "x".repeat(1024), clientEventId = UUID.randomUUID())
         val btreeMaxItemBytes = 2704
-        val oversized = listOf(
-            kept.copy(applicationLabel = "x".repeat(btreeMaxItemBytes), clientEventId = UUID.randomUUID()),
-            kept.copy(activityClass = "é".repeat(btreeMaxItemBytes / 2), clientEventId = UUID.randomUUID()),
-            // Each field fits on its own; together they overflow the one identity key (chronicle_usage_events_identity).
-            longLabel.copy(activityClass = "c".repeat(1100), clientEventId = UUID.randomUUID()),
-        )
+        val longLabel = kept.copy(applicationLabel = "x".repeat(btreeMaxItemBytes), clientEventId = UUID.randomUUID())
+        val oversized = kept.copy(activityClass = "é".repeat(btreeMaxItemBytes / 2), clientEventId = UUID.randomUUID())
         val counter = ChronicleMetrics.uploadErrors.labels("android_usage", "index_key_too_large")
         val before = counter.get()
-        val stored = service.uploadAndroidUsageEvents(studyId, "p1", UUID.randomUUID(), listOf(kept, longLabel) + oversized)
+        val stored = service.uploadAndroidUsageEvents(studyId, "p1", UUID.randomUUID(), listOf(kept, longLabel, oversized))
 
         assertEquals(setOf(kept.clientEventId, longLabel.clientEventId), stored)
-        assertEquals(3.0, counter.get() - before, 0.0)
+        assertEquals(1.0, counter.get() - before, 0.0)
     }
 
     @Test

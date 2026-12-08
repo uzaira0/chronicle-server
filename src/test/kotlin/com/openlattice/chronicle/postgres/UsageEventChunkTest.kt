@@ -20,6 +20,8 @@ class UsageEventChunkTest {
     @Test fun decodedEventsStayWithinTheChunkCeiling() {
         val rows = mock<ResultSet>()
         whenever(rows.getObject("study_id", UUID::class.java)).thenReturn(UUID.randomUUID())
+        val device = UUID.randomUUID()
+        whenever(rows.getObject("random_device_id", UUID::class.java)).thenReturn(device)
         whenever(rows.getString("participant_id")).thenReturn("p1")
         whenever(rows.getObject("uploaded_at", OffsetDateTime::class.java)).thenReturn(OffsetDateTime.now())
         val count = ChroniclePostgresTables.ANDROID_DECODE_CHUNK_SIZE * 3 + 1
@@ -27,6 +29,7 @@ class UsageEventChunkTest {
         var total = 0
         ResultSetAdapters.forEachUsageEventChunk(rows) {
             assertTrue(it.size in 1..ChroniclePostgresTables.ANDROID_DECODE_CHUNK_SIZE)
+            assertTrue(it.all { event -> event.randomDeviceId == device })
             total += it.size
         }
         assertEquals(count, total)

@@ -143,7 +143,8 @@ class SweepRevisionRegressionTest {
                 upload.uploadAndroidUsageEvents(study, participant, UUID.randomUUID(), listOf(
                     com.openlattice.chronicle.android.ChronicleUsageEvent(studyId = study, participantId = participant,
                         appPackageName = "example.app", interactionType = "Move to Foreground", timestamp = fresh,
-                        timezone = "UTC", user = "", applicationLabel = "Example")))
+                        timezone = "UTC", user = "", applicationLabel = "Example", clientEventId = UUID.randomUUID(),
+                        usageIdentityVersion = 2, uncertainReread = false)))
             }
             verify(studies).insertOrUpdateParticipantStats(any())
         }

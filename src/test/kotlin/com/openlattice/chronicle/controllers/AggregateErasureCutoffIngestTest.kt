@@ -240,7 +240,8 @@ class AggregateErasureCutoffIngestTest : ServerSweepTestFixture() {
     ) { study, storage, upload ->
         val now = OffsetDateTime.now()
         val usage = ChronicleUsageEvent(study, participant, "example.app", "Move to Foreground", timestamp = now.plusHours(1),
-            timezone = "UTC", user = "", applicationLabel = "Fixture", clientEventId = UUID.randomUUID())
+            timezone = "UTC", user = "", applicationLabel = "Fixture", clientEventId = UUID.randomUUID(),
+            usageIdentityVersion = 2, uncertainReread = false)
         val oldUsage = usage.copy(clientEventId = UUID.randomUUID(), timestamp = now.minusHours(1))
         val refusedUsage = oldUsage.copy(clientEventId = UUID.randomUUID(), appPackageName = "android",
             interactionType = "Battery Low", eventType = fromInteractionType("Battery Low"))

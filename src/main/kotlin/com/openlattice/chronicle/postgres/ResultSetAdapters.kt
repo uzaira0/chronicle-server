@@ -19,6 +19,7 @@
  */
 package com.openlattice.chronicle.postgres
 
+import com.fasterxml.jackson.core.JsonParser
 import com.fasterxml.jackson.core.JsonToken
 import com.fasterxml.jackson.core.type.TypeReference
 import com.fasterxml.jackson.databind.ObjectMapper
@@ -100,6 +101,7 @@ import com.openlattice.chronicle.storage.PostgresColumns.Companion.PRINCIPAL_ID
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.PRINCIPAL_OF_ACL_KEY
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.PRINCIPAL_TYPE
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.QUESTIONNAIRE_ID
+import com.openlattice.chronicle.storage.PostgresColumns.Companion.RANDOM_DEVICE_ID
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.QUESTIONS
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.RECURRENCE_RULE
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.SECURABLE_OBJECT_ID
@@ -523,22 +525,33 @@ public class ResultSetAdapters private constructor() {
             val studyId = rs.getObject(STUDY_ID.name, UUID::class.java)
             val participantId = rs.getString(PARTICIPANT_ID.name)
             val uploadedAt = rs.getObject(PostgresEventColumns.UPLOADED_AT.name, OffsetDateTime::class.java)
+            val randomDeviceId = rs.getObject(RANDOM_DEVICE_ID.name, UUID::class.java)
             rs.getCharacterStream(UPLOAD_DATA.name).use { stream ->
                 mapper.factory.createParser(stream).use { parser ->
-                    check(parser.nextToken() == JsonToken.START_ARRAY) { "Buffered usage data must be an array" }
-                    parser.nextToken()
-                    mapper.readerFor(object : TypeReference<Map<String, UsageEventColumn>>() {})
-                        .readValues<Map<String, UsageEventColumn>>(parser).use { events ->
-                            while (events.hasNextValue()) {
-                                val chunk = ArrayList<UsageEventQueueEntry>(ANDROID_DECODE_CHUNK_SIZE)
-                                while (chunk.size < ANDROID_DECODE_CHUNK_SIZE && events.hasNextValue()) {
-                                    chunk.add(UsageEventQueueEntry(studyId, participantId, events.nextValue(), uploadedAt))
-                                }
-                                consume(chunk)
-                            }
-                        }
+                    consumeUsageEventChunks(parser, consume) { columns ->
+                        UsageEventQueueEntry(studyId, participantId, columns, uploadedAt, randomDeviceId)
+                    }
                 }
             }
+        }
+
+        private fun consumeUsageEventChunks(
+            parser: JsonParser,
+            consume: (List<UsageEventQueueEntry>) -> Unit,
+            entryFor: (Map<String, UsageEventColumn>) -> UsageEventQueueEntry,
+        ) {
+            check(parser.nextToken() == JsonToken.START_ARRAY) { "Buffered usage data must be an array" }
+            parser.nextToken()
+            mapper.readerFor(object : TypeReference<Map<String, UsageEventColumn>>() {})
+                .readValues<Map<String, UsageEventColumn>>(parser).use { events ->
+                    while (events.hasNextValue()) {
+                        val chunk = ArrayList<UsageEventQueueEntry>(ANDROID_DECODE_CHUNK_SIZE)
+                        while (chunk.size < ANDROID_DECODE_CHUNK_SIZE && events.hasNextValue()) {
+                            chunk.add(entryFor(events.nextValue()))
+                        }
+                        consume(chunk)
+                    }
+                }
         }
 
         @Throws(SQLException::class)

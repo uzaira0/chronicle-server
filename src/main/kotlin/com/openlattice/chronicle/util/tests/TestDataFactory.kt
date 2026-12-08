@@ -286,6 +286,7 @@ public class TestDataFactory private constructor() {
                     RandomStringUtils.randomAlphanumeric(5),
                     "com.example.Activity$it",
                     clientEventId = UUID.randomUUID(),
+                    usageIdentityVersion = 2, uncertainReread = false,
                 )
             }
 

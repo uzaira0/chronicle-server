@@ -1,29 +1,28 @@
 package com.openlattice.chronicle.storage
 
 import com.geekbeast.configuration.postgres.PostgresFlavor
-import com.geekbeast.postgres.PostgresArrays
 import com.geekbeast.postgres.PostgresDatatype
-import com.geekbeast.util.StopWatch
 import com.openlattice.chronicle.services.upload.UsageEventQueueEntry
 import com.openlattice.chronicle.storage.ChroniclePostgresTables.Companion.MAX_BIND_PARAMETERS
 import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.TIMESTAMP
 import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.UPLOADED_AT
-import com.openlattice.chronicle.storage.PostgresEventTables.Companion.CHRONICLE_USAGE_EVENTS
+import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.USAGE_IDENTITY_VERSION
+import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.USAGE_RANDOM_DEVICE_ID
 import com.openlattice.chronicle.storage.PostgresEventTables.Companion.DELETE_LOGICAL_DUPLICATE_USAGE_EVENTS
+import com.openlattice.chronicle.storage.PostgresEventTables.Companion.USAGE_EVENT_INSERT_COLUMNS
 import com.openlattice.chronicle.storage.PostgresEventTables.Companion.buildMultilineInsertUsageEvents
-import com.openlattice.chronicle.storage.PostgresEventTables.Companion.getInsertUsageEventColumnIndex
 import com.openlattice.chronicle.util.LogSanitizer
 import com.zaxxer.hikari.HikariDataSource
 import org.slf4j.Logger
-import org.slf4j.event.Level
 import java.security.InvalidParameterException
-import java.time.OffsetDateTime
-import kotlin.math.min
+import java.sql.Connection
+import java.sql.PreparedStatement
+import java.sql.Types
 
 internal object UsageEventStorageWriter {
-    private val UPLOAD_AT_INDEX = getInsertUsageEventColumnIndex(UPLOADED_AT)
-    // Column growth must keep full batches below the Postgres bind-parameter ceiling.
-    private val EVENT_INSERT_BATCH_SIZE = (MAX_BIND_PARAMETERS - 1) / CHRONICLE_USAGE_EVENTS.columns.size
+    private val eventColumns = USAGE_EVENT_INSERT_COLUMNS.drop(2)
+    private val eventInsertBatchSize = (MAX_BIND_PARAMETERS - 1) / USAGE_EVENT_INSERT_COLUMNS.size
+    private const val UNKNOWN_DEVICE_RECEIPT = "CH013"
 
     fun writeByFlavor(
         storageResolver: StorageResolver,
@@ -42,7 +41,6 @@ internal object UsageEventStorageWriter {
         }
     }
 
-    @Suppress("LongMethod", "CyclomaticComplexMethod", "NestedBlockDepth", "TooGenericExceptionCaught")
     internal fun write(
         hds: HikariDataSource,
         queuedData: List<UsageEventQueueEntry>,
@@ -50,156 +48,88 @@ internal object UsageEventStorageWriter {
         afterWrite: (List<UsageEventQueueEntry>) -> Unit,
     ): Int {
         if (queuedData.isEmpty()) return 0
-
         return PinnedPlatformConnection.resolve(hds).connection.use { connection ->
             val data = ErasedUsageEventFilter.retainPermitted(connection, queuedData)
             if (data.isEmpty()) return@use 0
-            try {
-                var minEventTimestamp: OffsetDateTime = OffsetDateTime.MAX
-                var maxEventTimestamp: OffsetDateTime = OffsetDateTime.MIN
-
-                val studies = data.map { it.studyId.toString() }.toSet()
-                val participants = data.map { it.participantId }.toSet()
-
-                // ON CONFLICT absorbs two unique indexes (V1): chronicle_usage_events_identity (the same logical
-                // event in one upload) and chronicle_usage_events_client_event_idx (a retried phone event).
-                val insertBatchSize = min(data.size, EVENT_INSERT_BATCH_SIZE)
-                logger.info("Preparing primary insert statement with batch size $insertBatchSize")
-                val insertSql = buildMultilineInsertUsageEvents(insertBatchSize, includeOnConflict = true)
-
-                val dr = data.size % EVENT_INSERT_BATCH_SIZE
-
-                val finalInsertSql = if (data.size > EVENT_INSERT_BATCH_SIZE && dr != 0) {
-                    logger.info("Preparing secondary insert statement with batch size $dr")
-                    buildMultilineInsertUsageEvents(dr, includeOnConflict = true)
-                } else {
-                    insertSql
-                }
-
-                val wc = data.chunked(EVENT_INSERT_BATCH_SIZE).sumOf { subList ->
-                    logger.info("Processing sublist of length ${subList.size}")
-                    connection.prepareStatement(if (subList.size == insertBatchSize) insertSql else finalInsertSql)
-                        .use { ps ->
-
-                            StopWatch(
-                                log = "Inserting ${data.size} entries into ${CHRONICLE_USAGE_EVENTS.name} with studies = {} and participantRefs = {}",
-                                level = Level.INFO,
-                                logger = logger,
-                                studies,
-                                LogSanitizer.stableFingerprints(participants, "participant")
-                            ).use {
-                                var indexBase = 0
-                                subList.forEach { usageEventCols ->
-                                    ps.setString(indexBase + 1, usageEventCols.studyId.toString())
-                                    ps.setString(indexBase + 2, usageEventCols.participantId)
-                                    usageEventCols.data.values.forEach { usageEventCol ->
-                                        val colIndex = indexBase + usageEventCol.colIndex
-                                        val value = usageEventCol.value
-
-                                        try {
-                                            if (value == null) {
-                                                ps.setObject(colIndex, null)
-                                            } else {
-                                                when (usageEventCol.datatype) {
-                                                    PostgresDatatype.TEXT -> ps.setString(colIndex, value as String)
-                                                    PostgresDatatype.TIMESTAMPTZ -> {
-                                                        val odt = odtFromUsageEventColumn(value)
-                                                        ps.setObject(
-                                                            colIndex,
-                                                            odt
-                                                        )
-                                                        if (odt != null && usageEventCol.name == TIMESTAMP.name) {
-                                                            if (odt.isBefore(minEventTimestamp)) {
-                                                                minEventTimestamp = odt
-                                                            }
-                                                            if (odt.isAfter(maxEventTimestamp)) {
-                                                                maxEventTimestamp = odt
-                                                            }
-                                                        }
-                                                    }
-
-                                                    PostgresDatatype.INTEGER -> ps.setInt(colIndex, value as Int)
-                                                    PostgresDatatype.BIGINT -> ps.setLong(colIndex, value as Long)
-                                                    else -> ps.setObject(colIndex, value)
-                                                }
-                                            }
-                                        } catch (ex: Exception) {
-                                            logger.error("Error writing $usageEventCol", ex)
-                                            throw ex
-                                        }
-                                    }
-                                    ps.setObject(indexBase + UPLOAD_AT_INDEX, usageEventCols.uploadedAt)
-                                    indexBase += CHRONICLE_USAGE_EVENTS.columns.size
-
-                                }
-
-                                StopWatch(
-                                    log = "Executing update on ${subList.size} entries into " +
-                                        "${CHRONICLE_USAGE_EVENTS.name} with studies = {} and participantRefs = {}",
-                                    level = Level.INFO,
-                                    logger = logger,
-                                    studies,
-                                    LogSanitizer.stableFingerprints(participants, "participant")
-                                ).use {
-                                    val insertCount = ps.executeUpdate()
-                                    logger.info(
-                                        "Inserted $insertCount entities for ${CHRONICLE_USAGE_EVENTS.name} studies = {}, participantRefs = {}",
-                                        studies,
-                                        LogSanitizer.stableFingerprints(participants, "participant")
-                                    )
-                                    insertCount
-                                }
-                            }
-
-                        }
-                }
-
-                // Before deduplication, so a filled row matches its earlier upload (rule owner: V8).
-                connection.prepareStatement("SELECT public.chronicle_fill_blank_usage_zones(?, ?, ?, ?)").use { ps ->
-                    ps.setArray(1, PostgresArrays.createTextArray(connection, studies))
-                    ps.setArray(2, PostgresArrays.createTextArray(connection, participants))
-                    ps.setObject(3, minEventTimestamp)
-                    ps.setObject(4, maxEventTimestamp)
-                    ps.executeQuery().use { rows ->
-                        rows.next()
-                        logger.info(
-                            "Filled {} blank usage-event time zones for studies = {} and participantRefs = {}",
-                            rows.getLong(1),
-                            studies,
-                            LogSanitizer.stableFingerprints(participants, "participant")
-                        )
-                    }
-                }
-
-                StopWatch(
-                    log = "Deleting duplicates for studies = {} and participantRefs = {} ",
-                    level = Level.INFO,
-                    logger = logger,
-                    studies,
-                    LogSanitizer.stableFingerprints(participants, "participant")
-                ).use {
-                    connection.prepareStatement(DELETE_LOGICAL_DUPLICATE_USAGE_EVENTS).use { ps ->
-                        ps.setArray(1, PostgresArrays.createTextArray(connection, studies))
-                        ps.setArray(2, PostgresArrays.createTextArray(connection, participants))
-                        ps.setObject(3, minEventTimestamp)
-                        ps.setObject(4, maxEventTimestamp)
-                        logger.info(
-                            "Removed {} logical duplicate usage events for studies = {} and participantRefs = {}",
-                            ps.executeUpdate(),
-                            studies,
-                            LogSanitizer.stableFingerprints(participants, "participant")
-                        )
-                    }
-                }
-
-                afterWrite(data)
-
-                return@use wc
-            } catch (ex: Exception) {
-                logger.error("Unable to save data to Postgres event storage.", ex)
-                throw ex
-            }
+            val (modern, legacy) = data.partition { it.data[USAGE_IDENTITY_VERSION.name]?.value != null }
+            val inserted = insert(connection, modern, modern = true, logger) + insert(connection, legacy, modern = false, logger)
+            finalizeLegacyRows(connection, legacy, logger)
+            afterWrite(data)
+            inserted
         }
     }
 
+    private fun insert(
+        connection: Connection, data: List<UsageEventQueueEntry>, modern: Boolean, logger: Logger,
+    ): Int = data.chunked(eventInsertBatchSize).sumOf { batch ->
+        connection.prepareStatement(buildMultilineInsertUsageEvents(batch.size, modern)).use { statement ->
+            batch.forEachIndexed { row, event ->
+                val base = row * USAGE_EVENT_INSERT_COLUMNS.size
+                statement.setString(base + 1, event.studyId.toString())
+                statement.setString(base + 2, event.participantId)
+                eventColumns.forEachIndexed { offset, column ->
+                    val value = when (column) {
+                        UPLOADED_AT -> event.uploadedAt
+                        USAGE_RANDOM_DEVICE_ID -> event.randomDeviceId
+                        else -> event.data[column.name]?.value
+                    }
+                    bindColumn(statement, base + offset + 3, column.datatype, value)
+                }
+            }
+            val inserted = statement.executeUpdate()
+            val ambiguous = generateSequence(statement.warnings) { it.nextWarning }
+                .count { it.sqlState == UNKNOWN_DEVICE_RECEIPT }
+            if (ambiguous > 0) logger.info("Kept {} ambiguous historical Android usage receipts", ambiguous)
+            logger.info(
+                "Inserted {} Android usage events for studies = {}, participantRefs = {}",
+                inserted, batch.map { it.studyId }.toSet(),
+                LogSanitizer.stableFingerprints(batch.map { it.participantId }.toSet(), "participant"),
+            )
+            inserted
+        }
+    }
+
+    private fun bindColumn(statement: PreparedStatement, index: Int, type: PostgresDatatype, value: Any?) {
+        when (type) {
+            PostgresDatatype.TEXT -> if (value == null) statement.setNull(index, Types.VARCHAR)
+                else statement.setString(index, value as String)
+            PostgresDatatype.TIMESTAMPTZ -> statement.setObject(index, odtFromUsageEventColumn(value))
+            PostgresDatatype.INTEGER -> statement.setObject(index, value, Types.INTEGER)
+            PostgresDatatype.SMALLINT -> statement.setObject(index, value, Types.SMALLINT)
+            PostgresDatatype.BOOLEAN -> statement.setObject(index, value, Types.BOOLEAN)
+            else -> statement.setObject(index, value)
+        }
+    }
+
+    private fun finalizeLegacyRows(
+        connection: Connection, data: List<UsageEventQueueEntry>, logger: Logger,
+    ) {
+        data.groupBy { Triple(it.studyId, it.participantId, it.randomDeviceId) }
+            .forEach { (scope, rows) ->
+                val (study, participant, device) = scope
+                val timestamps = rows.mapNotNull { odtFromUsageEventColumn(it.data[TIMESTAMP.name]?.value) }
+                if (timestamps.isEmpty()) return@forEach
+                val from = timestamps.min()
+                val to = timestamps.max()
+                connection.prepareStatement("SELECT public.chronicle_fill_scoped_usage_zones(?, ?, ?, ?, ?)").use { statement ->
+                    statement.setString(1, study.toString())
+                    statement.setString(2, participant)
+                    statement.setObject(3, device)
+                    statement.setObject(4, from)
+                    statement.setObject(5, to)
+                    statement.executeQuery().use { result ->
+                        result.next()
+                        logger.info("Filled {} blank usage-event time zones", result.getLong(1))
+                    }
+                }
+                connection.prepareStatement(DELETE_LOGICAL_DUPLICATE_USAGE_EVENTS).use { statement ->
+                    statement.setString(1, study.toString())
+                    statement.setString(2, participant)
+                    statement.setObject(3, device)
+                    statement.setObject(4, from)
+                    statement.setObject(5, to)
+                    logger.info("Removed {} logical duplicate usage events", statement.executeUpdate())
+                }
+            }
+    }
 }

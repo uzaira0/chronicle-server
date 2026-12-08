@@ -40,7 +40,7 @@ class FlywayFutureMigrationTest {
         ChronicleContractTestSchema.prodPostgresContainer("fresh_baseline_future_version").use { postgres ->
             postgres.start()
             ChronicleContractTestSchema.applyFrameworkSchemaAndMigrations(postgres)
-            val directory = Files.createTempDirectory("flyway-future-")
+            val directory = Files.createDirectories(Path.of("build", "test-fixtures", "future-${UUID.randomUUID()}"))
             val migration = directory.resolve("V9999__future_version_probe.sql")
             try {
                 Files.writeString(migration, "CREATE TABLE future_version_probe (id INTEGER PRIMARY KEY)")
@@ -52,6 +52,8 @@ class FlywayFutureMigrationTest {
                 assertEquals(1, result.migrationsExecuted)
                 assertEquals("9999", result.targetSchemaVersion)
                 assertEquals(0, flyway.migrate().migrationsExecuted)
+                val olderRunner = assertThrows(RuntimeException::class.java) { ChronicleContractTestSchema.migrate(postgres) }
+                assertTrue(olderRunner.message.orEmpty().contains("Detected applied migration not resolved locally: 9999"))
                 postgres.createConnection("").use { connection ->
                     assertFutureVersionTableWritable(connection)
                 }

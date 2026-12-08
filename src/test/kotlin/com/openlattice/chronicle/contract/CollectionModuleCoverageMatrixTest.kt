@@ -52,7 +52,7 @@ import org.springframework.core.type.filter.AnnotationTypeFilter
 
 /** How duplicate ingestion is prevented for a module's table. */
 internal sealed class Idempotency {
-    /** A UNIQUE / PRIMARY KEY constraint on exactly [columns] (asserted against pg_constraint). */
+    /** A UNIQUE or PRIMARY KEY on exactly [columns], including index expressions. */
     data class UniqueKey(val columns: Set<String>, val description: String) : Idempotency()
 
     /**
@@ -115,6 +115,11 @@ internal object CollectionModuleContractMatrix {
     private val EVENT_PK = Idempotency.UniqueKey(
         setOf("study_id", "participant_id", "event_id"),
         "PRIMARY KEY (study_id, participant_id, event_id); upload uses ON CONFLICT ... DO NOTHING",
+    )
+
+    private val USAGE_EVENT_KEY = Idempotency.UniqueKey(
+        setOf("study_id", "participant_id", "random_device_id", "((client_event_id)::uuid)"),
+        "V13 stores each modern usage occurrence once per device. Legacy receipts use separate indexes.",
     )
 
     private fun eventTableRow(
@@ -233,7 +238,7 @@ internal object CollectionModuleContractMatrix {
 
     val rows: List<ModuleContractRow> = listOf(
 
-        // ---- usage-event family: three modules share chronicle_usage_events ----
+        // ---- usage-event family: four modules share chronicle_usage_events ----
         ModuleContractRow(
             module = AndroidCollectionSource.USAGE_EVENTS,
             handlerClass = "com.openlattice.chronicle.services.upload.AppDataUploadService",
@@ -243,12 +248,10 @@ internal object CollectionModuleContractMatrix {
             v4EndpointMethod = "uploadAndroidUsageEventDataV4",
             endpoint = "POST /v4/study/{studyId}/participant/{participantId}/android",
             table = "chronicle_usage_events",
-            idempotency = Idempotency.UniqueKey(setOf("study_id", "participant_id", "client_event_id"),
-                "A retried upload stores each phone-assigned client event ID once (ON CONFLICT DO NOTHING); " +
-                    "the scheduled dedup pass still merges rows that repeat the same content.",
-            ),
+            idempotency = USAGE_EVENT_KEY,
             studyScopeColumn = "study_id",
             participantScopeColumn = "participant_id",
+            deviceScopeColumn = "random_device_id",
             eventTimestampColumn = "event_timestamp",
             ingestionTimestampColumn = "uploaded_at",
             rls = RlsExpectation.Policy("study_isolation_usage_events"),
@@ -268,11 +271,10 @@ internal object CollectionModuleContractMatrix {
             endpoint = "POST /v4/study/{studyId}/participant/{participantId}/android " +
                 "(activity_class field of each usage event; stripped on-device when the module is off)",
             table = "chronicle_usage_events",
-            idempotency = Idempotency.UniqueKey(setOf("study_id", "participant_id", "client_event_id"),
-                "Shares the usage-events row and its client event ID index.",
-            ),
+            idempotency = USAGE_EVENT_KEY,
             studyScopeColumn = "study_id",
             participantScopeColumn = "participant_id",
+            deviceScopeColumn = "random_device_id",
             eventTimestampColumn = "event_timestamp",
             ingestionTimestampColumn = "uploaded_at",
             extraColumns = setOf("activity_class"),
@@ -295,12 +297,10 @@ internal object CollectionModuleContractMatrix {
             endpoint = "POST /v4/study/{studyId}/participant/{participantId}/android " +
                 "(lifecycle events ride the ChronicleData usage-event payload)",
             table = "chronicle_usage_events",
-            idempotency = Idempotency.UniqueKey(setOf("study_id", "participant_id", "client_event_id"),
-                "Shares the usage-events row and its client event ID index " +
-                    "(plus on-device dedup via PrefsLifecycleDedupeStore).",
-            ),
+            idempotency = USAGE_EVENT_KEY,
             studyScopeColumn = "study_id",
             participantScopeColumn = "participant_id",
+            deviceScopeColumn = "random_device_id",
             eventTimestampColumn = "event_timestamp",
             ingestionTimestampColumn = "uploaded_at",
             rls = RlsExpectation.Policy("study_isolation_usage_events"),
@@ -320,11 +320,10 @@ internal object CollectionModuleContractMatrix {
             endpoint = "POST /v4/study/{studyId}/participant/{participantId}/android " +
                 "(username field of each usage event)",
             table = "chronicle_usage_events",
-            idempotency = Idempotency.UniqueKey(setOf("study_id", "participant_id", "client_event_id"),
-                "Shares the usage-events row and its client event ID index.",
-            ),
+            idempotency = USAGE_EVENT_KEY,
             studyScopeColumn = "study_id",
             participantScopeColumn = "participant_id",
+            deviceScopeColumn = "random_device_id",
             eventTimestampColumn = "event_timestamp",
             ingestionTimestampColumn = "uploaded_at",
             extraColumns = setOf("username"),
@@ -843,16 +842,15 @@ class CollectionModuleCoverageMatrixDbTest {
         }
     }
 
-    /** Also accept a plain UNIQUE INDEX (not constraint-backed) as an idempotency target. */
+    /** Read key expressions as well as columns, excluding non-key INCLUDE columns. */
     private fun uniqueIndexColumnSets(table: String): List<Set<String>> = withConnection { c ->
         c.prepareStatement(
             """
-            SELECT i.indexrelid::regclass::text AS idx, array_agg(a.attname) AS cols
+            SELECT array_agg(pg_get_indexdef(i.indexrelid, key.position, false)) AS cols
             FROM pg_index i
             JOIN pg_class t ON t.oid = i.indrelid
-            JOIN unnest(i.indkey) AS k(attnum) ON TRUE
-            JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum
-            WHERE t.relname = ? AND i.indisunique
+            CROSS JOIN LATERAL generate_series(1, i.indnkeyatts) AS key(position)
+            WHERE t.relname = ? AND i.indisunique AND i.indisvalid
             GROUP BY i.indexrelid
             """.trimIndent(),
         ).use { ps ->
