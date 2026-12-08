@@ -38,8 +38,7 @@ import org.junit.BeforeClass
 import org.junit.Test
 import org.mockito.Mockito
 
-/** Real-PostgreSQL proof that restoring an older backup cannot revive a completed withdrawal. */
-class RestoreContinuityReconcilerTest {
+internal abstract class RestoreContinuityTestFixture {
     companion object {
         @BeforeClass
         @JvmStatic
@@ -50,7 +49,7 @@ class RestoreContinuityReconcilerTest {
         fun tearDownClass() = RestoreContinuityFixture.stop()
     }
 
-    private val fixture = RestoreContinuityFixture()
+    protected val fixture = RestoreContinuityFixture()
 
     @Before
     fun installFixtureContext() = fixture.installContext()
@@ -64,37 +63,424 @@ class RestoreContinuityReconcilerTest {
         }
     }
 
-    @Test
-    fun `unsupported checkpoint contracts fail before any recovery mutation`() {
-        for (version in 2 until RestoreContinuityReconciler.CONTRACT_VERSION) {
-            fixture.seedRestoredOlderState()
-            fixture.seedContinuityCheckpoint()
-            bootstrapConnection().use { connection ->
-                connection.prepareStatement("UPDATE chronicle_restore_continuity.checkpoint SET contract_version = ?").use {
-                    it.setInt(1, version)
-                    assertEquals(1, it.executeUpdate())
+    protected fun processWithWorker(orchestrator: DataDeletionOrchestrator, operationId: UUID) {
+        assertEquals("COMPLETED", orchestrator.eraseNow(operationId, fixture.studyId, "fixture-owner").status)
+    }
+
+    protected fun setWithdrawn(withdrawn: Boolean) = bootstrapConnection().use { connection ->
+        connection.prepareStatement(com.openlattice.chronicle.services.studies.StudyService.SET_PARTICIPATION_STATUS_SQL).use {
+            it.setString(1, if (withdrawn) "NOT_ENROLLED" else "ENROLLED")
+            it.setObject(2, fixture.studyId)
+            it.setString(3, fixture.participantId)
+            assertEquals(1, it.executeUpdate())
+        }
+        connection.prepareStatement("UPDATE api_keys SET revoked = ? WHERE key_id = ?").use {
+            it.setBoolean(1, withdrawn)
+            it.setObject(2, fixture.apiKeyId)
+            assertEquals(1, it.executeUpdate())
+        }
+    }
+
+    protected fun insertCompletedPurge(connection: java.sql.Connection, prefix: String) {
+        connection.prepareStatement(
+            """
+            INSERT INTO ${prefix}operations (
+                operation_id, study_id, participant_ref, participant_id, mode, status,
+                requested_by, idempotency_key, registry_version,
+                completed_at, proof_hash
+            ) VALUES (?, ?, 'participant-source-proof', ?, 'COLLECTED_DATA_PURGE', 'COMPLETED',
+                      'fixture', ?, 1, '2026-08-20T12:01:00Z', 'source-proof')
+            """.trimIndent(),
+        ).use {
+            it.setObject(1, fixture.operationId)
+            it.setObject(2, fixture.studyId)
+            it.setString(3, fixture.participantId)
+            it.setObject(4, fixture.requestId)
+            assertEquals(1, it.executeUpdate())
+        }
+        connection.prepareStatement(
+            """
+            INSERT INTO ${prefix}tombstones (
+                operation_id, study_ref, participant_ref, mode, registry_version, completed_at, proof_hash
+            ) VALUES (?, 'study-source-proof', 'participant-source-proof', 'COLLECTED_DATA_PURGE', 1,
+                      '2026-08-20T12:01:00Z', 'source-proof')
+            """.trimIndent(),
+        ).use {
+            it.setObject(1, fixture.operationId)
+            assertEquals(1, it.executeUpdate())
+        }
+    }
+
+    protected fun insertLaterPendingRequest(connection: java.sql.Connection) {
+        connection.prepareStatement(
+            """
+            INSERT INTO chronicle_restore_continuity.deletion_operations (
+                operation_id, study_id, participant_ref, participant_id, mode, status,
+                requested_by, idempotency_key, registry_version
+            ) VALUES (?, ?, 'participant-source-proof', ?, 'COLLECTED_DATA_PURGE', 'QUARANTINED',
+                      'legal-review', ?, 1)
+            """.trimIndent(),
+        ).use {
+            it.setObject(1, fixture.laterOperationId)
+            it.setObject(2, fixture.studyId)
+            it.setString(3, fixture.participantId)
+            it.setObject(4, fixture.laterRequestId)
+            assertEquals(1, it.executeUpdate())
+        }
+    }
+
+
+    protected fun removeFromBackup(vararg tables: String) = bootstrapConnection().use { connection ->
+        for (table in tables) connection.prepareStatement("DELETE FROM $table WHERE study_id = ?").use {
+            it.setObject(1, fixture.studyId)
+            it.executeUpdate()
+        }
+    }
+
+    protected fun assertSkippedAuthorities(checkpointId: UUID, expected: Map<String, Long>) = bootstrapConnection().use { connection ->
+        connection.prepareStatement("SELECT skipped_authority_counts FROM restore_continuity_reconciliations WHERE checkpoint_id = ?").use {
+            it.setObject(1, checkpointId)
+            it.executeQuery().use { rows ->
+                assertTrue(rows.next())
+                val counts = com.geekbeast.mappers.mappers.ObjectMappers.getJsonMapper().readTree(rows.getString(1))
+                assertEquals(expected, counts.properties().filter { entry -> entry.value.asLong() != 0L }
+                    .associate { entry -> entry.key to entry.value.asLong() })
+                assertFalse(rows.next())
+            }
+        }
+    }
+
+    protected fun assertAbsentStudyAuthority(table: String) {
+        fixture.seedRestoredOlderState()
+        bootstrapConnection().use { connection ->
+            fixture.createContinuitySchema(connection)
+            val revision = table == "data_collection_settings_revisions"
+            connection.prepareStatement("""
+                INSERT INTO chronicle_restore_continuity.$table
+                    (study_id, settings_version, setting, study_modules${if (revision) ", issued_at" else ""})
+                VALUES (?, 1, '{"settingsVersion":1,"enabledModules":[],"requiredModules":[]}'::jsonb,
+                        '{}'::jsonb${if (revision) ", now()" else ""})
+            """.trimIndent()).use {
+                it.setObject(1, fixture.studyId); assertEquals(1, it.executeUpdate())
+            }
+            fixture.sealContinuityCheckpoint(connection)
+        }
+        removeFromBackup("studies")
+        val result = requireNotNull(newReconciler().reconcile())
+        assertSkippedAuthorities(result.checkpointId, mapOf(table to 1L))
+        bootstrapConnection().use { connection ->
+            assertEquals(0L, fixture.count(connection, "studies", "study_id", fixture.studyId))
+            assertEquals(0L, fixture.count(connection, "data_collection_settings_revisions", "study_id", fixture.studyId))
+        }
+    }
+
+    protected fun assertAbsentAcknowledgmentSubject(parent: String) {
+        fixture.seedRestoredOlderState()
+        bootstrapConnection().use { fixture.seedCollectionAcknowledgment(it) }
+        captureCheckpointWithRestoreScript()
+        removeFromBackup("participant_collection_acknowledgment", parent)
+        val result = requireNotNull(newReconciler().reconcile())
+        assertSkippedAuthorities(result.checkpointId, mapOf("participant_collection_acknowledgment" to 1L))
+        bootstrapConnection().use { connection ->
+            assertEquals(0L, fixture.count(connection, "participant_collection_acknowledgment", "study_id", fixture.studyId))
+        }
+    }
+
+    protected fun blockToken(): String = bootstrapConnection().use { connection ->
+        connection.prepareStatement("SELECT chronicle_participant_block_token(?::uuid, ?::text)").use { statement ->
+            statement.setObject(1, fixture.studyId)
+            statement.setString(2, fixture.participantId)
+            statement.executeQuery().use { rows -> assertTrue(rows.next()); rows.getString(1) }
+        }
+    }
+
+    protected fun deleteParticipantWithTheWorker(mode: DataDeletionMode = DataDeletionMode.WITHDRAW_AND_ERASE): UUID {
+        if (mode == DataDeletionMode.WITHDRAW_AND_ERASE) bootstrapConnection().use { connection ->
+            connection.prepareStatement(
+                com.openlattice.chronicle.services.studies.StudyService.SET_PARTICIPATION_STATUS_SQL,
+            ).use {
+                it.setString(1, com.openlattice.chronicle.data.ParticipationStatus.NOT_ENROLLED.name)
+                it.setObject(2, fixture.studyId)
+                it.setString(3, fixture.participantId)
+                assertEquals(1, it.executeUpdate())
+            }
+        }
+        val orchestrator = DataDeletionOrchestrator(storageResolver, Mockito.mock(AuditingManager::class.java))
+        val operationId = orchestrator.quarantineParticipant(
+            fixture.studyId, fixture.participantId, mode, "fixture", UUID.randomUUID(),
+        )
+        processWithWorker(orchestrator, operationId)
+        return operationId
+    }
+
+
+    protected fun captureCheckpointWithRestoreScript() =
+        captureCheckpoint(restoreResource("restore-checkpoint-capture.sql"))
+
+    protected fun runRollbackVerificationFromRestoreScript() {
+        val verification = restoreResource("restore-checkpoint-verify.sql")
+        bootstrapConnection().use { connection ->
+            connection.createStatement().use { statement ->
+                // The block opens its own transaction; never return an aborted one to the pool.
+                try {
+                    statement.execute(verification)
+                } catch (error: java.sql.SQLException) {
+                    statement.execute("ROLLBACK")
+                    throw error
                 }
             }
-            val failure = assertThrows(IllegalStateException::class.java) { newReconciler().reconcile() }
-            assertEquals("Unsupported restore continuity checkpoint contract", failure.message)
-            assertTrue(fixture.schemaExists("chronicle_restore_continuity"))
-            bootstrapConnection().use { connection ->
-                assertCheckpointContractVersion(connection, version)
-                assertEquals(1L, fixture.count(connection, "battery_telemetry", "study_id", fixture.studyId))
-            }
-            fixture.cleanFixture()
         }
     }
 
-    private fun assertCheckpointContractVersion(connection: Connection, expected: Int) {
-        connection.createStatement().use { statement ->
-            statement.executeQuery("SELECT contract_version FROM chronicle_restore_continuity.checkpoint").use {
-                assertTrue(it.next())
-                assertEquals(expected, it.getInt(1))
+    protected fun captureCheckpoint(capture: String) {
+        bootstrapConnection().use { connection ->
+            connection.createStatement().use { statement ->
+                // The script revokes from both runtime roles that a self-host cluster always has.
+                statement.execute(
+                    """
+                    DO ${'$'}${'$'} BEGIN
+                        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'chronicle_app') THEN CREATE ROLE chronicle_app; END IF;
+                        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'chronicle_admin') THEN CREATE ROLE chronicle_admin; END IF;
+                    END ${'$'}${'$'}
+                    """.trimIndent(),
+                )
+                statement.execute(capture)
             }
         }
     }
 
+    protected fun restoreBackupTakenBefore(operationId: UUID, participantInBackup: Boolean) {
+        bootstrapConnection().use { connection ->
+            listOf(
+                "data_deletion_audit_outbox", "data_deletion_form_access_revocations",
+                "data_deletion_steps", "data_deletion_tombstones", "data_deletion_operations",
+            ).forEach { table ->
+                connection.prepareStatement("DELETE FROM $table WHERE operation_id = ?").use {
+                    it.setObject(1, operationId)
+                    it.executeUpdate()
+                }
+            }
+            connection.prepareStatement("DELETE FROM erased_device_key_tombstones WHERE key_hash = ?").use {
+                it.setString(1, "restore-hash-${fixture.apiKeyId}")
+                it.executeUpdate()
+            }
+        }
+        if (participantInBackup) fixture.seedRestoredOlderState(includeStudy = false)
+    }
+
+    protected fun seedConflictingPublicTombstone(hash: String) {
+        bootstrapConnection().use { connection ->
+            connection.prepareStatement("""
+                INSERT INTO erased_device_key_tombstones (key_hash, kind, expires_at)
+                VALUES (?, 'STUDY_ERASURE', now() + interval '1 year')
+            """.trimIndent()).use {
+                it.setString(1, hash)
+                assertEquals(1, it.executeUpdate())
+            }
+        }
+    }
+
+    protected fun tombstoneExpiry(): java.time.OffsetDateTime? =
+        bootstrapConnection().use(::readTombstoneExpiry)
+
+    private fun readTombstoneExpiry(connection: Connection): java.time.OffsetDateTime? =
+        connection.prepareStatement("SELECT expires_at FROM erased_device_key_tombstones WHERE key_hash = ?").use {
+            it.setString(1, "restore-hash-${fixture.apiKeyId}")
+            it.executeQuery().use { resultSet ->
+                if (resultSet.next()) resultSet.getObject(1, java.time.OffsetDateTime::class.java) else null
+            }
+        }
+
+    protected fun assertCompletedWithoutIdentifier(connection: Connection, operationId: UUID) {
+        connection.prepareStatement(
+            "SELECT status, participant_id, participant_block_token FROM data_deletion_operations WHERE operation_id = ?",
+        ).use {
+            it.setObject(1, operationId)
+            it.executeQuery().use { resultSet ->
+                assertTrue(resultSet.next())
+                assertEquals("COMPLETED", resultSet.getString(1))
+                assertNull(resultSet.getString(2))
+                assertEquals(blockToken(), resultSet.getString(3))
+            }
+        }
+    }
+
+    protected fun newReconciler(): RestoreContinuityReconciler {
+        val orchestrator = DataDeletionOrchestrator(
+            storageResolver,
+            Mockito.mock(AuditingManager::class.java),
+            Clock.fixed(Instant.parse("2026-08-21T20:00:00Z"), ZoneOffset.UTC),
+        )
+        return RestoreContinuityReconciler(storageResolver, orchestrator)
+    }
+
+    protected fun seedAlreadyProtectedPublicState() {
+        bootstrapConnection().use { connection ->
+            connection.prepareStatement("DELETE FROM battery_telemetry WHERE study_id = ?").use {
+                it.setObject(1, fixture.studyId)
+                assertEquals(1, it.executeUpdate())
+            }
+            connection.prepareStatement(
+                "DELETE FROM study_participants WHERE study_id = ? AND participant_id = ?",
+            ).use {
+                it.setObject(1, fixture.studyId)
+                it.setString(2, fixture.participantId)
+                assertEquals(1, it.executeUpdate())
+            }
+            connection.prepareStatement("UPDATE api_keys SET revoked = true WHERE key_id = ?").use {
+                it.setObject(1, fixture.apiKeyId)
+                assertEquals(1, it.executeUpdate())
+            }
+            connection.prepareStatement(
+                """
+                INSERT INTO mobile_withdrawal_requests (
+                    request_id, api_key_id, study_id, participant_id, random_device_id,
+                    already_withdrawn, created_at
+                ) VALUES (?, ?, ?, ?, ?, false, '2026-08-20T12:00:00Z')
+                """.trimIndent(),
+            ).use {
+                it.setObject(1, fixture.requestId)
+                it.setObject(2, fixture.apiKeyId)
+                it.setObject(3, fixture.studyId)
+                it.setString(4, fixture.participantId)
+                it.setObject(5, fixture.randomDeviceId)
+                assertEquals(1, it.executeUpdate())
+            }
+            seedCompletedWithdrawalProof(connection)
+
+        }
+    }
+
+    private fun seedCompletedWithdrawalProof(connection: Connection) {
+        connection.prepareStatement(
+            """
+            INSERT INTO data_deletion_operations (
+                operation_id, study_id, participant_ref, participant_id, mode, status,
+                requested_by, idempotency_key, registry_version,
+                completed_at, proof_hash
+            ) VALUES (?, ?, 'participant-source-proof', ?, 'WITHDRAW_AND_ERASE', 'COMPLETED',
+                      'mobile-self-withdrawal', ?, 1,
+                      '2026-08-20T12:01:00Z', 'source-proof')
+            """.trimIndent(),
+        ).use {
+            it.setObject(1, fixture.operationId)
+            it.setObject(2, fixture.studyId)
+            it.setString(3, fixture.participantId)
+            it.setObject(4, fixture.requestId)
+            assertEquals(1, it.executeUpdate())
+        }
+        connection.prepareStatement(
+            """
+            INSERT INTO data_deletion_tombstones (
+                operation_id, study_ref, participant_ref, mode, registry_version,
+                completed_at, proof_hash
+            ) VALUES (?, 'study-source-proof', 'participant-source-proof',
+                      'WITHDRAW_AND_ERASE', 1, '2026-08-20T12:01:00Z', 'source-proof')
+            """.trimIndent(),
+        ).use {
+            it.setObject(1, fixture.operationId)
+            assertEquals(1, it.executeUpdate())
+        }
+    }
+
+    protected fun insertRecoveryOperation(
+        connection: Connection,
+        mode: String,
+        status: String,
+        participantId: String?,
+        cancelledBy: String? = null,
+        cancelledAt: String? = null,
+    ) {
+        connection.prepareStatement(
+            """
+            INSERT INTO chronicle_restore_continuity.deletion_operations (
+                operation_id, study_id, participant_ref, participant_id, mode, status,
+                requested_by, idempotency_key, registry_version,
+                completed_at, proof_hash, cancelled_by, cancelled_at
+            ) VALUES (?, ?, ?, ?, ?, ?, 'fixture', ?, 1,
+                      NULL, NULL, ?, ?::timestamptz)
+            """.trimIndent(),
+        ).use {
+            it.setObject(1, fixture.operationId)
+            it.setObject(2, fixture.studyId)
+            it.setString(3, participantId?.let { "participant-source-proof" })
+            it.setString(4, participantId)
+            it.setString(5, mode)
+            it.setString(6, status)
+            it.setObject(7, fixture.requestId)
+            it.setString(8, cancelledBy)
+            it.setString(9, cancelledAt)
+            assertEquals(1, it.executeUpdate())
+        }
+    }
+
+    protected fun seedActiveStudyErasureAccessRevocation(connection: Connection) {
+        connection.prepareStatement(
+            """
+            INSERT INTO participant_form_access_codes (
+                access_code_id, token_hash, study_id, participant_id, form_kind,
+                issuer_type, issued_by, expires_at, revoked_at
+            ) VALUES (?, decode(md5(?), 'hex'), ?, ?, 'APP_USAGE',
+                      'RESEARCHER', 'fixture', now() + interval '1 day', '2026-08-20T12:00:00Z')
+            """.trimIndent(),
+        ).use {
+            it.setObject(1, fixture.accessCodeId)
+            it.setString(2, fixture.accessCodeId.toString())
+            it.setObject(3, fixture.studyId)
+            it.setString(4, fixture.participantId)
+            assertEquals(1, it.executeUpdate())
+        }
+        connection.prepareStatement(
+            """
+            INSERT INTO data_deletion_operations (
+                operation_id, study_id, participant_ref, participant_id, mode, status,
+                requested_by, idempotency_key, registry_version
+            ) VALUES (?, ?, NULL, NULL, 'STUDY_ERASURE', 'QUARANTINED',
+                      'fixture', ?, 1)
+            """.trimIndent(),
+        ).use {
+            it.setObject(1, fixture.operationId)
+            it.setObject(2, fixture.studyId)
+            it.setObject(3, fixture.requestId)
+            assertEquals(1, it.executeUpdate())
+        }
+        connection.prepareStatement(
+            """
+            INSERT INTO data_deletion_form_access_revocations (
+                operation_id, study_id, resource_kind, resource_id,
+                original_revoked_at, revoked_at
+            ) VALUES (?, ?, 'ACCESS_CODE', ?, NULL, '2026-08-20T12:00:00Z')
+            """.trimIndent(),
+        ).use {
+            it.setObject(1, fixture.operationId)
+            it.setObject(2, fixture.studyId)
+            it.setObject(3, fixture.accessCodeId)
+            assertEquals(1, it.executeUpdate())
+        }
+    }
+
+    protected fun apiKeyRevoked(connection: Connection): Boolean =
+        connection.prepareStatement("SELECT revoked FROM api_keys WHERE key_id = ?").use {
+            it.setObject(1, fixture.apiKeyId)
+            it.executeQuery().use { resultSet ->
+                assertTrue(resultSet.next())
+                resultSet.getBoolean(1)
+            }
+        }
+
+    protected fun deletionStatus(connection: Connection): String =
+        connection.prepareStatement("SELECT status FROM data_deletion_operations WHERE operation_id = ?").use {
+            it.setObject(1, fixture.operationId)
+            it.executeQuery().use { resultSet ->
+                assertTrue(resultSet.next())
+                resultSet.getString(1)
+            }
+        }
+
+
+}
+
+internal class RestoreContinuityReconcilerTest : RestoreContinuityTestFixture() {
     @Test
     fun `a signed purge confirmation has one operation and one watermark across retries`() {
         fixture.seedRestoredOlderState()
@@ -212,47 +598,6 @@ class RestoreContinuityReconcilerTest {
     }
 
     @Test
-    fun `restore replays immutable module decisions in their original order`() {
-        fixture.seedRestoredOlderState()
-        val service = com.openlattice.chronicle.services.studies.ParticipantCollectionAcknowledgmentService(storageResolver)
-        val module = com.openlattice.chronicle.collection.AndroidCollectionSource.BATTERY
-        val acceptedId = UUID.randomUUID()
-        val declinedId = UUID.randomUUID()
-        bootstrapConnection().use { connection ->
-            val settings = com.openlattice.chronicle.study.StudySettings(mapOf(
-                com.openlattice.chronicle.study.StudySettingType.DataCollection to
-                    com.openlattice.chronicle.collection.CollectionSettings(android = AndroidCollectionSection(mapOf(
-                        module to com.openlattice.chronicle.collection.AndroidSourceSetting(enabled = true,
-                            required = true))), ios = IosCollectionSection(), settingsVersion = 1)))
-            connection.prepareStatement("UPDATE studies SET settings = ?::jsonb, " +
-                "modules = jsonb_build_object(?::text, '{}'::jsonb) WHERE study_id = ?").use {
-                it.setString(1, com.geekbeast.mappers.mappers.ObjectMappers.getJsonMapper().writeValueAsString(settings))
-                it.setString(2, StudyFeature.CHRONICLE_DATA_COLLECTION.name)
-                it.setObject(3, fixture.studyId); it.executeUpdate()
-            }
-            for ((id, declined) in listOf(acceptedId to false, declinedId to true)) {
-                fixture.seedCollectionAcknowledgment(connection, id, declined)
-            }
-        }
-        assertTrue(service.isCollectionHalted(fixture.studyId, fixture.participantId, fixture.randomDeviceId))
-        captureCheckpointWithRestoreScript()
-        bootstrapConnection().use { connection ->
-            connection.prepareStatement("DELETE FROM participant_collection_acknowledgment WHERE id = ?").use {
-                it.setObject(1, declinedId); assertEquals(1, it.executeUpdate())
-            }
-        }
-        assertFalse(service.isCollectionHalted(fixture.studyId, fixture.participantId, fixture.randomDeviceId))
-        newReconciler().reconcile()
-        assertTrue(service.isCollectionHalted(fixture.studyId, fixture.participantId, fixture.randomDeviceId))
-        assertThrows(com.openlattice.chronicle.services.studies.CollectionHaltedException::class.java) {
-            service.withCollectionUploadRecheck(
-                CollectionUploadRequest(fixture.studyId, fixture.participantId, fixture.randomDeviceId, null, null), setOf(module),
-                allowPartial = false,
-            ) { error("declined module reached write") }
-        }
-    }
-
-    @Test
     fun `older backup preserves manual pause completion and study archive`() {
         fixture.seedRestoredOlderState()
         bootstrapConnection().use { connection ->
@@ -296,6 +641,339 @@ class RestoreContinuityReconcilerTest {
             }
         }
         assertFalse(fixture.schemaExists("chronicle_restore_continuity"))
+    }
+
+    @Test
+    fun `older restore cannot roll back collection authority or resurrect enrollment invitations`() {
+        fixture.seedRestoredOlderState()
+        val staleInvitationId = UUID.randomUUID()
+        bootstrapConnection().use { connection ->
+            connection.prepareStatement(
+                """
+                UPDATE studies
+                SET settings = jsonb_set(
+                    COALESCE(settings, '{}'::jsonb), '{DataCollection}',
+                    '{"settingsVersion":1,"enabledModules":["usage_events"]}'::jsonb, true
+                )
+                WHERE study_id = ?
+                """.trimIndent(),
+            ).use {
+                it.setObject(1, fixture.studyId)
+                assertEquals(1, it.executeUpdate())
+            }
+            fixture.seedEnrollmentInvitation(connection, staleInvitationId)
+
+            fixture.createContinuitySchema(connection)
+            connection.prepareStatement(
+                """
+                INSERT INTO chronicle_restore_continuity.data_collection_settings_revisions
+                    (study_id, settings_version, setting, issued_at)
+                VALUES (?, 2,
+                        '{"settingsVersion":2,"enabledModules":[],"requiredModules":[]}'::jsonb,
+                        '2026-08-20T12:01:00Z')
+                """.trimIndent(),
+            ).use {
+                it.setObject(1, fixture.studyId)
+                assertEquals(1, it.executeUpdate())
+            }
+            connection.prepareStatement(
+                """
+                INSERT INTO chronicle_restore_continuity.published_data_collection_settings
+                    (study_id, settings_version, setting)
+                VALUES (?, 2,
+                        '{"settingsVersion":2,"enabledModules":[],"requiredModules":[]}'::jsonb)
+                """.trimIndent(),
+            ).use {
+                it.setObject(1, fixture.studyId)
+                assertEquals(1, it.executeUpdate())
+            }
+            connection.prepareStatement(
+                """
+                INSERT INTO chronicle_restore_continuity.enrollment_invitations (
+                    access_code_id, token_hash, study_id, participant_id, form_kind,
+                    resource_id, logical_date, issuer_type, issued_by, expires_at,
+                    exchanged_at, revoked_at, created_at, enrollment_attempt_id,
+                    enrollment_source_device_hash, enrollment_random_device_id,
+                    enrollment_manifest_digest, enrollment_request_hash,
+                    enrollment_proposed_key_hash, enrollment_replay_expires_at,
+                    enrollment_settings_version, enrollment_disclosure_version,
+                    enrollment_enabled_modules, enrollment_required_modules
+                ) VALUES (?, decode(md5(?), 'hex'), ?, ?, 'ENROLLMENT', NULL, NULL,
+                          'RESEARCHER', 'fixture', '2026-09-20T12:00:00Z',
+                          '2026-08-20T12:01:30Z', NULL, '2026-08-20T12:00:00Z', ?,
+                          ?, ?, ?, ?, ?, '2026-08-20T12:31:30Z', 2, 'disclosure-v2',
+                          '["usage_events"]'::jsonb, '[]'::jsonb)
+                """.trimIndent(),
+            ).use {
+                it.setObject(1, fixture.accessCodeId)
+                it.setString(2, fixture.accessCodeId.toString())
+                it.setObject(3, fixture.studyId)
+                it.setString(4, fixture.participantId)
+                it.setObject(5, fixture.enrollmentAttemptId)
+                it.setString(6, "1".repeat(64))
+                it.setObject(7, fixture.randomDeviceId)
+                it.setString(8, "2".repeat(64))
+                it.setString(9, "3".repeat(64))
+                it.setString(10, "4".repeat(64))
+                assertEquals(1, it.executeUpdate())
+            }
+            fixture.sealContinuityCheckpoint(connection)
+        }
+
+        val result = newReconciler().reconcile()
+
+        assertNotNull(result)
+        bootstrapConnection().use { connection ->
+            connection.prepareStatement(
+                "SELECT settings -> 'DataCollection' ->> 'settingsVersion' FROM studies WHERE study_id = ?",
+            ).use {
+                it.setObject(1, fixture.studyId)
+                it.executeQuery().use { resultSet ->
+                    assertTrue(resultSet.next())
+                    assertEquals("2", resultSet.getString(1))
+                }
+            }
+            assertEquals(
+                1L,
+                fixture.count(connection, "data_collection_settings_revisions", "settings_version", 2),
+            )
+            connection.prepareStatement(
+                "SELECT exchanged_at, enrollment_attempt_id FROM participant_form_access_codes WHERE access_code_id = ?",
+            ).use {
+                it.setObject(1, fixture.accessCodeId)
+                it.executeQuery().use { resultSet ->
+                    assertTrue(resultSet.next())
+                    assertNotNull(resultSet.getObject("exchanged_at"))
+                    assertEquals(fixture.enrollmentAttemptId, resultSet.getObject("enrollment_attempt_id"))
+                }
+            }
+            connection.prepareStatement(
+                "SELECT revoked_at FROM participant_form_access_codes WHERE access_code_id = ?",
+            ).use {
+                it.setObject(1, staleInvitationId)
+                it.executeQuery().use { resultSet ->
+                    assertTrue(resultSet.next())
+                    assertNotNull(resultSet.getObject(1))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `expired checkpoint key markers override public markers and are swept before checkpoint consumption`() {
+        fixture.seedRestoredOlderState()
+        fixture.seedContinuityCheckpoint()
+        // A pre-V114 backup: the completed erasure retained its revoked device key.
+        seedAlreadyProtectedPublicState()
+        // A source completion with a different exact proof needs canonical replay, even though
+        // the old completed operation was sufficient for V115 to synthesize the key marker.
+        bootstrapConnection().use { connection ->
+            connection.createStatement().use {
+                it.executeUpdate("UPDATE chronicle_restore_continuity.deletion_operations SET proof_hash = 'later-source-proof'")
+                it.executeUpdate("UPDATE chronicle_restore_continuity.deletion_tombstones SET proof_hash = 'later-source-proof'")
+            }
+        }
+        val hash = "restore-hash-${fixture.apiKeyId}"
+        seedConflictingPublicTombstone(hash)
+        val synthesized = tombstoneExpiry()
+        assertNotNull("the public marker has a later expiry", synthesized)
+        bootstrapConnection().use { connection ->
+            connection.prepareStatement(
+                """
+                INSERT INTO chronicle_restore_continuity.erased_device_key_tombstones (key_hash, kind, expires_at)
+                VALUES (?, 'WITHDRAW_AND_ERASE', date_trunc('second', now()) - interval '1 second')
+                """.trimIndent(),
+            ).use {
+                it.setString(1, hash)
+                assertEquals(1, it.executeUpdate())
+            }
+            connection.prepareStatement(
+                """
+                UPDATE chronicle_restore_continuity.checkpoint
+                SET checkpoint_sha256 = ?, erased_device_key_tombstone_count = 1
+                WHERE checkpoint_id = ?
+                """.trimIndent(),
+            ).use {
+                it.setString(1, fixture.checkpointRepository.computeCheckpointSha256(connection))
+                it.setObject(2, fixture.checkpointId)
+                assertEquals(1, it.executeUpdate())
+            }
+        }
+        val original = bootstrapConnection().use { connection ->
+            connection.createStatement().use { statement ->
+                statement.executeQuery(
+                    "SELECT expires_at FROM chronicle_restore_continuity.erased_device_key_tombstones",
+                ).use { resultSet ->
+                    assertTrue(resultSet.next())
+                    resultSet.getObject(1, java.time.OffsetDateTime::class.java)
+                }
+            }
+        }
+        assertTrue(original.isBefore(synthesized))
+
+        val result = newReconciler().reconcile() ?: throw AssertionError("expected a reconciliation result")
+
+        assertEquals(0L, result.alreadyProtectedDeletionCount)
+        assertEquals(1L, result.replayedCompletedDeletionCount)
+        assertNull("expired markers are removed after replay", tombstoneExpiry())
+        assertFalse(fixture.schemaExists("chronicle_restore_continuity"))
+        bootstrapConnection().use { connection ->
+            connection.prepareStatement("SELECT kind FROM erased_device_key_tombstones WHERE key_hash = ?").use {
+                it.setString(1, hash)
+                it.executeQuery().use { resultSet ->
+                    assertFalse("no renewed capability remains", resultSet.next())
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `shared erasure predicate distinguishes every mode and lifecycle status`() {
+        fixture.seedRestoredOlderState()
+        val enrollment = com.openlattice.chronicle.services.enrollment.EnrollmentService(
+            storageResolver, Mockito.mock(com.openlattice.chronicle.ids.HazelcastIdGenerationService::class.java),
+            Mockito.mock(com.openlattice.chronicle.services.candidates.CandidateManager::class.java),
+        )
+        val statuses = listOf("PREVIEW" to false, "CANCELLED" to false, "QUARANTINED" to true,
+            "ERASING" to true, "VERIFYING" to true, "COMPLETED" to true, "FAILED" to true)
+        bootstrapConnection().use { connection ->
+            connection.autoCommit = false
+            try {
+                com.openlattice.chronicle.storage.rls.RLSConnectionCustomizer.setDeletionWorkerContext(connection, true)
+                for (mode in DataDeletionMode.entries) for ((status, active) in statuses) {
+                    val savepoint = connection.setSavepoint()
+                    connection.prepareStatement(
+                        """
+                        INSERT INTO data_deletion_operations (
+                            operation_id, study_id, participant_id, mode, status, requested_by,
+                            idempotency_key, registry_version, cancelled_by, cancelled_at,
+                            worker_lease_token, worker_lease_expires_at
+                        ) VALUES (?, ?, ?, ?, ?, 'fixture', ?, 1, ?, ?, ?,
+                                  CASE WHEN ? THEN now() + interval '1 hour' END)
+                        """.trimIndent(),
+                    ).use { statement ->
+                        statement.setObject(1, UUID.randomUUID())
+                        statement.setObject(2, fixture.studyId)
+                        statement.setString(3, if (mode == DataDeletionMode.STUDY_ERASURE) null else fixture.participantId)
+                        statement.setString(4, mode.name)
+                        statement.setString(5, status)
+                        statement.setObject(6, UUID.randomUUID())
+                        val cancelled = status == "CANCELLED"
+                        statement.setString(7, if (cancelled) "fixture" else null)
+                        statement.setObject(8, if (cancelled) java.time.OffsetDateTime.now() else null)
+                        val leased = status in setOf("ERASING", "VERIFYING")
+                        statement.setObject(9, if (leased) UUID.randomUUID() else null)
+                        statement.setBoolean(10, leased)
+                        assertEquals(1, statement.executeUpdate())
+                    }
+                    connection.prepareStatement(
+                        "SELECT chronicle_has_participant_erasure(?::uuid, ?::text), " +
+                            "chronicle_has_participant_erasure(?::uuid, ?::text), " +
+                            "chronicle_has_participant_erasure(?::uuid, ?::text)",
+                    ).use { statement ->
+                        statement.setObject(1, fixture.studyId)
+                        statement.setString(2, fixture.participantId)
+                        statement.setObject(3, fixture.studyId)
+                        statement.setString(4, "unrelated-participant")
+                        statement.setObject(5, UUID.randomUUID())
+                        statement.setString(6, fixture.participantId)
+                        statement.executeQuery().use { rows ->
+                            assertTrue(rows.next())
+                            assertEquals("$mode/$status", active && mode != DataDeletionMode.COLLECTED_DATA_PURGE, rows.getBoolean(1))
+                            assertEquals("$mode/$status unrelated participant", active && mode == DataDeletionMode.STUDY_ERASURE, rows.getBoolean(2))
+                            assertFalse("$mode/$status unrelated study", rows.getBoolean(3))
+                        }
+                    }
+                    val erased = active && mode != DataDeletionMode.COLLECTED_DATA_PURGE
+                    com.openlattice.chronicle.storage.PinnedPlatformConnection.pinning(
+                        storageResolver.getPlatformStorage(), connection,
+                    ) {
+                        assertEquals("$mode/$status device status",
+                            if (erased) com.openlattice.chronicle.data.ParticipationStatus.ERASED
+                            else com.openlattice.chronicle.data.ParticipationStatus.ENROLLED,
+                            enrollment.getDeviceParticipationStatus(fixture.studyId, fixture.participantId))
+                        val requireReusable = {
+                            com.openlattice.chronicle.storage.ParticipantErasureFence.requireReusable(
+                                connection, fixture.studyId, fixture.participantId,
+                            )
+                        }
+                        if (erased) assertThrows(org.springframework.web.server.ResponseStatusException::class.java) {
+                            requireReusable()
+                        } else requireReusable()
+                    }
+                    connection.rollback(savepoint)
+                    connection.releaseSavepoint(savepoint)
+                }
+            } finally {
+                connection.rollback()
+                connection.autoCommit = true
+            }
+        }
+    }
+}
+
+internal class RestoreContinuityCheckpointTest : RestoreContinuityTestFixture() {
+    @Test
+    fun `unsupported checkpoint contracts fail before any recovery mutation`() {
+        for (version in 2 until RestoreContinuityReconciler.CONTRACT_VERSION) {
+            fixture.seedRestoredOlderState()
+            fixture.seedContinuityCheckpoint()
+            bootstrapConnection().use { connection ->
+                connection.prepareStatement("UPDATE chronicle_restore_continuity.checkpoint SET contract_version = ?").use {
+                    it.setInt(1, version)
+                    assertEquals(1, it.executeUpdate())
+                }
+            }
+            val failure = assertThrows(IllegalStateException::class.java) { newReconciler().reconcile() }
+            assertEquals("Unsupported restore continuity checkpoint contract", failure.message)
+            assertTrue(fixture.schemaExists("chronicle_restore_continuity"))
+            bootstrapConnection().use { connection ->
+                assertCheckpointContractVersion(connection, version)
+                assertEquals(1L, fixture.count(connection, "battery_telemetry", "study_id", fixture.studyId))
+            }
+            fixture.cleanFixture()
+        }
+    }
+
+    @Test
+    fun `restore replays immutable module decisions in their original order`() {
+        fixture.seedRestoredOlderState()
+        val service = com.openlattice.chronicle.services.studies.ParticipantCollectionAcknowledgmentService(storageResolver)
+        val module = com.openlattice.chronicle.collection.AndroidCollectionSource.BATTERY
+        val acceptedId = UUID.randomUUID()
+        val declinedId = UUID.randomUUID()
+        bootstrapConnection().use { connection ->
+            val settings = com.openlattice.chronicle.study.StudySettings(mapOf(
+                com.openlattice.chronicle.study.StudySettingType.DataCollection to
+                    com.openlattice.chronicle.collection.CollectionSettings(android = AndroidCollectionSection(mapOf(
+                        module to com.openlattice.chronicle.collection.AndroidSourceSetting(enabled = true,
+                            required = true))), ios = IosCollectionSection(), settingsVersion = 1)))
+            connection.prepareStatement("UPDATE studies SET settings = ?::jsonb, " +
+                "modules = jsonb_build_object(?::text, '{}'::jsonb) WHERE study_id = ?").use {
+                it.setString(1, com.geekbeast.mappers.mappers.ObjectMappers.getJsonMapper().writeValueAsString(settings))
+                it.setString(2, StudyFeature.CHRONICLE_DATA_COLLECTION.name)
+                it.setObject(3, fixture.studyId); it.executeUpdate()
+            }
+            for ((id, declined) in listOf(acceptedId to false, declinedId to true)) {
+                fixture.seedCollectionAcknowledgment(connection, id, declined)
+            }
+        }
+        assertTrue(service.isCollectionHalted(fixture.studyId, fixture.participantId, fixture.randomDeviceId))
+        captureCheckpointWithRestoreScript()
+        bootstrapConnection().use { connection ->
+            connection.prepareStatement("DELETE FROM participant_collection_acknowledgment WHERE id = ?").use {
+                it.setObject(1, declinedId); assertEquals(1, it.executeUpdate())
+            }
+        }
+        assertFalse(service.isCollectionHalted(fixture.studyId, fixture.participantId, fixture.randomDeviceId))
+        newReconciler().reconcile()
+        assertTrue(service.isCollectionHalted(fixture.studyId, fixture.participantId, fixture.randomDeviceId))
+        assertThrows(com.openlattice.chronicle.services.studies.CollectionHaltedException::class.java) {
+            service.withCollectionUploadRecheck(
+                CollectionUploadRequest(fixture.studyId, fixture.participantId, fixture.randomDeviceId, null, null), setOf(module),
+                allowPartial = false,
+            ) { error("declined module reached write") }
+        }
     }
 
     @Test
@@ -551,7 +1229,9 @@ class RestoreContinuityReconcilerTest {
             assertEquals(1L, fixture.count(connection, "battery_telemetry", "study_id", fixture.studyId))
         }
     }
+}
 
+internal class RestoreContinuityCollectionAuthorityTest : RestoreContinuityTestFixture() {
     @Test
     fun `restore keeps an owner-started erasure resumable across repeated restores`() {
         fixture.seedRestoredOlderState()
@@ -781,123 +1461,9 @@ class RestoreContinuityReconcilerTest {
             }
         }
     }
+}
 
-    @Test
-    fun `older restore cannot roll back collection authority or resurrect enrollment invitations`() {
-        fixture.seedRestoredOlderState()
-        val staleInvitationId = UUID.randomUUID()
-        bootstrapConnection().use { connection ->
-            connection.prepareStatement(
-                """
-                UPDATE studies
-                SET settings = jsonb_set(
-                    COALESCE(settings, '{}'::jsonb), '{DataCollection}',
-                    '{"settingsVersion":1,"enabledModules":["usage_events"]}'::jsonb, true
-                )
-                WHERE study_id = ?
-                """.trimIndent(),
-            ).use {
-                it.setObject(1, fixture.studyId)
-                assertEquals(1, it.executeUpdate())
-            }
-            fixture.seedEnrollmentInvitation(connection, staleInvitationId)
-
-            fixture.createContinuitySchema(connection)
-            connection.prepareStatement(
-                """
-                INSERT INTO chronicle_restore_continuity.data_collection_settings_revisions
-                    (study_id, settings_version, setting, issued_at)
-                VALUES (?, 2,
-                        '{"settingsVersion":2,"enabledModules":[],"requiredModules":[]}'::jsonb,
-                        '2026-08-20T12:01:00Z')
-                """.trimIndent(),
-            ).use {
-                it.setObject(1, fixture.studyId)
-                assertEquals(1, it.executeUpdate())
-            }
-            connection.prepareStatement(
-                """
-                INSERT INTO chronicle_restore_continuity.published_data_collection_settings
-                    (study_id, settings_version, setting)
-                VALUES (?, 2,
-                        '{"settingsVersion":2,"enabledModules":[],"requiredModules":[]}'::jsonb)
-                """.trimIndent(),
-            ).use {
-                it.setObject(1, fixture.studyId)
-                assertEquals(1, it.executeUpdate())
-            }
-            connection.prepareStatement(
-                """
-                INSERT INTO chronicle_restore_continuity.enrollment_invitations (
-                    access_code_id, token_hash, study_id, participant_id, form_kind,
-                    resource_id, logical_date, issuer_type, issued_by, expires_at,
-                    exchanged_at, revoked_at, created_at, enrollment_attempt_id,
-                    enrollment_source_device_hash, enrollment_random_device_id,
-                    enrollment_manifest_digest, enrollment_request_hash,
-                    enrollment_proposed_key_hash, enrollment_replay_expires_at,
-                    enrollment_settings_version, enrollment_disclosure_version,
-                    enrollment_enabled_modules, enrollment_required_modules
-                ) VALUES (?, decode(md5(?), 'hex'), ?, ?, 'ENROLLMENT', NULL, NULL,
-                          'RESEARCHER', 'fixture', '2026-09-20T12:00:00Z',
-                          '2026-08-20T12:01:30Z', NULL, '2026-08-20T12:00:00Z', ?,
-                          ?, ?, ?, ?, ?, '2026-08-20T12:31:30Z', 2, 'disclosure-v2',
-                          '["usage_events"]'::jsonb, '[]'::jsonb)
-                """.trimIndent(),
-            ).use {
-                it.setObject(1, fixture.accessCodeId)
-                it.setString(2, fixture.accessCodeId.toString())
-                it.setObject(3, fixture.studyId)
-                it.setString(4, fixture.participantId)
-                it.setObject(5, fixture.enrollmentAttemptId)
-                it.setString(6, "1".repeat(64))
-                it.setObject(7, fixture.randomDeviceId)
-                it.setString(8, "2".repeat(64))
-                it.setString(9, "3".repeat(64))
-                it.setString(10, "4".repeat(64))
-                assertEquals(1, it.executeUpdate())
-            }
-            fixture.sealContinuityCheckpoint(connection)
-        }
-
-        val result = newReconciler().reconcile()
-
-        assertNotNull(result)
-        bootstrapConnection().use { connection ->
-            connection.prepareStatement(
-                "SELECT settings -> 'DataCollection' ->> 'settingsVersion' FROM studies WHERE study_id = ?",
-            ).use {
-                it.setObject(1, fixture.studyId)
-                it.executeQuery().use { resultSet ->
-                    assertTrue(resultSet.next())
-                    assertEquals("2", resultSet.getString(1))
-                }
-            }
-            assertEquals(
-                1L,
-                fixture.count(connection, "data_collection_settings_revisions", "settings_version", 2),
-            )
-            connection.prepareStatement(
-                "SELECT exchanged_at, enrollment_attempt_id FROM participant_form_access_codes WHERE access_code_id = ?",
-            ).use {
-                it.setObject(1, fixture.accessCodeId)
-                it.executeQuery().use { resultSet ->
-                    assertTrue(resultSet.next())
-                    assertNotNull(resultSet.getObject("exchanged_at"))
-                    assertEquals(fixture.enrollmentAttemptId, resultSet.getObject("enrollment_attempt_id"))
-                }
-            }
-            connection.prepareStatement(
-                "SELECT revoked_at FROM participant_form_access_codes WHERE access_code_id = ?",
-            ).use {
-                it.setObject(1, staleInvitationId)
-                it.executeQuery().use { resultSet ->
-                    assertTrue(resultSet.next())
-                    assertNotNull(resultSet.getObject(1))
-                }
-            }
-        }
-    }
-
+internal class RestoreContinuityErasureTest : RestoreContinuityTestFixture() {
     @Test
     fun `rollback verification accepts a backup that already holds the captured deletion tombstone`() {
         fixture.seedRestoredOlderState()
@@ -957,9 +1523,8 @@ class RestoreContinuityReconcilerTest {
                 com.openlattice.chronicle.services.studies.StudyService.SET_PARTICIPATION_STATUS_SQL,
             ).use {
                 it.setString(1, com.openlattice.chronicle.data.ParticipationStatus.NOT_ENROLLED.name)
-                it.setObject(2, null)
-                it.setObject(3, fixture.studyId)
-                it.setString(4, fixture.participantId)
+                it.setObject(2, fixture.studyId)
+                it.setString(3, fixture.participantId)
                 assertEquals(1, it.executeUpdate())
             }
         }
@@ -1017,21 +1582,6 @@ class RestoreContinuityReconcilerTest {
         }
     }
 
-    private fun setWithdrawn(withdrawn: Boolean) = bootstrapConnection().use { connection ->
-        connection.prepareStatement(com.openlattice.chronicle.services.studies.StudyService.SET_PARTICIPATION_STATUS_SQL).use {
-            it.setString(1, if (withdrawn) "NOT_ENROLLED" else "ENROLLED")
-            it.setObject(2, null)
-            it.setObject(3, fixture.studyId)
-            it.setString(4, fixture.participantId)
-            assertEquals(1, it.executeUpdate())
-        }
-        connection.prepareStatement("UPDATE api_keys SET revoked = ? WHERE key_id = ?").use {
-            it.setBoolean(1, withdrawn)
-            it.setObject(2, fixture.apiKeyId)
-            assertEquals(1, it.executeUpdate())
-        }
-    }
-
     @Test
     fun `erased key tombstones absent from the backup are carried with their original expiry`() {
         bootstrapConnection().use { connection ->
@@ -1059,63 +1609,6 @@ class RestoreContinuityReconcilerTest {
             assertCompletedWithoutIdentifier(connection, operationId)
         }
     }
-
-    /** A completed purge with its tombstone, in the live tables ("data_deletion_") or the checkpoint ones. */
-    private fun insertCompletedPurge(connection: java.sql.Connection, prefix: String) {
-        connection.prepareStatement(
-            """
-            INSERT INTO ${prefix}operations (
-                operation_id, study_id, participant_ref, participant_id, mode, status,
-                requested_by, idempotency_key, registry_version,
-                completed_at, proof_hash
-            ) VALUES (?, ?, 'participant-source-proof', ?, 'COLLECTED_DATA_PURGE', 'COMPLETED',
-                      'fixture', ?, 1, '2026-08-20T12:01:00Z', 'source-proof')
-            """.trimIndent(),
-        ).use {
-            it.setObject(1, fixture.operationId)
-            it.setObject(2, fixture.studyId)
-            it.setString(3, fixture.participantId)
-            it.setObject(4, fixture.requestId)
-            assertEquals(1, it.executeUpdate())
-        }
-        connection.prepareStatement(
-            """
-            INSERT INTO ${prefix}tombstones (
-                operation_id, study_ref, participant_ref, mode, registry_version, completed_at, proof_hash
-            ) VALUES (?, 'study-source-proof', 'participant-source-proof', 'COLLECTED_DATA_PURGE', 1,
-                      '2026-08-20T12:01:00Z', 'source-proof')
-            """.trimIndent(),
-        ).use {
-            it.setObject(1, fixture.operationId)
-            assertEquals(1, it.executeUpdate())
-        }
-    }
-
-    /** After the backup: another deletion request for the same participant, still pending. */
-    private fun insertLaterPendingRequest(connection: java.sql.Connection) {
-        connection.prepareStatement(
-            """
-            INSERT INTO chronicle_restore_continuity.deletion_operations (
-                operation_id, study_id, participant_ref, participant_id, mode, status,
-                requested_by, idempotency_key, registry_version
-            ) VALUES (?, ?, 'participant-source-proof', ?, 'COLLECTED_DATA_PURGE', 'QUARANTINED',
-                      'legal-review', ?, 1)
-            """.trimIndent(),
-        ).use {
-            it.setObject(1, fixture.laterOperationId)
-            it.setObject(2, fixture.studyId)
-            it.setString(3, fixture.participantId)
-            it.setObject(4, fixture.laterRequestId)
-            assertEquals(1, it.executeUpdate())
-        }
-    }
-
-    private fun operationStatus(connection: java.sql.Connection, operationId: UUID): String? =
-        connection.prepareStatement("SELECT status FROM data_deletion_operations WHERE operation_id = ?").use {
-            it.setObject(1, operationId)
-            val resultSet = it.executeQuery() // closed with its statement
-            if (resultSet.next()) resultSet.getString(1) else null
-        }
 
     @Test
     fun `completed purge already in the backup does not conflict with a later pending request`() {
@@ -1228,74 +1721,6 @@ class RestoreContinuityReconcilerTest {
     }
 
     @Test
-    fun `expired checkpoint key markers override public markers and are swept before checkpoint consumption`() {
-        fixture.seedRestoredOlderState()
-        fixture.seedContinuityCheckpoint()
-        // A pre-V114 backup: the completed erasure retained its revoked device key.
-        seedAlreadyProtectedPublicState()
-        // A source completion with a different exact proof needs canonical replay, even though
-        // the old completed operation was sufficient for V115 to synthesize the key marker.
-        bootstrapConnection().use { connection ->
-            connection.createStatement().use {
-                it.executeUpdate("UPDATE chronicle_restore_continuity.deletion_operations SET proof_hash = 'later-source-proof'")
-                it.executeUpdate("UPDATE chronicle_restore_continuity.deletion_tombstones SET proof_hash = 'later-source-proof'")
-            }
-        }
-        val hash = "restore-hash-${fixture.apiKeyId}"
-        seedConflictingPublicTombstone(hash)
-        val synthesized = tombstoneExpiry()
-        assertNotNull("the public marker has a later expiry", synthesized)
-        bootstrapConnection().use { connection ->
-            connection.prepareStatement(
-                """
-                INSERT INTO chronicle_restore_continuity.erased_device_key_tombstones (key_hash, kind, expires_at)
-                VALUES (?, 'WITHDRAW_AND_ERASE', date_trunc('second', now()) - interval '1 second')
-                """.trimIndent(),
-            ).use {
-                it.setString(1, hash)
-                assertEquals(1, it.executeUpdate())
-            }
-            connection.prepareStatement(
-                """
-                UPDATE chronicle_restore_continuity.checkpoint
-                SET checkpoint_sha256 = ?, erased_device_key_tombstone_count = 1
-                WHERE checkpoint_id = ?
-                """.trimIndent(),
-            ).use {
-                it.setString(1, fixture.checkpointRepository.computeCheckpointSha256(connection))
-                it.setObject(2, fixture.checkpointId)
-                assertEquals(1, it.executeUpdate())
-            }
-        }
-        val original = bootstrapConnection().use { connection ->
-            connection.createStatement().use { statement ->
-                statement.executeQuery(
-                    "SELECT expires_at FROM chronicle_restore_continuity.erased_device_key_tombstones",
-                ).use { resultSet ->
-                    assertTrue(resultSet.next())
-                    resultSet.getObject(1, java.time.OffsetDateTime::class.java)
-                }
-            }
-        }
-        assertTrue(original.isBefore(synthesized))
-
-        val result = newReconciler().reconcile() ?: throw AssertionError("expected a reconciliation result")
-
-        assertEquals(0L, result.alreadyProtectedDeletionCount)
-        assertEquals(1L, result.replayedCompletedDeletionCount)
-        assertNull("expired markers are removed after replay", tombstoneExpiry())
-        assertFalse(fixture.schemaExists("chronicle_restore_continuity"))
-        bootstrapConnection().use { connection ->
-            connection.prepareStatement("SELECT kind FROM erased_device_key_tombstones WHERE key_hash = ?").use {
-                it.setString(1, hash)
-                it.executeQuery().use { resultSet ->
-                    assertFalse("no renewed capability remains", resultSet.next())
-                }
-            }
-        }
-    }
-
-    @Test
     fun `participant token function preserves stored identifiers and null semantics`() {
         bootstrapConnection().use { connection ->
             connection.prepareStatement(
@@ -1316,449 +1741,32 @@ class RestoreContinuityReconcilerTest {
             }
         }
     }
+}
 
-    @Test
-    fun `shared erasure predicate distinguishes every mode and lifecycle status`() {
-        fixture.seedRestoredOlderState()
-        val enrollment = com.openlattice.chronicle.services.enrollment.EnrollmentService(
-            storageResolver, Mockito.mock(com.openlattice.chronicle.ids.HazelcastIdGenerationService::class.java),
-            Mockito.mock(com.openlattice.chronicle.services.candidates.CandidateManager::class.java),
-        )
-        val statuses = listOf("PREVIEW" to false, "CANCELLED" to false, "QUARANTINED" to true,
-            "ERASING" to true, "VERIFYING" to true, "COMPLETED" to true, "FAILED" to true)
-        bootstrapConnection().use { connection ->
-            connection.autoCommit = false
-            try {
-                com.openlattice.chronicle.storage.rls.RLSConnectionCustomizer.setDeletionWorkerContext(connection, true)
-                for (mode in DataDeletionMode.entries) for ((status, active) in statuses) {
-                    val savepoint = connection.setSavepoint()
-                    connection.prepareStatement(
-                        """
-                        INSERT INTO data_deletion_operations (
-                            operation_id, study_id, participant_id, mode, status, requested_by,
-                            idempotency_key, registry_version, cancelled_by, cancelled_at,
-                            worker_lease_token, worker_lease_expires_at
-                        ) VALUES (?, ?, ?, ?, ?, 'fixture', ?, 1, ?, ?, ?,
-                                  CASE WHEN ? THEN now() + interval '1 hour' END)
-                        """.trimIndent(),
-                    ).use { statement ->
-                        statement.setObject(1, UUID.randomUUID())
-                        statement.setObject(2, fixture.studyId)
-                        statement.setString(3, if (mode == DataDeletionMode.STUDY_ERASURE) null else fixture.participantId)
-                        statement.setString(4, mode.name)
-                        statement.setString(5, status)
-                        statement.setObject(6, UUID.randomUUID())
-                        val cancelled = status == "CANCELLED"
-                        statement.setString(7, if (cancelled) "fixture" else null)
-                        statement.setObject(8, if (cancelled) java.time.OffsetDateTime.now() else null)
-                        val leased = status in setOf("ERASING", "VERIFYING")
-                        statement.setObject(9, if (leased) UUID.randomUUID() else null)
-                        statement.setBoolean(10, leased)
-                        assertEquals(1, statement.executeUpdate())
-                    }
-                    connection.prepareStatement(
-                        "SELECT chronicle_has_participant_erasure(?::uuid, ?::text), " +
-                            "chronicle_has_participant_erasure(?::uuid, ?::text), " +
-                            "chronicle_has_participant_erasure(?::uuid, ?::text)",
-                    ).use { statement ->
-                        statement.setObject(1, fixture.studyId)
-                        statement.setString(2, fixture.participantId)
-                        statement.setObject(3, fixture.studyId)
-                        statement.setString(4, "unrelated-participant")
-                        statement.setObject(5, UUID.randomUUID())
-                        statement.setString(6, fixture.participantId)
-                        statement.executeQuery().use { rows ->
-                            assertTrue(rows.next())
-                            assertEquals("$mode/$status", active && mode != DataDeletionMode.COLLECTED_DATA_PURGE, rows.getBoolean(1))
-                            assertEquals("$mode/$status unrelated participant", active && mode == DataDeletionMode.STUDY_ERASURE, rows.getBoolean(2))
-                            assertFalse("$mode/$status unrelated study", rows.getBoolean(3))
-                        }
-                    }
-                    val erased = active && mode != DataDeletionMode.COLLECTED_DATA_PURGE
-                    com.openlattice.chronicle.storage.PinnedPlatformConnection.pinning(
-                        storageResolver.getPlatformStorage(), connection,
-                    ) {
-                        assertEquals("$mode/$status device status",
-                            if (erased) com.openlattice.chronicle.data.ParticipationStatus.ERASED
-                            else com.openlattice.chronicle.data.ParticipationStatus.ENROLLED,
-                            enrollment.getDeviceParticipationStatus(fixture.studyId, fixture.participantId))
-                        val requireReusable = {
-                            com.openlattice.chronicle.storage.ParticipantErasureFence.requireReusable(
-                                connection, fixture.studyId, fixture.participantId,
-                            )
-                        }
-                        if (erased) assertThrows(org.springframework.web.server.ResponseStatusException::class.java) {
-                            requireReusable()
-                        } else requireReusable()
-                    }
-                    connection.rollback(savepoint)
-                    connection.releaseSavepoint(savepoint)
-                }
-            } finally {
-                connection.rollback()
-                connection.autoCommit = true
-            }
+private fun hasTablePrivilege(connection: Connection, role: String, privilege: String): Boolean =
+    connection.prepareStatement(
+        "SELECT has_table_privilege(?, 'public.restore_continuity_reconciliations', ?)",
+    ).use {
+        it.setString(1, role)
+        it.setString(2, privilege)
+        it.executeQuery().use { resultSet ->
+            assertTrue(resultSet.next())
+            resultSet.getBoolean(1)
         }
     }
 
-    private fun removeFromBackup(vararg tables: String) = bootstrapConnection().use { connection ->
-        for (table in tables) connection.prepareStatement("DELETE FROM $table WHERE study_id = ?").use {
-            it.setObject(1, fixture.studyId)
-            it.executeUpdate()
-        }
+private fun operationStatus(connection: java.sql.Connection, operationId: UUID): String? =
+    connection.prepareStatement("SELECT status FROM data_deletion_operations WHERE operation_id = ?").use {
+        it.setObject(1, operationId)
+        val resultSet = it.executeQuery() // closed with its statement
+        if (resultSet.next()) resultSet.getString(1) else null
     }
 
-    private fun assertSkippedAuthorities(checkpointId: UUID, expected: Map<String, Long>) = bootstrapConnection().use { connection ->
-        connection.prepareStatement("SELECT skipped_authority_counts FROM restore_continuity_reconciliations WHERE checkpoint_id = ?").use {
-            it.setObject(1, checkpointId)
-            it.executeQuery().use { rows ->
-                assertTrue(rows.next())
-                val counts = com.geekbeast.mappers.mappers.ObjectMappers.getJsonMapper().readTree(rows.getString(1))
-                assertEquals(expected, counts.properties().filter { entry -> entry.value.asLong() != 0L }
-                    .associate { entry -> entry.key to entry.value.asLong() })
-                assertFalse(rows.next())
-            }
+private fun assertCheckpointContractVersion(connection: Connection, expected: Int) {
+    connection.createStatement().use { statement ->
+        statement.executeQuery("SELECT contract_version FROM chronicle_restore_continuity.checkpoint").use {
+            assertTrue(it.next())
+            assertEquals(expected, it.getInt(1))
         }
     }
-
-    private fun assertAbsentStudyAuthority(table: String) {
-        fixture.seedRestoredOlderState()
-        bootstrapConnection().use { connection ->
-            fixture.createContinuitySchema(connection)
-            val revision = table == "data_collection_settings_revisions"
-            connection.prepareStatement("""
-                INSERT INTO chronicle_restore_continuity.$table
-                    (study_id, settings_version, setting, study_modules${if (revision) ", issued_at" else ""})
-                VALUES (?, 1, '{"settingsVersion":1,"enabledModules":[],"requiredModules":[]}'::jsonb,
-                        '{}'::jsonb${if (revision) ", now()" else ""})
-            """.trimIndent()).use {
-                it.setObject(1, fixture.studyId); assertEquals(1, it.executeUpdate())
-            }
-            fixture.sealContinuityCheckpoint(connection)
-        }
-        removeFromBackup("studies")
-        val result = requireNotNull(newReconciler().reconcile())
-        assertSkippedAuthorities(result.checkpointId, mapOf(table to 1L))
-        bootstrapConnection().use { connection ->
-            assertEquals(0L, fixture.count(connection, "studies", "study_id", fixture.studyId))
-            assertEquals(0L, fixture.count(connection, "data_collection_settings_revisions", "study_id", fixture.studyId))
-        }
-    }
-
-    private fun assertAbsentAcknowledgmentSubject(parent: String) {
-        fixture.seedRestoredOlderState()
-        bootstrapConnection().use { fixture.seedCollectionAcknowledgment(it) }
-        captureCheckpointWithRestoreScript()
-        removeFromBackup("participant_collection_acknowledgment", parent)
-        val result = requireNotNull(newReconciler().reconcile())
-        assertSkippedAuthorities(result.checkpointId, mapOf("participant_collection_acknowledgment" to 1L))
-        bootstrapConnection().use { connection ->
-            assertEquals(0L, fixture.count(connection, "participant_collection_acknowledgment", "study_id", fixture.studyId))
-        }
-    }
-
-    private fun blockToken(): String = bootstrapConnection().use { connection ->
-        connection.prepareStatement("SELECT chronicle_participant_block_token(?::uuid, ?::text)").use { statement ->
-            statement.setObject(1, fixture.studyId)
-            statement.setString(2, fixture.participantId)
-            statement.executeQuery().use { rows -> assertTrue(rows.next()); rows.getString(1) }
-        }
-    }
-
-    /** Executes a real quarantine and deletion worker; withdrawal also ends enrollment. */
-    private fun deleteParticipantWithTheWorker(mode: DataDeletionMode = DataDeletionMode.WITHDRAW_AND_ERASE): UUID {
-        if (mode == DataDeletionMode.WITHDRAW_AND_ERASE) bootstrapConnection().use { connection ->
-            connection.prepareStatement(
-                com.openlattice.chronicle.services.studies.StudyService.SET_PARTICIPATION_STATUS_SQL,
-            ).use {
-                it.setString(1, com.openlattice.chronicle.data.ParticipationStatus.NOT_ENROLLED.name)
-                it.setObject(2, null)
-                it.setObject(3, fixture.studyId)
-                it.setString(4, fixture.participantId)
-                assertEquals(1, it.executeUpdate())
-            }
-        }
-        val orchestrator = DataDeletionOrchestrator(storageResolver, Mockito.mock(AuditingManager::class.java))
-        val operationId = orchestrator.quarantineParticipant(
-            fixture.studyId, fixture.participantId, mode, "fixture", UUID.randomUUID(),
-        )
-        processWithWorker(orchestrator, operationId)
-        return operationId
-    }
-
-    private fun processWithWorker(orchestrator: DataDeletionOrchestrator, operationId: UUID) {
-        assertEquals("COMPLETED", orchestrator.eraseNow(operationId, fixture.studyId, "fixture-owner").status)
-    }
-
-    /** Runs selfhost/restore.sh's own checkpoint capture against the current database. */
-    private fun captureCheckpointWithRestoreScript() =
-        captureCheckpoint(restoreResource("restore-checkpoint-capture.sql"))
-
-    /** Runs selfhost/restore.sh's rollback-backup verification, which consumes a fully protected checkpoint. */
-    private fun runRollbackVerificationFromRestoreScript() {
-        val verification = restoreResource("restore-checkpoint-verify.sql")
-        bootstrapConnection().use { connection ->
-            connection.createStatement().use { statement ->
-                // The block opens its own transaction; never return an aborted one to the pool.
-                try {
-                    statement.execute(verification)
-                } catch (error: java.sql.SQLException) {
-                    statement.execute("ROLLBACK")
-                    throw error
-                }
-            }
-        }
-    }
-
-    private fun captureCheckpoint(capture: String) {
-        bootstrapConnection().use { connection ->
-            connection.createStatement().use { statement ->
-                // The script revokes from both runtime roles that a self-host cluster always has.
-                statement.execute(
-                    """
-                    DO ${'$'}${'$'} BEGIN
-                        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'chronicle_app') THEN CREATE ROLE chronicle_app; END IF;
-                        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'chronicle_admin') THEN CREATE ROLE chronicle_admin; END IF;
-                    END ${'$'}${'$'}
-                    """.trimIndent(),
-                )
-                statement.execute(capture)
-            }
-        }
-    }
-
-    /** What restoring a dump taken before [operationId] leaves: no erasure evidence, optionally the subject. */
-    private fun restoreBackupTakenBefore(operationId: UUID, participantInBackup: Boolean) {
-        bootstrapConnection().use { connection ->
-            listOf(
-                "data_deletion_audit_outbox", "data_deletion_form_access_revocations",
-                "data_deletion_steps", "data_deletion_tombstones", "data_deletion_operations",
-            ).forEach { table ->
-                connection.prepareStatement("DELETE FROM $table WHERE operation_id = ?").use {
-                    it.setObject(1, operationId)
-                    it.executeUpdate()
-                }
-            }
-            connection.prepareStatement("DELETE FROM erased_device_key_tombstones WHERE key_hash = ?").use {
-                it.setString(1, "restore-hash-${fixture.apiKeyId}")
-                it.executeUpdate()
-            }
-        }
-        if (participantInBackup) fixture.seedRestoredOlderState(includeStudy = false)
-    }
-
-    private fun seedConflictingPublicTombstone(hash: String) {
-        bootstrapConnection().use { connection ->
-            connection.prepareStatement("""
-                INSERT INTO erased_device_key_tombstones (key_hash, kind, expires_at)
-                VALUES (?, 'STUDY_ERASURE', now() + interval '1 year')
-            """.trimIndent()).use {
-                it.setString(1, hash)
-                assertEquals(1, it.executeUpdate())
-            }
-        }
-    }
-
-    private fun tombstoneExpiry(): java.time.OffsetDateTime? =
-        bootstrapConnection().use { connection ->
-            connection.prepareStatement("SELECT expires_at FROM erased_device_key_tombstones WHERE key_hash = ?").use {
-                it.setString(1, "restore-hash-${fixture.apiKeyId}")
-                it.executeQuery().use { resultSet ->
-                    if (resultSet.next()) resultSet.getObject(1, java.time.OffsetDateTime::class.java) else null
-                }
-            }
-        }
-
-    private fun assertCompletedWithoutIdentifier(connection: Connection, operationId: UUID) {
-        connection.prepareStatement(
-            "SELECT status, participant_id, participant_block_token FROM data_deletion_operations WHERE operation_id = ?",
-        ).use {
-            it.setObject(1, operationId)
-            it.executeQuery().use { resultSet ->
-                assertTrue(resultSet.next())
-                assertEquals("COMPLETED", resultSet.getString(1))
-                assertNull(resultSet.getString(2))
-                assertEquals(blockToken(), resultSet.getString(3))
-            }
-        }
-    }
-
-    private fun newReconciler(): RestoreContinuityReconciler {
-        val orchestrator = DataDeletionOrchestrator(
-            storageResolver,
-            Mockito.mock(AuditingManager::class.java),
-            Clock.fixed(Instant.parse("2026-08-21T20:00:00Z"), ZoneOffset.UTC),
-        )
-        return RestoreContinuityReconciler(storageResolver, orchestrator)
-    }
-
-    private fun seedAlreadyProtectedPublicState() {
-        bootstrapConnection().use { connection ->
-            connection.prepareStatement("DELETE FROM battery_telemetry WHERE study_id = ?").use {
-                it.setObject(1, fixture.studyId)
-                assertEquals(1, it.executeUpdate())
-            }
-            connection.prepareStatement(
-                "DELETE FROM study_participants WHERE study_id = ? AND participant_id = ?",
-            ).use {
-                it.setObject(1, fixture.studyId)
-                it.setString(2, fixture.participantId)
-                assertEquals(1, it.executeUpdate())
-            }
-            connection.prepareStatement("UPDATE api_keys SET revoked = true WHERE key_id = ?").use {
-                it.setObject(1, fixture.apiKeyId)
-                assertEquals(1, it.executeUpdate())
-            }
-            connection.prepareStatement(
-                """
-                INSERT INTO mobile_withdrawal_requests (
-                    request_id, api_key_id, study_id, participant_id, random_device_id,
-                    already_withdrawn, created_at
-                ) VALUES (?, ?, ?, ?, ?, false, '2026-08-20T12:00:00Z')
-                """.trimIndent(),
-            ).use {
-                it.setObject(1, fixture.requestId)
-                it.setObject(2, fixture.apiKeyId)
-                it.setObject(3, fixture.studyId)
-                it.setString(4, fixture.participantId)
-                it.setObject(5, fixture.randomDeviceId)
-                assertEquals(1, it.executeUpdate())
-            }
-            connection.prepareStatement(
-                """
-                INSERT INTO data_deletion_operations (
-                    operation_id, study_id, participant_ref, participant_id, mode, status,
-                    requested_by, idempotency_key, registry_version,
-                    completed_at, proof_hash
-                ) VALUES (?, ?, 'participant-source-proof', ?, 'WITHDRAW_AND_ERASE', 'COMPLETED',
-                          'mobile-self-withdrawal', ?, 1,
-                          '2026-08-20T12:01:00Z', 'source-proof')
-                """.trimIndent(),
-            ).use {
-                it.setObject(1, fixture.operationId)
-                it.setObject(2, fixture.studyId)
-                it.setString(3, fixture.participantId)
-                it.setObject(4, fixture.requestId)
-                assertEquals(1, it.executeUpdate())
-            }
-            connection.prepareStatement(
-                """
-                INSERT INTO data_deletion_tombstones (
-                    operation_id, study_ref, participant_ref, mode, registry_version,
-                    completed_at, proof_hash
-                ) VALUES (?, 'study-source-proof', 'participant-source-proof',
-                          'WITHDRAW_AND_ERASE', 1, '2026-08-20T12:01:00Z', 'source-proof')
-                """.trimIndent(),
-            ).use {
-                it.setObject(1, fixture.operationId)
-                assertEquals(1, it.executeUpdate())
-            }
-        }
-    }
-
-    private fun insertRecoveryOperation(
-        connection: Connection,
-        mode: String,
-        status: String,
-        participantId: String?,
-        cancelledBy: String? = null,
-        cancelledAt: String? = null,
-    ) {
-        connection.prepareStatement(
-            """
-            INSERT INTO chronicle_restore_continuity.deletion_operations (
-                operation_id, study_id, participant_ref, participant_id, mode, status,
-                requested_by, idempotency_key, registry_version,
-                completed_at, proof_hash, cancelled_by, cancelled_at
-            ) VALUES (?, ?, ?, ?, ?, ?, 'fixture', ?, 1,
-                      NULL, NULL, ?, ?::timestamptz)
-            """.trimIndent(),
-        ).use {
-            it.setObject(1, fixture.operationId)
-            it.setObject(2, fixture.studyId)
-            it.setString(3, participantId?.let { "participant-source-proof" })
-            it.setString(4, participantId)
-            it.setString(5, mode)
-            it.setString(6, status)
-            it.setObject(7, fixture.requestId)
-            it.setString(8, cancelledBy)
-            it.setString(9, cancelledAt)
-            assertEquals(1, it.executeUpdate())
-        }
-    }
-
-    private fun seedActiveStudyErasureAccessRevocation(connection: Connection) {
-        connection.prepareStatement(
-            """
-            INSERT INTO participant_form_access_codes (
-                access_code_id, token_hash, study_id, participant_id, form_kind,
-                issuer_type, issued_by, expires_at, revoked_at
-            ) VALUES (?, decode(md5(?), 'hex'), ?, ?, 'APP_USAGE',
-                      'RESEARCHER', 'fixture', now() + interval '1 day', '2026-08-20T12:00:00Z')
-            """.trimIndent(),
-        ).use {
-            it.setObject(1, fixture.accessCodeId)
-            it.setString(2, fixture.accessCodeId.toString())
-            it.setObject(3, fixture.studyId)
-            it.setString(4, fixture.participantId)
-            assertEquals(1, it.executeUpdate())
-        }
-        connection.prepareStatement(
-            """
-            INSERT INTO data_deletion_operations (
-                operation_id, study_id, participant_ref, participant_id, mode, status,
-                requested_by, idempotency_key, registry_version
-            ) VALUES (?, ?, NULL, NULL, 'STUDY_ERASURE', 'QUARANTINED',
-                      'fixture', ?, 1)
-            """.trimIndent(),
-        ).use {
-            it.setObject(1, fixture.operationId)
-            it.setObject(2, fixture.studyId)
-            it.setObject(3, fixture.requestId)
-            assertEquals(1, it.executeUpdate())
-        }
-        connection.prepareStatement(
-            """
-            INSERT INTO data_deletion_form_access_revocations (
-                operation_id, study_id, resource_kind, resource_id,
-                original_revoked_at, revoked_at
-            ) VALUES (?, ?, 'ACCESS_CODE', ?, NULL, '2026-08-20T12:00:00Z')
-            """.trimIndent(),
-        ).use {
-            it.setObject(1, fixture.operationId)
-            it.setObject(2, fixture.studyId)
-            it.setObject(3, fixture.accessCodeId)
-            assertEquals(1, it.executeUpdate())
-        }
-    }
-
-    private fun apiKeyRevoked(connection: Connection): Boolean =
-        connection.prepareStatement("SELECT revoked FROM api_keys WHERE key_id = ?").use {
-            it.setObject(1, fixture.apiKeyId)
-            it.executeQuery().use { resultSet ->
-                assertTrue(resultSet.next())
-                resultSet.getBoolean(1)
-            }
-        }
-
-    private fun deletionStatus(connection: Connection): String =
-        connection.prepareStatement("SELECT status FROM data_deletion_operations WHERE operation_id = ?").use {
-            it.setObject(1, fixture.operationId)
-            it.executeQuery().use { resultSet ->
-                assertTrue(resultSet.next())
-                resultSet.getString(1)
-            }
-        }
-
-    private fun hasTablePrivilege(connection: Connection, role: String, privilege: String): Boolean =
-        connection.prepareStatement(
-            "SELECT has_table_privilege(?, 'public.restore_continuity_reconciliations', ?)",
-        ).use {
-            it.setString(1, role)
-            it.setString(2, privilege)
-            it.executeQuery().use { resultSet ->
-                assertTrue(resultSet.next())
-                resultSet.getBoolean(1)
-            }
-        }
 }

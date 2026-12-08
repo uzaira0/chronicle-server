@@ -7,7 +7,6 @@ import com.openlattice.chronicle.storage.StorageResolver
 import com.openlattice.chronicle.storage.rls.RLSConnectionCustomizer.clearContext
 import com.openlattice.chronicle.storage.rls.RLSConnectionCustomizer.setDeletionWorkerContext
 import com.openlattice.chronicle.util.LogSanitizer
-import com.openlattice.chronicle.util.expirationCutoff
 import com.openlattice.chronicle.util.sqlCause
 import org.slf4j.LoggerFactory
 import java.sql.Connection
@@ -47,83 +46,7 @@ public open class RestoreContinuityReconciler(
             "SELECT pg_advisory_lock(hashtextextended('chronicle-restore-continuity', 0))"
         private const val COORDINATION_UNLOCK_SQL =
             "SELECT pg_advisory_unlock(hashtextextended('chronicle-restore-continuity', 0))"
-        // Subject-bound authority cannot protect a subject absent from the backup. Token/hash
-        // authority and immutable deletion/withdrawal evidence deliberately have no parent filter.
-        private val AUTHORITY_SUBJECTS = run {
-            val study = "EXISTS (SELECT 1 FROM studies parent WHERE parent.study_id = source.study_id)"
-            val participant = "EXISTS (SELECT 1 FROM study_participants parent " +
-                "WHERE parent.study_id = source.study_id AND parent.participant_id = source.participant_id)"
-            mapOf(
-                "data_collection_settings_revisions" to study,
-                "published_data_collection_settings" to study,
-                "archived_studies" to study,
-                "enrollment_invitations" to participant,
-                "restricted_participants" to participant,
-                "withdrawn_participants" to "($participant OR EXISTS (SELECT 1 FROM api_keys parent " +
-                    "WHERE parent.study_id = source.study_id AND parent.participant_id = source.participant_id))",
-                "revoked_api_keys" to "EXISTS (SELECT 1 FROM api_keys parent WHERE parent.key_id = source.key_id)",
-                "participant_collection_acknowledgment" to "$participant AND (source.evidence_api_key_id IS NULL " +
-                    "OR EXISTS (SELECT 1 FROM api_keys parent WHERE parent.key_id = source.evidence_api_key_id " +
-                    "AND parent.study_id = source.study_id AND parent.participant_id = source.participant_id))",
-            )
-        }
-
-        private fun applicableAuthority(table: String): String =
-            "(SELECT source.* FROM chronicle_restore_continuity.$table source WHERE ${AUTHORITY_SUBJECTS.getValue(table)})"
-
-        /**
-         * The applicable rows of a collection table of the checkpoint, as this schema stores them. A checkpoint captured
-         * from a database before V11 ([moduleEra]) holds module-era rows: its acknowledgments, published settings and
-         * enrollment receipts are read through V11's own rules (`chronicle_collection_decision_v3`,
-         * `chronicle_collection_settings_v3`, `chronicle_collection_receipt_v3`) against the restored schema, which V11 has
-         * just migrated, so each row equals what V11 makes of the same row in place. The ledger keeps version 2
-         * revisions as issued, so its rows are read as they are. The checkpoint tables are never changed, so its digest
-         * still holds.
-         */
-        private fun collectionAuthority(table: String, moduleEra: Boolean): String {
-            if (!moduleEra) return applicableAuthority(table)
-            val checkpoint = "chronicle_restore_continuity.$table"
-            val subjects = AUTHORITY_SUBJECTS.getValue(table)
-            return when (table) {
-                "participant_collection_acknowledgment" -> """
-                    (SELECT (jsonb_populate_record(NULL::public.participant_collection_acknowledgment,
-                                to_jsonb(source) || to_jsonb(decided))).*
-                     FROM $checkpoint source
-                     CROSS JOIN LATERAL public.chronicle_collection_decision_v3(source.study_id, source.participant_id,
-                         source.evidence_api_key_id, source.acknowledged_modules, source.declined_modules,
-                         source.unavailable_modules) decided
-                     WHERE $subjects)
-                """.trimIndent()
-                "published_data_collection_settings" -> """
-                    (SELECT (jsonb_populate_record(NULL::$checkpoint, to_jsonb(source)
-                                || jsonb_build_object('setting', public.chronicle_collection_settings_v3(source.setting)))).*
-                     FROM $checkpoint source
-                     WHERE $subjects)
-                """.trimIndent()
-                "enrollment_invitations" -> """
-                    (SELECT (jsonb_populate_record(NULL::$checkpoint, to_jsonb(source) || to_jsonb(translated))).*
-                     FROM $checkpoint source
-                     CROSS JOIN LATERAL public.chronicle_collection_receipt_v3(source.study_id,
-                         source.enrollment_random_device_id, source.enrollment_enabled_modules,
-                         source.enrollment_required_modules) translated
-                     WHERE $subjects)
-                """.trimIndent()
-                else -> applicableAuthority(table)
-            }
-        }
     }
-
-    private fun skippedAuthorityCounts(connection: Connection): String =
-        connection.createStatement().use { statement ->
-            val counts = AUTHORITY_SUBJECTS.keys.joinToString(", ") { table ->
-                "'$table', (SELECT count(*) FROM chronicle_restore_continuity.$table) - " +
-                    "(SELECT count(*) FROM ${applicableAuthority(table)} applicable)"
-            }
-            statement.executeQuery("SELECT jsonb_build_object($counts)::text").use { rows ->
-                check(rows.next())
-                rows.getString(1)
-            }
-        }
 
     internal fun reconcile(): RestoreContinuityResult? {
         if (!checkpointRepository.exists()) return null
@@ -231,89 +154,7 @@ public open class RestoreContinuityReconciler(
             ValidatedRestoreCheckpoint(checkpoint, loadAlreadyProtectedCompletedOperationIds(connection))
         }
 
-    private fun validateCheckpointRelations(connection: Connection) {
-        val invalidRelations = connection.prepareStatement(
-            """
-            SELECT
-                (SELECT count(*)
-                 FROM chronicle_restore_continuity.deletion_tombstones tombstone
-                 LEFT JOIN chronicle_restore_continuity.deletion_operations operation
-                   ON operation.operation_id = tombstone.operation_id
-                 WHERE operation.operation_id IS NULL
-                    OR operation.status <> 'COMPLETED'
-                    OR operation.mode <> tombstone.mode) +
-                (SELECT count(*)
-                 FROM chronicle_restore_continuity.deletion_operations
-                 WHERE mode NOT IN ('COLLECTED_DATA_PURGE', 'WITHDRAW_AND_ERASE', 'STUDY_ERASURE')
-                    OR status NOT IN ('QUARANTINED', 'ERASING', 'VERIFYING', 'COMPLETED', 'FAILED', 'CANCELLED')
-                    OR status = 'PREVIEW'
-                    OR (mode = 'STUDY_ERASURE') <> (participant_block_token IS NULL)
-                    OR participant_block_token IS DISTINCT FROM
-                       COALESCE(chronicle_participant_block_token(study_id, participant_id), participant_block_token)
-                    OR (participant_id IS NULL AND mode <> 'STUDY_ERASURE' AND status <> 'COMPLETED')
-                    OR (status = 'CANCELLED') <> (cancelled_by IS NOT NULL AND cancelled_at IS NOT NULL)) +
-                (SELECT count(*)
-                 FROM chronicle_restore_continuity.deletion_operations operation
-                 LEFT JOIN chronicle_restore_continuity.deletion_tombstones tombstone
-                   ON tombstone.operation_id = operation.operation_id
-                 WHERE (operation.status = 'COMPLETED') <> (tombstone.operation_id IS NOT NULL)
-                    OR (tombstone.operation_id IS NOT NULL AND (
-                        operation.mode <> tombstone.mode
-                        OR operation.registry_version <> tombstone.registry_version
-                        OR operation.completed_at IS DISTINCT FROM tombstone.completed_at
-                        OR operation.proof_hash IS DISTINCT FROM tombstone.proof_hash
-                    )))
-            """.trimIndent(),
-        ).use { statement ->
-            statement.executeQuery().use { resultSet ->
-                check(resultSet.next())
-                resultSet.getLong(1)
-            }
-        }
-        check(invalidRelations == 0L) { "Restore continuity checkpoint contains inconsistent deletion evidence" }
-    }
-
-    private fun loadOperations(): List<RestoredDeletionOperation> =
-        storageResolver.getPlatformStorage().connection.use { connection ->
-            connection.createStatement().use { statement ->
-                statement.executeQuery(
-                    """
-                    SELECT operation.operation_id, operation.study_id,
-                           operation.participant_ref, operation.participant_id,
-                           operation.participant_block_token, operation.mode, operation.status, operation.requested_by,
-                           operation.idempotency_key, operation.started_at,
-                           operation.cancelled_by, operation.cancelled_at,
-                           tombstone.operation_id IS NOT NULL AS has_source_tombstone
-                    FROM chronicle_restore_continuity.deletion_operations operation
-                    LEFT JOIN chronicle_restore_continuity.deletion_tombstones tombstone
-                      ON tombstone.operation_id = operation.operation_id
-                    ORDER BY operation.operation_id
-                    """.trimIndent(),
-                ).use { resultSet ->
-                    buildList {
-                        while (resultSet.next()) {
-                            add(
-                                RestoredDeletionOperation(
-                                    operationId = resultSet.getObject("operation_id", UUID::class.java),
-                                    studyId = resultSet.getObject("study_id", UUID::class.java),
-                                    participantRef = resultSet.getString("participant_ref"),
-                                    participantId = resultSet.getString("participant_id"),
-                                    participantBlockToken = resultSet.getString("participant_block_token"),
-                                    mode = DataDeletionMode.valueOf(resultSet.getString("mode")),
-                                    status = resultSet.getString("status"),
-                                    requestedBy = resultSet.getString("requested_by"),
-                                    idempotencyKey = resultSet.getObject("idempotency_key", UUID::class.java),
-                                    cancelledBy = resultSet.getString("cancelled_by"),
-                                    cancelledAt = resultSet.getObject("cancelled_at", OffsetDateTime::class.java),
-                                    hasSourceTombstone = resultSet.getBoolean("has_source_tombstone"),
-                                    startedAt = resultSet.getObject("started_at", OffsetDateTime::class.java),
-                                ),
-                            )
-                        }
-                    }
-                }
-            }
-        }
+    private fun loadOperations(): List<RestoredDeletionOperation> = loadOperations(storageResolver)
 
     /**
      * Completion clears an operation's participant_id and keeps only its participant_block_token. The
@@ -518,61 +359,8 @@ public open class RestoreContinuityReconciler(
         }
     }
 
-    private fun validatePublicConflicts(operations: List<RestoredDeletionOperation>) {
-        storageResolver.getPlatformStorage().connection.use { connection ->
-            val withdrawalConflicts = connection.createStatement().use { statement ->
-                statement.executeQuery(
-                    """
-                    SELECT count(*)
-                    FROM chronicle_restore_continuity.withdrawal_requests source
-                    JOIN mobile_withdrawal_requests target
-                      ON target.request_id = source.request_id
-                      OR target.api_key_id = source.api_key_id
-                    WHERE target.request_id <> source.request_id
-                       OR target.api_key_id <> source.api_key_id
-                       OR target.study_id <> source.study_id
-                       OR target.participant_id <> source.participant_id
-                       OR target.random_device_id <> source.random_device_id
-                       OR target.already_withdrawn <> source.already_withdrawn
-                       OR target.created_at <> source.created_at
-                    """.trimIndent(),
-                ).use { resultSet ->
-                    check(resultSet.next())
-                    resultSet.getLong(1)
-                }
-            }
-            check(withdrawalConflicts == 0L) { "Restore continuity conflicts with immutable withdrawal evidence" }
-
-            val deletionIdentityConflicts = connection.createStatement().use { statement ->
-                statement.executeQuery(
-                    """
-                    SELECT count(*)
-                    FROM chronicle_restore_continuity.deletion_operations source
-                    JOIN data_deletion_operations target
-                      ON target.operation_id = source.operation_id
-                      OR target.idempotency_key = source.idempotency_key
-                    WHERE target.operation_id <> source.operation_id
-                       OR target.idempotency_key <> source.idempotency_key
-                       OR target.study_id <> source.study_id
-                       OR target.participant_block_token IS DISTINCT FROM source.participant_block_token
-                       OR target.mode <> source.mode
-                    """.trimIndent(),
-                ).use { resultSet ->
-                    check(resultSet.next())
-                    resultSet.getLong(1)
-                }
-            }
-            check(deletionIdentityConflicts == 0L) {
-                "Restore continuity conflicts with an existing deletion identity"
-            }
-
-            val operationIds = operations.map(RestoredDeletionOperation::operationId).toSet()
-            val idempotencyKeys = operations.map(RestoredDeletionOperation::idempotencyKey).toSet()
-            check(operationIds.size == operations.size && idempotencyKeys.size == operations.size) {
-                "Restore continuity contains duplicate deletion identities"
-            }
-        }
-    }
+    private fun validatePublicConflicts(operations: List<RestoredDeletionOperation>) =
+        validatePublicConflicts(storageResolver, operations)
 
     private fun validateAuthorityConflicts(checkpoint: RestoreContinuityCheckpoint) {
         val moduleEra = checkpoint.capturedBeforeSourceIds
@@ -752,95 +540,6 @@ public open class RestoreContinuityReconciler(
         }
     }
 
-    private fun verifyRestoredAuthorities(connection: Connection, moduleEra: Boolean) {
-        val violations = connection.createStatement().use { statement ->
-            statement.executeQuery(
-                """
-                SELECT
-                    (SELECT count(*)
-                     FROM ${applicableAuthority("data_collection_settings_revisions")} source
-                     LEFT JOIN data_collection_settings_revisions target
-                       ON target.study_id = source.study_id
-                      AND target.settings_version = source.settings_version
-                      AND target.setting = source.setting
-                      AND target.study_modules = source.study_modules
-                     WHERE target.study_id IS NULL) +
-                    (SELECT count(*)
-                     FROM ${collectionAuthority("published_data_collection_settings", moduleEra)} source
-                     JOIN studies target ON target.study_id = source.study_id
-                     WHERE target.settings -> 'DataCollection' <> source.setting OR target.modules <> source.study_modules) +
-                    (SELECT count(*)
-                     FROM participant_form_access_codes target
-                     LEFT JOIN ${collectionAuthority("enrollment_invitations", moduleEra)} source
-                       ON source.access_code_id = target.access_code_id
-                      AND source.token_hash = target.token_hash
-                     WHERE target.form_kind = 'ENROLLMENT'
-                       AND source.access_code_id IS NULL
-                       AND target.revoked_at IS NULL) +
-                    (SELECT count(*)
-                    FROM ${collectionAuthority("enrollment_invitations", moduleEra)} source
-                    LEFT JOIN participant_form_access_codes target
-                       ON target.access_code_id = source.access_code_id
-                      AND target.token_hash = source.token_hash
-                     WHERE target.access_code_id IS NULL
-                        OR target.exchanged_at IS DISTINCT FROM source.exchanged_at
-                        OR target.revoked_at IS DISTINCT FROM source.revoked_at
-                        OR target.enrollment_attempt_id IS DISTINCT FROM source.enrollment_attempt_id
-                        OR target.enrollment_request_hash IS DISTINCT FROM source.enrollment_request_hash
-                        OR target.enrollment_proposed_key_hash IS DISTINCT FROM source.enrollment_proposed_key_hash)
-                """.trimIndent(),
-            ).use { resultSet ->
-                check(resultSet.next())
-                resultSet.getLong(1)
-            }
-        }
-        check(violations == 0L) { "Restore continuity security authority could not be proven" }
-    }
-
-    /**
-     * A transaction-consistent dump containing the exact completed operation and tombstone
-     * already proves that erasure committed before that backup snapshot. Avoid replaying years
-     * of historical erasures; active/incomplete operations are always re-armed conservatively.
-     */
-    private fun loadAlreadyProtectedCompletedOperationIds(connection: Connection): Set<UUID> =
-        connection.createStatement().use { statement ->
-            statement.executeQuery(
-                """
-                SELECT source.operation_id
-                FROM chronicle_restore_continuity.deletion_operations source
-                JOIN chronicle_restore_continuity.deletion_tombstones source_tombstone
-                  ON source_tombstone.operation_id = source.operation_id
-                JOIN data_deletion_operations target
-                  ON target.operation_id = source.operation_id
-                 AND target.study_id = source.study_id
-                 AND target.participant_ref IS NOT DISTINCT FROM source.participant_ref
-                 AND target.participant_id IS NOT DISTINCT FROM source.participant_id
-                 AND target.mode = source.mode
-                 AND target.status = 'COMPLETED'
-                 AND target.requested_by = source.requested_by
-                 AND target.idempotency_key = source.idempotency_key
-                 AND target.registry_version = source.registry_version
-                 AND target.completed_at IS NOT DISTINCT FROM source.completed_at
-                 AND target.proof_hash IS NOT DISTINCT FROM source.proof_hash
-                JOIN data_deletion_tombstones target_tombstone
-                  ON target_tombstone.operation_id = source_tombstone.operation_id
-                 AND target_tombstone.study_ref = source_tombstone.study_ref
-                 AND target_tombstone.participant_ref IS NOT DISTINCT FROM source_tombstone.participant_ref
-                 AND target_tombstone.mode = source_tombstone.mode
-                 AND target_tombstone.registry_version = source_tombstone.registry_version
-                 AND target_tombstone.completed_at = source_tombstone.completed_at
-                 AND target_tombstone.proof_hash = source_tombstone.proof_hash
-                WHERE source.status = 'COMPLETED'
-                """.trimIndent(),
-            ).use { resultSet ->
-                buildSet {
-                    while (resultSet.next()) {
-                        add(resultSet.getObject("operation_id", UUID::class.java))
-                    }
-                }
-            }
-        }
-
     private fun applyContainmentAndReceipts() {
         storageResolver.getPlatformStorage().connection.use { connection ->
             withTransaction(connection) {
@@ -868,30 +567,6 @@ public open class RestoreContinuityReconciler(
         }
     }
 
-    private fun verifyWithdrawalReceipts(connection: Connection) {
-        val violations = connection.createStatement().use { statement ->
-            statement.executeQuery(
-                """
-                SELECT count(*)
-                FROM chronicle_restore_continuity.withdrawal_requests source
-                LEFT JOIN mobile_withdrawal_requests target
-                  ON target.request_id = source.request_id
-                 AND target.api_key_id = source.api_key_id
-                 AND target.study_id = source.study_id
-                 AND target.participant_id = source.participant_id
-                 AND target.random_device_id = source.random_device_id
-                 AND target.already_withdrawn = source.already_withdrawn
-                 AND target.created_at = source.created_at
-                WHERE target.request_id IS NULL
-                """.trimIndent(),
-            ).use { resultSet ->
-                check(resultSet.next())
-                resultSet.getLong(1)
-            }
-        }
-        check(violations == 0L) { "Restore continuity withdrawal receipts could not be proven" }
-    }
-
     private fun finalizeReconciliation(
         checkpoint: RestoreContinuityCheckpoint,
         alreadyProtectedDeletionCount: Long,
@@ -906,6 +581,7 @@ public open class RestoreContinuityReconciler(
                 insertReceipt(connection, checkpoint, alreadyProtectedDeletionCount, completedDeletionCount, skippedAuthorities)
                 verifyReceipt(
                     connection,
+                    checkpointRepository,
                     checkpoint,
                     alreadyProtectedDeletionCount,
                     completedDeletionCount,
@@ -917,122 +593,450 @@ public open class RestoreContinuityReconciler(
         }
     }
 
-    private fun insertReceipt(
-        connection: Connection,
-        checkpoint: RestoreContinuityCheckpoint,
-        alreadyProtectedDeletionCount: Long,
-        completedDeletionCount: Long,
-        skippedAuthorities: String,
-    ) {
-        connection.prepareStatement(
-            """
-            INSERT INTO restore_continuity_reconciliations (
-                checkpoint_id, contract_version, source_schema_version,
-                checkpoint_sha256, withdrawal_receipt_count, revoked_api_key_count,
-                withdrawn_participant_count, deletion_operation_count,
-                source_tombstone_count, already_protected_deletion_count,
-                replayed_completed_deletion_count, collection_revision_count,
-                published_collection_settings_count, enrollment_invitation_count,
-                restricted_participant_count, archived_study_count, skipped_authority_counts
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb)
-            ON CONFLICT (checkpoint_id) DO NOTHING
-            """.trimIndent(),
-        ).use { statement ->
-            statement.setObject(1, checkpoint.checkpointId)
-            statement.setInt(2, CONTRACT_VERSION)
-            statement.setString(3, checkpoint.sourceSchemaVersion)
-            statement.setString(4, checkpoint.checkpointSha256)
-            statement.setLong(5, checkpoint.withdrawalReceiptCount)
-            statement.setLong(6, checkpoint.revokedApiKeyCount)
-            statement.setLong(7, checkpoint.withdrawnParticipantCount)
-            statement.setLong(8, checkpoint.deletionOperationCount)
-            statement.setLong(9, checkpoint.sourceTombstoneCount)
-            statement.setLong(10, alreadyProtectedDeletionCount)
-            statement.setLong(11, completedDeletionCount)
-            statement.setLong(12, checkpoint.collectionRevisionCount)
-            statement.setLong(13, checkpoint.publishedCollectionSettingsCount)
-            statement.setLong(14, checkpoint.enrollmentInvitationCount)
-            statement.setLong(15, checkpoint.restrictedParticipantCount)
-            statement.setLong(16, checkpoint.archivedStudyCount)
-            statement.setString(17, skippedAuthorities)
-            statement.executeUpdate()
+}
+
+// Subject-bound authority cannot protect a subject absent from the backup. Token/hash
+// authority and immutable deletion/withdrawal evidence deliberately have no parent filter.
+private val AUTHORITY_SUBJECTS = run {
+    val study = "EXISTS (SELECT 1 FROM studies parent WHERE parent.study_id = source.study_id)"
+    val participant = "EXISTS (SELECT 1 FROM study_participants parent " +
+        "WHERE parent.study_id = source.study_id AND parent.participant_id = source.participant_id)"
+    mapOf(
+        "data_collection_settings_revisions" to study,
+        "published_data_collection_settings" to study,
+        "archived_studies" to study,
+        "enrollment_invitations" to participant,
+        "restricted_participants" to participant,
+        "withdrawn_participants" to "($participant OR EXISTS (SELECT 1 FROM api_keys parent " +
+            "WHERE parent.study_id = source.study_id AND parent.participant_id = source.participant_id))",
+        "revoked_api_keys" to "EXISTS (SELECT 1 FROM api_keys parent WHERE parent.key_id = source.key_id)",
+        "participant_collection_acknowledgment" to "$participant AND (source.evidence_api_key_id IS NULL " +
+            "OR EXISTS (SELECT 1 FROM api_keys parent WHERE parent.key_id = source.evidence_api_key_id " +
+            "AND parent.study_id = source.study_id AND parent.participant_id = source.participant_id))",
+    )
+}
+
+private fun applicableAuthority(table: String): String =
+    "(SELECT source.* FROM chronicle_restore_continuity.$table source WHERE ${AUTHORITY_SUBJECTS.getValue(table)})"
+
+/**
+ * The applicable rows of a collection table of the checkpoint, as this schema stores them. A checkpoint captured
+ * from a database before V11 ([moduleEra]) holds module-era rows: its acknowledgments, published settings and
+ * enrollment receipts are read through V11's own rules (`chronicle_collection_decision_v3`,
+ * `chronicle_collection_settings_v3`, `chronicle_collection_receipt_v3`) against the restored schema, which V11 has
+ * just migrated, so each row equals what V11 makes of the same row in place. The ledger keeps version 2
+ * revisions as issued, so its rows are read as they are. The checkpoint tables are never changed, so its digest
+ * still holds.
+ */
+private fun collectionAuthority(table: String, moduleEra: Boolean): String {
+    if (!moduleEra) return applicableAuthority(table)
+    val checkpoint = "chronicle_restore_continuity.$table"
+    val subjects = AUTHORITY_SUBJECTS.getValue(table)
+    return when (table) {
+        "participant_collection_acknowledgment" -> """
+            (SELECT (jsonb_populate_record(NULL::public.participant_collection_acknowledgment,
+                        to_jsonb(source) || to_jsonb(decided))).*
+             FROM $checkpoint source
+             CROSS JOIN LATERAL public.chronicle_collection_decision_v3(source.study_id, source.participant_id,
+                 source.evidence_api_key_id, source.acknowledged_modules, source.declined_modules,
+                 source.unavailable_modules) decided
+             WHERE $subjects)
+        """.trimIndent()
+        "published_data_collection_settings" -> """
+            (SELECT (jsonb_populate_record(NULL::$checkpoint, to_jsonb(source)
+                        || jsonb_build_object('setting', public.chronicle_collection_settings_v3(source.setting)))).*
+             FROM $checkpoint source
+             WHERE $subjects)
+        """.trimIndent()
+        "enrollment_invitations" -> """
+            (SELECT (jsonb_populate_record(NULL::$checkpoint, to_jsonb(source) || to_jsonb(translated))).*
+             FROM $checkpoint source
+             CROSS JOIN LATERAL public.chronicle_collection_receipt_v3(source.study_id,
+                 source.enrollment_random_device_id, source.enrollment_enabled_modules,
+                 source.enrollment_required_modules) translated
+             WHERE $subjects)
+        """.trimIndent()
+        else -> applicableAuthority(table)
+    }
+}
+
+private fun skippedAuthorityCounts(connection: Connection): String =
+    connection.createStatement().use { statement ->
+        val counts = AUTHORITY_SUBJECTS.keys.joinToString(", ") { table ->
+            "'$table', (SELECT count(*) FROM chronicle_restore_continuity.$table) - " +
+                "(SELECT count(*) FROM ${applicableAuthority(table)} applicable)"
+        }
+        statement.executeQuery("SELECT jsonb_build_object($counts)::text").use { rows ->
+            check(rows.next())
+            rows.getString(1)
         }
     }
 
-    private fun dropRestoredContinuitySchema(connection: Connection) {
-        // Expired checkpoint markers suppress ON CONFLICT renewal during replay only.
-        val cutoff = expirationCutoff()
-        connection.prepareStatement("""
-            DELETE FROM erased_device_key_tombstones target
-            USING chronicle_restore_continuity.erased_device_key_tombstones source
-            WHERE target.key_hash = source.key_hash AND source.expires_at <= LEAST(now(), ?::timestamptz)
-        """.trimIndent()).use {
-            it.setObject(1, cutoff)
-            it.executeUpdate()
+private fun validateCheckpointRelations(connection: Connection) {
+    val invalidRelations = connection.prepareStatement(
+        """
+        SELECT
+            (SELECT count(*)
+             FROM chronicle_restore_continuity.deletion_tombstones tombstone
+             LEFT JOIN chronicle_restore_continuity.deletion_operations operation
+               ON operation.operation_id = tombstone.operation_id
+             WHERE operation.operation_id IS NULL
+                OR operation.status <> 'COMPLETED'
+                OR operation.mode <> tombstone.mode) +
+            (SELECT count(*)
+             FROM chronicle_restore_continuity.deletion_operations
+             WHERE mode NOT IN ('COLLECTED_DATA_PURGE', 'WITHDRAW_AND_ERASE', 'STUDY_ERASURE')
+                OR status NOT IN ('QUARANTINED', 'ERASING', 'VERIFYING', 'COMPLETED', 'FAILED', 'CANCELLED')
+                OR status = 'PREVIEW'
+                OR (mode = 'STUDY_ERASURE') <> (participant_block_token IS NULL)
+                OR participant_block_token IS DISTINCT FROM
+                   COALESCE(chronicle_participant_block_token(study_id, participant_id), participant_block_token)
+                OR (participant_id IS NULL AND mode <> 'STUDY_ERASURE' AND status <> 'COMPLETED')
+                OR (status = 'CANCELLED') <> (cancelled_by IS NOT NULL AND cancelled_at IS NOT NULL)) +
+            (SELECT count(*)
+             FROM chronicle_restore_continuity.deletion_operations operation
+             LEFT JOIN chronicle_restore_continuity.deletion_tombstones tombstone
+               ON tombstone.operation_id = operation.operation_id
+             WHERE (operation.status = 'COMPLETED') <> (tombstone.operation_id IS NOT NULL)
+                OR (tombstone.operation_id IS NOT NULL AND (
+                    operation.mode <> tombstone.mode
+                    OR operation.registry_version <> tombstone.registry_version
+                    OR operation.completed_at IS DISTINCT FROM tombstone.completed_at
+                    OR operation.proof_hash IS DISTINCT FROM tombstone.proof_hash
+                )))
+        """.trimIndent(),
+    ).use { statement ->
+        statement.executeQuery().use { resultSet ->
+            check(resultSet.next())
+            resultSet.getLong(1)
         }
-        connection.prepareStatement("""
-            SELECT count(*) FROM erased_device_key_tombstones target
-            JOIN chronicle_restore_continuity.erased_device_key_tombstones source
-              ON target.key_hash = source.key_hash
-            WHERE source.expires_at <= LEAST(now(), ?::timestamptz)
-        """.trimIndent()).use {
-            it.setObject(1, cutoff)
-            it.executeQuery().use { rows ->
-                check(rows.next() && rows.getLong(1) == 0L) {
-                    "Expired restored credential markers remain after replay"
+    }
+    check(invalidRelations == 0L) { "Restore continuity checkpoint contains inconsistent deletion evidence" }
+}
+
+private fun loadOperations(storageResolver: StorageResolver): List<RestoredDeletionOperation> =
+    storageResolver.getPlatformStorage().connection.use { connection ->
+        connection.createStatement().use { statement ->
+            statement.executeQuery(
+                """
+                SELECT operation.operation_id, operation.study_id,
+                       operation.participant_ref, operation.participant_id,
+                       operation.participant_block_token, operation.mode, operation.status, operation.requested_by,
+                       operation.idempotency_key, operation.started_at,
+                       operation.cancelled_by, operation.cancelled_at,
+                       tombstone.operation_id IS NOT NULL AS has_source_tombstone
+                FROM chronicle_restore_continuity.deletion_operations operation
+                LEFT JOIN chronicle_restore_continuity.deletion_tombstones tombstone
+                  ON tombstone.operation_id = operation.operation_id
+                ORDER BY operation.operation_id
+                """.trimIndent(),
+            ).use { resultSet ->
+                buildList {
+                    while (resultSet.next()) {
+                        add(
+                            RestoredDeletionOperation(
+                                operationId = resultSet.getObject("operation_id", UUID::class.java),
+                                studyId = resultSet.getObject("study_id", UUID::class.java),
+                                participantRef = resultSet.getString("participant_ref"),
+                                participantId = resultSet.getString("participant_id"),
+                                participantBlockToken = resultSet.getString("participant_block_token"),
+                                mode = DataDeletionMode.valueOf(resultSet.getString("mode")),
+                                status = resultSet.getString("status"),
+                                requestedBy = resultSet.getString("requested_by"),
+                                idempotencyKey = resultSet.getObject("idempotency_key", UUID::class.java),
+                                cancelledBy = resultSet.getString("cancelled_by"),
+                                cancelledAt = resultSet.getObject("cancelled_at", OffsetDateTime::class.java),
+                                hasSourceTombstone = resultSet.getBoolean("has_source_tombstone"),
+                                startedAt = resultSet.getObject("started_at", OffsetDateTime::class.java),
+                            ),
+                        )
+                    }
                 }
             }
         }
-        connection.createStatement().use { it.execute("DROP SCHEMA chronicle_restore_continuity CASCADE") }
     }
 
-    private fun verifyReceipt(
-        connection: Connection,
-        checkpoint: RestoreContinuityCheckpoint,
-        alreadyProtectedDeletionCount: Long,
-        completedDeletionCount: Long,
-        skippedAuthorities: String,
-    ) {
-        connection.prepareStatement(
-            """
-            SELECT contract_version, source_schema_version, checkpoint_sha256,
-                   withdrawal_receipt_count, revoked_api_key_count,
-                   withdrawn_participant_count, deletion_operation_count,
-                   source_tombstone_count, already_protected_deletion_count,
-                   replayed_completed_deletion_count, collection_revision_count,
-                   published_collection_settings_count, enrollment_invitation_count,
-                   restricted_participant_count, archived_study_count
-            FROM restore_continuity_reconciliations
-            WHERE checkpoint_id = ? AND skipped_authority_counts = ?::jsonb
-            """.trimIndent(),
-        ).use { statement ->
-            statement.setObject(1, checkpoint.checkpointId)
-            statement.setString(2, skippedAuthorities)
-            statement.executeQuery().use { resultSet ->
-                check(resultSet.next()) { "Restore continuity receipt was not persisted" }
-                checkpointRepository.requireCurrentContract(resultSet.getInt("contract_version"))
-                check(resultSet.getString("source_schema_version") == checkpoint.sourceSchemaVersion)
-                check(resultSet.getString("checkpoint_sha256") == checkpoint.checkpointSha256)
-                check(resultSet.getLong("withdrawal_receipt_count") == checkpoint.withdrawalReceiptCount)
-                check(resultSet.getLong("revoked_api_key_count") == checkpoint.revokedApiKeyCount)
-                check(resultSet.getLong("withdrawn_participant_count") == checkpoint.withdrawnParticipantCount)
-                check(resultSet.getLong("deletion_operation_count") == checkpoint.deletionOperationCount)
-                check(resultSet.getLong("source_tombstone_count") == checkpoint.sourceTombstoneCount)
-                check(resultSet.getLong("collection_revision_count") == checkpoint.collectionRevisionCount)
-                check(
-                    resultSet.getLong("published_collection_settings_count") ==
-                        checkpoint.publishedCollectionSettingsCount,
-                )
-                check(resultSet.getLong("enrollment_invitation_count") == checkpoint.enrollmentInvitationCount)
-                check(resultSet.getLong("restricted_participant_count") == checkpoint.restrictedParticipantCount)
-                check(resultSet.getLong("archived_study_count") == checkpoint.archivedStudyCount)
-                check(
-                    resultSet.getLong("already_protected_deletion_count") ==
-                        alreadyProtectedDeletionCount,
-                )
-                check(resultSet.getLong("replayed_completed_deletion_count") == completedDeletionCount)
-                check(!resultSet.next())
+private fun validatePublicConflicts(storageResolver: StorageResolver, operations: List<RestoredDeletionOperation>) {
+    storageResolver.getPlatformStorage().connection.use { connection ->
+        val withdrawalConflicts = connection.createStatement().use { statement ->
+            statement.executeQuery(
+                """
+                SELECT count(*)
+                FROM chronicle_restore_continuity.withdrawal_requests source
+                JOIN mobile_withdrawal_requests target
+                  ON target.request_id = source.request_id
+                  OR target.api_key_id = source.api_key_id
+                WHERE target.request_id <> source.request_id
+                   OR target.api_key_id <> source.api_key_id
+                   OR target.study_id <> source.study_id
+                   OR target.participant_id <> source.participant_id
+                   OR target.random_device_id <> source.random_device_id
+                   OR target.already_withdrawn <> source.already_withdrawn
+                   OR target.created_at <> source.created_at
+                """.trimIndent(),
+            ).use { resultSet ->
+                check(resultSet.next())
+                resultSet.getLong(1)
             }
+        }
+        check(withdrawalConflicts == 0L) { "Restore continuity conflicts with immutable withdrawal evidence" }
+
+        val deletionIdentityConflicts = connection.createStatement().use { statement ->
+            statement.executeQuery(
+                """
+                SELECT count(*)
+                FROM chronicle_restore_continuity.deletion_operations source
+                JOIN data_deletion_operations target
+                  ON target.operation_id = source.operation_id
+                  OR target.idempotency_key = source.idempotency_key
+                WHERE target.operation_id <> source.operation_id
+                   OR target.idempotency_key <> source.idempotency_key
+                   OR target.study_id <> source.study_id
+                   OR target.participant_block_token IS DISTINCT FROM source.participant_block_token
+                   OR target.mode <> source.mode
+                """.trimIndent(),
+            ).use { resultSet ->
+                check(resultSet.next())
+                resultSet.getLong(1)
+            }
+        }
+        check(deletionIdentityConflicts == 0L) {
+            "Restore continuity conflicts with an existing deletion identity"
+        }
+
+        val operationIds = operations.map(RestoredDeletionOperation::operationId).toSet()
+        val idempotencyKeys = operations.map(RestoredDeletionOperation::idempotencyKey).toSet()
+        check(operationIds.size == operations.size && idempotencyKeys.size == operations.size) {
+            "Restore continuity contains duplicate deletion identities"
+        }
+    }
+}
+
+private fun verifyRestoredAuthorities(connection: Connection, moduleEra: Boolean) {
+    val violations = connection.createStatement().use { statement ->
+        statement.executeQuery(
+            """
+            SELECT
+                (SELECT count(*)
+                 FROM ${applicableAuthority("data_collection_settings_revisions")} source
+                 LEFT JOIN data_collection_settings_revisions target
+                   ON target.study_id = source.study_id
+                  AND target.settings_version = source.settings_version
+                  AND target.setting = source.setting
+                  AND target.study_modules = source.study_modules
+                 WHERE target.study_id IS NULL) +
+                (SELECT count(*)
+                 FROM ${collectionAuthority("published_data_collection_settings", moduleEra)} source
+                 JOIN studies target ON target.study_id = source.study_id
+                 WHERE target.settings -> 'DataCollection' <> source.setting OR target.modules <> source.study_modules) +
+                (SELECT count(*)
+                 FROM participant_form_access_codes target
+                 LEFT JOIN ${collectionAuthority("enrollment_invitations", moduleEra)} source
+                   ON source.access_code_id = target.access_code_id
+                  AND source.token_hash = target.token_hash
+                 WHERE target.form_kind = 'ENROLLMENT'
+                   AND source.access_code_id IS NULL
+                   AND target.revoked_at IS NULL) +
+                (SELECT count(*)
+                FROM ${collectionAuthority("enrollment_invitations", moduleEra)} source
+                LEFT JOIN participant_form_access_codes target
+                   ON target.access_code_id = source.access_code_id
+                  AND target.token_hash = source.token_hash
+                 WHERE target.access_code_id IS NULL
+                    OR target.exchanged_at IS DISTINCT FROM source.exchanged_at
+                    OR target.revoked_at IS DISTINCT FROM source.revoked_at
+                    OR target.enrollment_attempt_id IS DISTINCT FROM source.enrollment_attempt_id
+                    OR target.enrollment_request_hash IS DISTINCT FROM source.enrollment_request_hash
+                    OR target.enrollment_proposed_key_hash IS DISTINCT FROM source.enrollment_proposed_key_hash)
+            """.trimIndent(),
+        ).use { resultSet ->
+            check(resultSet.next())
+            resultSet.getLong(1)
+        }
+    }
+    check(violations == 0L) { "Restore continuity security authority could not be proven" }
+}
+
+/**
+ * A transaction-consistent dump containing the exact completed operation and tombstone
+ * already proves that erasure committed before that backup snapshot. Avoid replaying years
+ * of historical erasures; active/incomplete operations are always re-armed conservatively.
+ */
+private fun loadAlreadyProtectedCompletedOperationIds(connection: Connection): Set<UUID> =
+    connection.createStatement().use { statement ->
+        statement.executeQuery(
+            """
+            SELECT source.operation_id
+            FROM chronicle_restore_continuity.deletion_operations source
+            JOIN chronicle_restore_continuity.deletion_tombstones source_tombstone
+              ON source_tombstone.operation_id = source.operation_id
+            JOIN data_deletion_operations target
+              ON target.operation_id = source.operation_id
+             AND target.study_id = source.study_id
+             AND target.participant_ref IS NOT DISTINCT FROM source.participant_ref
+             AND target.participant_id IS NOT DISTINCT FROM source.participant_id
+             AND target.mode = source.mode
+             AND target.status = 'COMPLETED'
+             AND target.requested_by = source.requested_by
+             AND target.idempotency_key = source.idempotency_key
+             AND target.registry_version = source.registry_version
+             AND target.completed_at IS NOT DISTINCT FROM source.completed_at
+             AND target.proof_hash IS NOT DISTINCT FROM source.proof_hash
+            JOIN data_deletion_tombstones target_tombstone
+              ON target_tombstone.operation_id = source_tombstone.operation_id
+             AND target_tombstone.study_ref = source_tombstone.study_ref
+             AND target_tombstone.participant_ref IS NOT DISTINCT FROM source_tombstone.participant_ref
+             AND target_tombstone.mode = source_tombstone.mode
+             AND target_tombstone.registry_version = source_tombstone.registry_version
+             AND target_tombstone.completed_at = source_tombstone.completed_at
+             AND target_tombstone.proof_hash = source_tombstone.proof_hash
+            WHERE source.status = 'COMPLETED'
+            """.trimIndent(),
+        ).use { resultSet ->
+            buildSet {
+                while (resultSet.next()) {
+                    add(resultSet.getObject("operation_id", UUID::class.java))
+                }
+            }
+        }
+    }
+
+private fun verifyWithdrawalReceipts(connection: Connection) {
+    val violations = connection.createStatement().use { statement ->
+        statement.executeQuery(
+            """
+            SELECT count(*)
+            FROM chronicle_restore_continuity.withdrawal_requests source
+            LEFT JOIN mobile_withdrawal_requests target
+              ON target.request_id = source.request_id
+             AND target.api_key_id = source.api_key_id
+             AND target.study_id = source.study_id
+             AND target.participant_id = source.participant_id
+             AND target.random_device_id = source.random_device_id
+             AND target.already_withdrawn = source.already_withdrawn
+             AND target.created_at = source.created_at
+            WHERE target.request_id IS NULL
+            """.trimIndent(),
+        ).use { resultSet ->
+            check(resultSet.next())
+            resultSet.getLong(1)
+        }
+    }
+    check(violations == 0L) { "Restore continuity withdrawal receipts could not be proven" }
+}
+
+private fun insertReceipt(
+    connection: Connection,
+    checkpoint: RestoreContinuityCheckpoint,
+    alreadyProtectedDeletionCount: Long,
+    completedDeletionCount: Long,
+    skippedAuthorities: String,
+) {
+    connection.prepareStatement(
+        """
+        INSERT INTO restore_continuity_reconciliations (
+            checkpoint_id, contract_version, source_schema_version,
+            checkpoint_sha256, withdrawal_receipt_count, revoked_api_key_count,
+            withdrawn_participant_count, deletion_operation_count,
+            source_tombstone_count, already_protected_deletion_count,
+            replayed_completed_deletion_count, collection_revision_count,
+            published_collection_settings_count, enrollment_invitation_count,
+            restricted_participant_count, archived_study_count, skipped_authority_counts
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb)
+        ON CONFLICT (checkpoint_id) DO NOTHING
+        """.trimIndent(),
+    ).use { statement ->
+        statement.setObject(1, checkpoint.checkpointId)
+        statement.setInt(2, RestoreContinuityReconciler.CONTRACT_VERSION)
+        statement.setString(3, checkpoint.sourceSchemaVersion)
+        statement.setString(4, checkpoint.checkpointSha256)
+        statement.setLong(5, checkpoint.withdrawalReceiptCount)
+        statement.setLong(6, checkpoint.revokedApiKeyCount)
+        statement.setLong(7, checkpoint.withdrawnParticipantCount)
+        statement.setLong(8, checkpoint.deletionOperationCount)
+        statement.setLong(9, checkpoint.sourceTombstoneCount)
+        statement.setLong(10, alreadyProtectedDeletionCount)
+        statement.setLong(11, completedDeletionCount)
+        statement.setLong(12, checkpoint.collectionRevisionCount)
+        statement.setLong(13, checkpoint.publishedCollectionSettingsCount)
+        statement.setLong(14, checkpoint.enrollmentInvitationCount)
+        statement.setLong(15, checkpoint.restrictedParticipantCount)
+        statement.setLong(16, checkpoint.archivedStudyCount)
+        statement.setString(17, skippedAuthorities)
+        statement.executeUpdate()
+    }
+}
+
+private fun dropRestoredContinuitySchema(connection: Connection) {
+    connection.createStatement().use {
+        // Expired checkpoint markers suppress ON CONFLICT renewal during replay only.
+        // They must not become fresh credential tombstones when the replay completes.
+        it.executeUpdate("""
+            DELETE FROM erased_device_key_tombstones target
+            USING chronicle_restore_continuity.erased_device_key_tombstones source
+            WHERE target.key_hash = source.key_hash AND source.expires_at <= now()
+        """.trimIndent())
+        it.executeQuery("""
+            SELECT count(*) FROM erased_device_key_tombstones target
+            JOIN chronicle_restore_continuity.erased_device_key_tombstones source
+              ON target.key_hash = source.key_hash
+            WHERE source.expires_at <= now()
+        """.trimIndent()).use { rows ->
+            check(rows.next() && rows.getLong(1) == 0L) {
+                "Expired restored credential markers remain after replay"
+            }
+        }
+        it.execute("DROP SCHEMA chronicle_restore_continuity CASCADE")
+    }
+}
+
+private fun verifyReceipt(
+    connection: Connection,
+    checkpointRepository: RestoreCheckpointRepository,
+    checkpoint: RestoreContinuityCheckpoint,
+    alreadyProtectedDeletionCount: Long,
+    completedDeletionCount: Long,
+    skippedAuthorities: String,
+) {
+    connection.prepareStatement(
+        """
+        SELECT contract_version, source_schema_version, checkpoint_sha256,
+               withdrawal_receipt_count, revoked_api_key_count,
+               withdrawn_participant_count, deletion_operation_count,
+               source_tombstone_count, already_protected_deletion_count,
+               replayed_completed_deletion_count, collection_revision_count,
+               published_collection_settings_count, enrollment_invitation_count,
+               restricted_participant_count, archived_study_count
+        FROM restore_continuity_reconciliations
+        WHERE checkpoint_id = ? AND skipped_authority_counts = ?::jsonb
+        """.trimIndent(),
+    ).use { statement ->
+        statement.setObject(1, checkpoint.checkpointId)
+        statement.setString(2, skippedAuthorities)
+        statement.executeQuery().use { resultSet ->
+            check(resultSet.next()) { "Restore continuity receipt was not persisted" }
+            checkpointRepository.requireCurrentContract(resultSet.getInt("contract_version"))
+            check(resultSet.getString("source_schema_version") == checkpoint.sourceSchemaVersion)
+            check(resultSet.getString("checkpoint_sha256") == checkpoint.checkpointSha256)
+            check(resultSet.getLong("withdrawal_receipt_count") == checkpoint.withdrawalReceiptCount)
+            check(resultSet.getLong("revoked_api_key_count") == checkpoint.revokedApiKeyCount)
+            check(resultSet.getLong("withdrawn_participant_count") == checkpoint.withdrawnParticipantCount)
+            check(resultSet.getLong("deletion_operation_count") == checkpoint.deletionOperationCount)
+            check(resultSet.getLong("source_tombstone_count") == checkpoint.sourceTombstoneCount)
+            check(resultSet.getLong("collection_revision_count") == checkpoint.collectionRevisionCount)
+            check(
+                resultSet.getLong("published_collection_settings_count") ==
+                    checkpoint.publishedCollectionSettingsCount,
+            )
+            check(resultSet.getLong("enrollment_invitation_count") == checkpoint.enrollmentInvitationCount)
+            check(resultSet.getLong("restricted_participant_count") == checkpoint.restrictedParticipantCount)
+            check(resultSet.getLong("archived_study_count") == checkpoint.archivedStudyCount)
+            check(
+                resultSet.getLong("already_protected_deletion_count") ==
+                    alreadyProtectedDeletionCount,
+            )
+            check(resultSet.getLong("replayed_completed_deletion_count") == completedDeletionCount)
+            check(!resultSet.next())
         }
     }
 }

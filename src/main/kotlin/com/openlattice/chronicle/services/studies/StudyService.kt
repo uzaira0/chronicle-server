@@ -55,7 +55,6 @@ import com.openlattice.chronicle.storage.ChroniclePostgresTables.Companion.STUDI
 import com.openlattice.chronicle.storage.ChroniclePostgresTables.Companion.STUDY_PARTICIPANTS
 import com.openlattice.chronicle.storage.ChroniclePostgresTables.Companion.STUDY_PARTICIPANTS_WITH_WITHDRAWALS
 import com.openlattice.chronicle.storage.DeletionStudyFence
-import com.openlattice.chronicle.storage.captureClockDisputed
 import com.openlattice.chronicle.storage.PinnedPlatformConnection
 import com.openlattice.chronicle.storage.PostgresColumns
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.ACL_KEY
@@ -364,9 +363,7 @@ public open class StudyService(
     hazelcast: HazelcastInstance,
     private val participantStatsCache: ParticipantStatsCache,
     private val webhookService: WebhookService,
-) : StudyManager, AuditingComponent {
-    private val studies = HazelcastMap.STUDIES.getMap(hazelcast)
-    private val quarantineAwareStudies = QuarantineAwareStudyCache(studies, StudyDeletionGuard(storageResolver))
+) : StudyQueries(storageResolver, studyLimitsMgr, hazelcast, participantStatsCache), AuditingComponent {
 
     @Inject
     @org.springframework.context.annotation.Lazy
@@ -595,8 +592,7 @@ public open class StudyService(
          */
         internal val SET_PARTICIPATION_STATUS_SQL = """
             UPDATE ${STUDY_PARTICIPANTS.name}
-            SET ${PARTICIPATION_STATUS.name} = ?,
-                capture_clock_dispute_event_id = coalesce(capture_clock_dispute_event_id, ?)
+            SET ${PARTICIPATION_STATUS.name} = ?
             WHERE ${STUDY_ID.name} = ? AND ${PARTICIPANT_ID.name} = ?
         """.trimIndent()
 
@@ -764,32 +760,6 @@ public open class StudyService(
         }
     }
 
-    override fun getStudy(studyId: UUID): Study {
-        return quarantineAwareStudies.get(studyId)
-            ?: throw NoSuchElementException("No study found for id $studyId")
-    }
-
-    override fun getStudies(studyIds: Collection<UUID>): Iterable<Study> {
-        return quarantineAwareStudies.getAll(studyIds)
-//        return BasePostgresIterable(
-//            PreparedStatementHolderSupplier(storageResolver.getPlatformStorage(), GET_STUDIES_SQL, 256) { ps ->
-//                val pgStudyIds = PostgresArrays.createUuidArray(ps.connection, studyIds)
-//                ps.setArray(1, pgStudyIds)
-//                ps.executeQuery()
-//            }
-//        ) { ResultSetAdapters.study(it) }
-    }
-
-    override fun getOrgStudies(organizationId: UUID, limit: Int, offset: Int): List<Study> =
-        BasePostgresIterable(
-            StreamingReadTransaction(storageResolver.getPlatformStorage(), GET_ORG_STUDIES_SQL, 256) { ps ->
-                ps.setObject(1, Principals.getCurrentUser().id)
-                ps.setObject(2, organizationId)
-                ps.setInt(3, limit)
-                ps.setInt(4, offset)
-            }
-        ) { ResultSetAdapters.study(it) }.toList()
-
     override fun updateStudy(connection: Connection, studyId: UUID, study: StudyUpdate) {
         connection.prepareStatement(UPDATE_STUDY_SQL).use { ps ->
             ps.setString(1, study.title)
@@ -840,7 +810,7 @@ public open class StudyService(
                 .transaction { conn ->
                     DeletionStudyFence.shared(conn, studyId)
                     loadLockedStudySettings(conn, studyId)
-                    if (!studyHasExpired(conn, studyId) || captureClockDisputed(conn)) return@transaction 0
+                    if (!studyHasExpired(conn, studyId)) return@transaction 0
                     conn.prepareStatement(PAUSE_ENROLLED_PARTICIPANTS_SQL).use { statement ->
                         statement.setObject(1, studyId)
                         statement.executeUpdate()
@@ -918,13 +888,10 @@ public open class StudyService(
             LogSanitizer.stableFingerprint(participantId, "participant"),
         )
         DeletionStudyFence.shared(connection, studyId)
-        val dispute = captureClockDisputed(connection)
-        val eventId = UUID.randomUUID()
         connection.prepareStatement(SET_PARTICIPATION_STATUS_SQL).use { ps ->
             ps.setString(1, participationStatus.name)
-            ps.setObject(2, eventId.takeIf { dispute })
-            ps.setObject(3, studyId)
-            ps.setString(4, participantId)
+            ps.setObject(2, studyId)
+            ps.setString(3, participantId)
             ps.executeUpdate()
         }
         return AuditableEvent(
@@ -938,16 +905,9 @@ public open class StudyService(
                 previousStatus?.let { put("oldStatus", it) }
                 put("newStatus", participationStatus.name)
                 put("participantRef", AuditService.participantReference(participantId))
-                if (dispute) put("captureClockDisputed", true)
             },
-            eventId = eventId,
         )
     }
-
-    override fun getParticipantAnnotations(studyId: UUID, participantId: String): String? =
-        storageResolver.getPlatformStorage().connection.use { connection ->
-            StudySnapshotRepository(connection).loadLockedParticipantAnnotations(studyId, participantId)
-        }
 
     override fun updateParticipantAnnotations(
         studyId: UUID,
@@ -1066,13 +1026,6 @@ public open class StudyService(
         return candidateId
     }
 
-    override fun refreshStudyCache(studyIds: Set<UUID>) {
-        // Evict stale entries — the next read will trigger a MapStore load on-demand.
-        // Using loadAll() here caused a 2-second blocking sleep in
-        // Hazelcast's MapProxySupport.waitUntilLoaded() which polls with Thread.sleep().
-        studyIds.forEach { studies.evict(it) }
-    }
-
     override fun deleteStudies(connection: Connection, studyIds: Collection<UUID>): Int {
         return connection.prepareStatement(DELETE_STUDIES_SQL).use { ps ->
             val pgStudyIds = PostgresArrays.createUuidArray(ps.connection, studyIds)
@@ -1142,10 +1095,70 @@ public open class StudyService(
         return settings.filterKeys { it in visibleStudyIds }
     }
 
+    override fun getStudyId(studyId: UUID): UUID? {
+        val resolvedStudyId = storageResolver.getPlatformStorage().connection.use { connection ->
+            connection.prepareStatement(SELECT_STUDY_ID_SQL).use { statement ->
+                statement.setObject(1, studyId)
+                statement.executeQuery().use { rows -> if (rows.next()) ResultSetAdapters.studyId(rows) else null }
+            }
+        }
+        return resolvedStudyId?.takeIf(quarantineAwareStudies::isVisible)
+    }
+
+}
+
+/** Study reads, visibility checks and cache updates share the same Hazelcast study map. */
+public abstract class StudyQueries protected constructor(
+    private val storageResolver: StorageResolver,
+    private val studyLimitsMgr: StudyLimitsManager,
+    hazelcast: HazelcastInstance,
+    private val participantStatsCache: ParticipantStatsCache,
+) : StudyManager {
+    private val studies = HazelcastMap.STUDIES.getMap(hazelcast)
+    internal val quarantineAwareStudies = QuarantineAwareStudyCache(studies, StudyDeletionGuard(storageResolver))
+
+    override fun getStudy(studyId: UUID): Study {
+        return quarantineAwareStudies.get(studyId)
+            ?: throw NoSuchElementException("No study found for id $studyId")
+    }
+
+    override fun getStudies(studyIds: Collection<UUID>): Iterable<Study> {
+        return quarantineAwareStudies.getAll(studyIds)
+//        return BasePostgresIterable(
+//            PreparedStatementHolderSupplier(storageResolver.getPlatformStorage(), GET_STUDIES_SQL, 256) { ps ->
+//                val pgStudyIds = PostgresArrays.createUuidArray(ps.connection, studyIds)
+//                ps.setArray(1, pgStudyIds)
+//                ps.executeQuery()
+//            }
+//        ) { ResultSetAdapters.study(it) }
+    }
+
+    override fun getOrgStudies(organizationId: UUID, limit: Int, offset: Int): List<Study> =
+        BasePostgresIterable(
+            StreamingReadTransaction(storageResolver.getPlatformStorage(), StudyService.GET_ORG_STUDIES_SQL, 256) { ps ->
+                ps.setObject(1, Principals.getCurrentUser().id)
+                ps.setObject(2, organizationId)
+                ps.setInt(3, limit)
+                ps.setInt(4, offset)
+            }
+        ) { ResultSetAdapters.study(it) }.toList()
+
+    override fun getParticipantAnnotations(studyId: UUID, participantId: String): String? =
+        storageResolver.getPlatformStorage().connection.use { connection ->
+            StudySnapshotRepository(connection).loadLockedParticipantAnnotations(studyId, participantId)
+        }
+
+    override fun refreshStudyCache(studyIds: Set<UUID>) {
+        // Evict stale entries — the next read will trigger a MapStore load on-demand.
+        // Using loadAll() here caused a 2-second blocking sleep in
+        // Hazelcast's MapProxySupport.waitUntilLoaded() which polls with Thread.sleep().
+        studyIds.forEach { studies.evict(it) }
+    }
+
     override fun getStudyParticipantStats(studyId: UUID, limit: Int, offset: Int): Map<String, ParticipantStats> {
         val hds = storageResolver.getPlatformStorage()
         return BasePostgresIterable(
-            PreparedStatementHolderSupplier(hds, GET_STUDY_PARTICIPANT_STATS) { ps ->
+            PreparedStatementHolderSupplier(hds, StudyService.GET_STUDY_PARTICIPANT_STATS) { ps ->
                 ps.setObject(1, studyId)
                 ps.setInt(2, limit)
                 ps.setInt(3, offset)
@@ -1197,7 +1210,7 @@ public open class StudyService(
         val hds = storage.dataSource
         ensureVanilla(flavor)
         return BasePostgresIterable(
-            PreparedStatementHolderSupplier(hds, SELECT_STUDY_PARTICIPANTS_SQL) { ps ->
+            PreparedStatementHolderSupplier(hds, StudyService.SELECT_STUDY_PARTICIPANTS_SQL) { ps ->
                 ps.setObject(1, studyId)
                 ps.setInt(2, limit)
                 ps.setInt(3, offset)
@@ -1205,22 +1218,12 @@ public open class StudyService(
         ) { ResultSetAdapters.participant(it) }
     }
 
-    override fun getStudyId(studyId: UUID): UUID? {
-        val resolvedStudyId = storageResolver.getPlatformStorage().connection.use { connection ->
-            connection.prepareStatement(SELECT_STUDY_ID_SQL).use { statement ->
-                statement.setObject(1, studyId)
-                statement.executeQuery().use { rows -> if (rows.next()) ResultSetAdapters.studyId(rows) else null }
-            }
-        }
-        return resolvedStudyId?.takeIf(quarantineAwareStudies::isVisible)
-    }
-
     override fun getAllStudyIds(): Iterable<UUID> {
         val hds = storageResolver.getDefaultPlatformStorage().dataSource
         val studyIds = BasePostgresIterable(
             StreamingReadTransaction(
                 hds,
-                LOAD_STUDY_IDS,
+                StudyService.LOAD_STUDY_IDS,
                 fetchSize = 65536
             )
         ) { ResultSetAdapters.studyId(it) }.toList()
@@ -1231,7 +1234,7 @@ public open class StudyService(
         return getStudyId(studyId) != null
     }
 
-    private fun requireStudyVisible(studyId: UUID) {
+    protected fun requireStudyVisible(studyId: UUID) {
         if (!quarantineAwareStudies.isVisible(studyId)) {
             throw NoSuchElementException("No study found for id $studyId")
         }
