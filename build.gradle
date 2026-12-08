@@ -183,7 +183,6 @@ tasks.withType(Javadoc) {
 
 spotbugsMain {
     ignoreFailures = false
-    excludeFilter = file("config/spotbugs-main-exclude.xml")
     reports {
         // XML emitted (machine-readable) so findings are auditable, not just an HTML
         // page. A high-confidence production finding fails CI.
@@ -319,6 +318,8 @@ def androidReplayClass = '**/AndroidReplayTest*.class'
 test {
     exclude uploadBodyLimitEdgeClass
     exclude androidReplayClass
+    // JUnit's enclosing runner owns these cases and their shared migrated database.
+    exclude '**/FlywayMigrationCorpusTest$*.class'
     // The Playwright harness exposes one endpoint, and captureJfr writes one recording.
     if (System.getProperty('chronicle.playwright.backend') != 'true' && !project.hasProperty('captureJfr')) {
         def processors = Runtime.runtime.availableProcessors()

@@ -15,11 +15,6 @@
         <Method name="setUp"/>
         <Bug pattern="RCN_REDUNDANT_NULLCHECK_WOULD_HAVE_BEEN_A_NPE"/>
     </Match>
-    <Match>
-        <Class name="com.openlattice.chronicle.controllers.ChronicleServerExceptionHandlerLogRedactionTest"/>
-        <Method name="attachAppender"/>
-        <Bug pattern="RCN_REDUNDANT_NULLCHECK_WOULD_HAVE_BEEN_A_NPE"/>
-    </Match>
 
     <!-- Intentional JUnit ::field.isInitialized cleanup guards. -->
     <Match>
@@ -45,20 +40,6 @@
          repository migration/query builders; no request or external input reaches this test. -->
     <Match>
         <Class name="com.openlattice.chronicle.services.delete.RestoreContinuityReconcilerTest"/>
-        <Method name="a tombstone V115 synthesized at restore takes the checkpoint's kind and original expiry"/>
-        <Bug pattern="SQL_NONCONSTANT_STRING_PASSED_TO_EXECUTE"/>
-    </Match>
-    <!-- In-process PostgreSQL fixture SQL: identifiers are fixture UUIDs or trusted
-         repository migration/query builders; no request or external input reaches this test. -->
-    <Match>
-        <Class name="com.openlattice.chronicle.services.delete.RestoreContinuityReconcilerTest"/>
-        <Method name="expired checkpoint key markers override V115 and are swept before checkpoint consumption"/>
-        <Bug pattern="SQL_NONCONSTANT_STRING_PASSED_TO_EXECUTE"/>
-    </Match>
-    <!-- In-process PostgreSQL fixture SQL: identifiers are fixture UUIDs or trusted
-         repository migration/query builders; no request or external input reaches this test. -->
-    <Match>
-        <Class name="com.openlattice.chronicle.services.delete.RestoreContinuityReconcilerTest"/>
         <Method name="older backup preserves manual pause completion and study archive"/>
         <Bug pattern="SQL_NONCONSTANT_STRING_PASSED_TO_EXECUTE"/>
     </Match>
@@ -66,28 +47,7 @@
          repository migration/query builders; no request or external input reaches this test. -->
     <Match>
         <Class name="com.openlattice.chronicle.services.delete.ServerSweepConcurrencyTest"/>
-        <Method name="accessCodeExchangeTakesDeletionFenceBeforeCodeRow"/>
-        <Bug pattern="SQL_NONCONSTANT_STRING_PASSED_TO_EXECUTE"/>
-    </Match>
-    <!-- In-process PostgreSQL fixture SQL: identifiers are fixture UUIDs or trusted
-         repository migration/query builders; no request or external input reaches this test. -->
-    <Match>
-        <Class name="com.openlattice.chronicle.services.delete.ServerSweepConcurrencyTest"/>
         <Method name="collectionGuardTakesDeletionFenceBeforeStudyRow$lambda$0$0"/>
-        <Bug pattern="SQL_NONCONSTANT_STRING_PASSED_TO_EXECUTE"/>
-    </Match>
-    <!-- In-process PostgreSQL fixture SQL: identifiers are fixture UUIDs or trusted
-         repository migration/query builders; no request or external input reaches this test. -->
-    <Match>
-        <Class name="com.openlattice.chronicle.services.delete.StudyErasureFinalizerConcurrencyTest"/>
-        <Method name="queued study finalizer and another study drain follow one table lock order"/>
-        <Bug pattern="SQL_NONCONSTANT_STRING_PASSED_TO_EXECUTE"/>
-    </Match>
-    <!-- In-process PostgreSQL fixture SQL: identifiers are fixture UUIDs or trusted
-         repository migration/query builders; no request or external input reaches this test. -->
-    <Match>
-        <Class name="com.openlattice.chronicle.services.notifications.ResearcherNotificationScopeTest"/>
-        <Method name="participant identity in a researcher message is scoped deleted and fenced on withdrawal"/>
         <Bug pattern="SQL_NONCONSTANT_STRING_PASSED_TO_EXECUTE"/>
     </Match>
     <!-- In-process PostgreSQL fixture SQL: identifiers are fixture UUIDs or trusted
@@ -118,101 +78,17 @@
         <Method name="drainCensusFencesAtMostOneBatchOfEligibleStudies"/>
         <Bug pattern="SQL_NONCONSTANT_STRING_PASSED_TO_EXECUTE"/>
     </Match>
-    <!-- In-process PostgreSQL fixture SQL: identifiers are fixture UUIDs or trusted
-         repository migration/query builders; no request or external input reaches this test. -->
-    <Match>
-        <Class name="com.openlattice.chronicle.storage.UsageEventTimestampContractTest"/>
-        <Method name="nullAndEmptyActivityClassesEachRetainOneRetry"/>
-        <Bug pattern="SQL_NONCONSTANT_STRING_PASSED_TO_EXECUTE"/>
-    </Match>
-    <!-- In-process PostgreSQL fixture SQL: identifiers are fixture UUIDs or trusted
-         repository migration/query builders; no request or external input reaches this test. -->
-    <Match>
-        <Class name="com.openlattice.chronicle.storage.UsageEventTimestampContractTest"/>
-        <Method name="nullAndEmptyActivityClassesEachRetainOneRetry"/>
-        <Bug pattern="SQL_PREPARED_STATEMENT_GENERATED_FROM_NONCONSTANT_STRING"/>
-    </Match>
-    <!-- In-process PostgreSQL fixture SQL: identifiers are fixture UUIDs or trusted
-         repository migration/query builders; no request or external input reaches this test. -->
-    <Match>
-        <Class name="com.openlattice.chronicle.upgrades.FlywayMigrationCorpusTest"/>
-        <Method name="nulBearingUsageAudioAndNotificationTextIsNormalizedBeforeStorage"/>
-        <Bug pattern="SQL_NONCONSTANT_STRING_PASSED_TO_EXECUTE"/>
-    </Match>
-    <!-- In-process PostgreSQL fixture SQL: identifiers are fixture UUIDs or trusted
-         repository migration/query builders; no request or external input reaches this test. -->
-    <Match>
-        <Class name="com.openlattice.chronicle.upgrades.FlywayMigrationCorpusTest"/>
-        <Method name="sweepParticipantAssetErasure"/>
-        <Bug pattern="SQL_NONCONSTANT_STRING_PASSED_TO_EXECUTE"/>
-    </Match>
-    <!-- In-process PostgreSQL fixture SQL: identifiers are fixture UUIDs or trusted
-         repository migration/query builders; no request or external input reaches this test. -->
-    <Match>
-        <Class name="com.openlattice.chronicle.upgrades.FlywayMigrationCorpusTest"/>
-        <Method name="sweepWebhookErasure"/>
-        <Bug pattern="SQL_NONCONSTANT_STRING_PASSED_TO_EXECUTE"/>
-    </Match>
-    <!-- In-process PostgreSQL fixture SQL: identifiers are fixture UUIDs or trusted
-         repository migration/query builders; no request or external input reaches this test. -->
-    <Match>
-        <Class name="com.openlattice.chronicle.upgrades.FlywayMigrationCorpusTest"/>
-        <Method name="testSweepDeviceQuarantineAndErasureRespectCollectedPurgeVersusWithdrawal"/>
-        <Bug pattern="SQL_NONCONSTANT_STRING_PASSED_TO_EXECUTE"/>
-    </Match>
-    <!-- In-process PostgreSQL fixture SQL: identifiers are fixture UUIDs or trusted
-         repository migration/query builders; no request or external input reaches this test. -->
-    <Match>
-        <Class name="com.openlattice.chronicle.upgrades.FlywayMigrationCorpusTest"/>
-        <Method name="testSweepFinalVerificationDoesNotInvertStudyRevisionWriters"/>
-        <Bug pattern="SQL_NONCONSTANT_STRING_PASSED_TO_EXECUTE"/>
-    </Match>
-    <!-- In-process PostgreSQL fixture SQL: identifiers are fixture UUIDs or trusted
-         repository migration/query builders; no request or external input reaches this test. -->
-    <Match>
-        <Class name="com.openlattice.chronicle.upgrades.FlywayMigrationCorpusTest"/>
-        <Method name="testSweepOrdinaryDrainAndScreenTimeRewriteDoNotBlockReinsertion"/>
-        <Bug pattern="SQL_PREPARED_STATEMENT_GENERATED_FROM_NONCONSTANT_STRING"/>
-    </Match>
-    <!-- In-process PostgreSQL fixture SQL: identifiers are fixture UUIDs or trusted
-         repository migration/query builders; no request or external input reaches this test. -->
-    <Match>
-        <Class name="com.openlattice.chronicle.upgrades.ServerBatchMigrationRegressionTest"/>
-        <Method name="cancellingDeferredScrubPreservesEnrolledDeviceKeys$lambda$0"/>
-        <Bug pattern="SQL_NONCONSTANT_STRING_PASSED_TO_EXECUTE"/>
-    </Match>
-    <!-- In-process PostgreSQL fixture SQL: identifiers are fixture UUIDs or trusted
-         repository migration/query builders; no request or external input reaches this test. -->
-    <Match>
-        <Class name="com.openlattice.chronicle.upgrades.V109RevisionMigrationTest"/>
-        <Method name="completedErasuresRemoveOnlyScopedNotificationLogs$lambda$0"/>
-        <Bug pattern="SQL_NONCONSTANT_STRING_PASSED_TO_EXECUTE"/>
-    </Match>
     <!-- Kotlin lateinit getters throw before initialization; they cannot return null. -->
     <Match>
         <Class name="com.openlattice.chronicle.services.delete.RestoreContinuityFixture$Companion"/>
         <Method name="~get(Postgres|StorageResolver)"/>
         <Bug pattern="NP_NONNULL_RETURN_VIOLATION"/>
     </Match>
-    <!-- Compatibility block tokens match the published PostgreSQL md5 identity contract,
-         not a password digest or signature. Changing the algorithm would break restore. -->
-    <Match>
-        <Class name="com.openlattice.chronicle.services.delete.RestoreContinuityReconcilerTest"/>
-        <Method name="blockToken"/>
-        <Bug pattern="WEAK_MESSAGE_DIGEST_MD5"/>
-    </Match>
     <!-- Kotlin's second lateinit read repeats the guard already checked at fixture setup. -->
     <Match>
         <Class name="com.openlattice.chronicle.faults.TwoStepOperationFaultTest"/>
         <Method name="setUp"/>
         <Bug pattern="RCN_REDUNDANT_NULLCHECK_WOULD_HAVE_BEEN_A_NPE"/>
-    </Match>
-    <!-- Cleanup joins may fail after an assertion; ignoring them preserves the original
-         test failure. The normal path awaits and checks both worker results above finally. -->
-    <Match>
-        <Class name="com.openlattice.chronicle.services.delete.StudyErasureFinalizerConcurrencyTest"/>
-        <Method name="queued study finalizer and another study drain follow one table lock order"/>
-        <Bug pattern="DE_MIGHT_IGNORE"/>
     </Match>
     <!-- Mockito stub on a mock Connection; no statement is prepared or executed. -->
     <Match>

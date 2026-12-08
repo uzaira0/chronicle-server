@@ -1,6 +1,7 @@
 package com.openlattice.chronicle.pods.servlet
 
 import com.auth0.jwt.JWT
+import com.geekbeast.rhizome.configuration.jetty.JettyConfiguration
 import com.openlattice.chronicle.configuration.RateLimitConfiguration
 import com.openlattice.chronicle.util.API_KEY_HEADER
 import com.openlattice.chronicle.generated.UploadLimits
@@ -53,6 +54,13 @@ import java.net.http.HttpResponse
 import java.util.UUID
 
 class HardeningLiveChainTest : ChronicleServerTests() {
+    @Test
+    fun liveTestListenerBindsTheLoopbackAddressUsedByItsClients() {
+        val connector = testServer.context.getBean(JettyConfiguration::class.java)
+            .webConnectorConfiguration.orElseThrow()
+        assertEquals("127.0.0.1", connector.httpHost.orElse(null))
+    }
+
     @Test
     fun activitySessionProbeReachesJwtValidationInTheBuiltChain() {
         val chain = testServer.context.getBean(SecurityFilterChain::class.java)

@@ -13,6 +13,8 @@ import org.springframework.context.annotation.Configuration
 @Configuration
 open class TestHazelcastConfigurationPod : RegistryBasedHazelcastInstanceConfigurationPod() {
     override fun getHazelcastServerConfiguration(): Config? = super.getHazelcastServerConfiguration()?.apply {
+        // Use the same IPv4 loopback address as the IDS client's seed.
+        setProperty("hazelcast.socket.server.bind.any", "false")
         networkConfig.isPortAutoIncrement = false
         networkConfig.join.tcpIpConfig.isEnabled = false
         networkConfig.join.autoDetectionConfig.isEnabled = false
