@@ -170,23 +170,18 @@ class PendingEnrollmentReplyContractTest : ChronicleServerTests() {
         val sibling = beginUsageEnrollmentFixture(studyId, participantId, TestDataFactory.androidDevice())
         assertEquals(listOf(participantId), pendingEnrollments(studyId))
 
-        // Only an attempt's own acknowledgment ends it: a sibling phone's leaves the other attempt pending (settings frozen).
+        // The first acknowledgment completes one device and keeps the other attempt pending.
         acknowledgeUsageFixture(enrollment)
         assertEquals(listOf(participantId), pendingEnrollments(studyId))
-        acknowledgeUsageFixture(sibling)
-        assertEquals(emptyList<String>(), pendingEnrollments(studyId))
-
-        val second = beginUsageEnrollmentFixture(studyId, participantId, TestDataFactory.androidDevice())
         val keys = testServer.context.getBean(ApiKeyService::class.java)
         assertNotNull(keys.authenticateApiKey(enrollment.replay.proposedApiKey))
-        assertNotNull(keys.authenticateApiKey(second.replay.proposedApiKey))
-        assertEquals(listOf(participantId), pendingEnrollments(studyId))
+        assertNotNull(keys.authenticateApiKey(sibling.replay.proposedApiKey))
 
         val cancel = researcherRequest("$studyId/participant/$participantId/pending-enrollment/cancel", "POST")
         assertEquals(cancel.body(), 204, cancel.statusCode())
         assertEquals(emptyList<String>(), pendingEnrollments(studyId))
         assertNotNull(keys.authenticateApiKey(enrollment.replay.proposedApiKey))
-        assertNull(keys.authenticateApiKey(second.replay.proposedApiKey))
+        assertNull(keys.authenticateApiKey(sibling.replay.proposedApiKey))
     }
 }
 

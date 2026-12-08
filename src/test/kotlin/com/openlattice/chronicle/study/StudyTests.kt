@@ -463,9 +463,9 @@ class StudyTests : ChronicleServerTests() {
         Assert.assertEquals(HttpStatus.FORBIDDEN.value(), unconsented.code)
         // Until the device acknowledges its enrollment receipt, the disclosure it reviewed is frozen.
         val revised = usageSettingsWithoutUserIdentification(studyApi, studyId)
-        // Another device's later enrollment acknowledgment cannot finish this pending attempt.
-        val otherDevice = TestDataFactory.androidDevice()
-        enrollUsageFixture(studyId, participant.participantId, otherDevice)
+        // Another participant's acknowledgment cannot finish this pending attempt.
+        val otherParticipant = TestDataFactory.participant().also { studyApi.registerParticipant(studyId, it) }
+        enrollUsageFixture(studyId, otherParticipant.participantId, TestDataFactory.androidDevice())
         val frozen = Assert.assertThrows(RhizomeRetrofitCallException::class.java) {
             studyApi.updateStudySettings(studyId, StudySettingType.DataCollection, revised)
         }

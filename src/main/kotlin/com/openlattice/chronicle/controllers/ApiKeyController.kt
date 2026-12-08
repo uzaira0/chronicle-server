@@ -25,6 +25,7 @@ import org.springframework.web.bind.annotation.PathVariable
 import org.springframework.web.bind.annotation.PostMapping
 import org.springframework.web.bind.annotation.RequestBody
 import org.springframework.web.bind.annotation.RequestMapping
+import org.springframework.web.bind.annotation.RequestParam
 import org.springframework.web.bind.annotation.RestController
 import org.springframework.web.server.ResponseStatusException
 import java.util.*
@@ -68,9 +69,10 @@ public open class ApiKeyController(
     )
     override fun listApiKeys(
         @PathVariable(StudyApi.STUDY_ID) studyId: UUID,
-        @org.springframework.web.bind.annotation.RequestParam(defaultValue = "100") limit: Int,
-        @org.springframework.web.bind.annotation.RequestParam(defaultValue = "0") offset: Int,
-    ): List<ApiKeyInfo> = apiKeyService.listApiKeys(studyId, limit, offset)
+        @RequestParam(defaultValue = "100") limit: Int,
+        @RequestParam(defaultValue = "0") offset: Int,
+        @RequestParam(name = StudyApi.PARTICIPANT_ID, required = false) participantId: String?,
+    ): List<ApiKeyInfo> = apiKeyService.listApiKeys(studyId, limit, offset, participantId)
 
     @RequiresStudyAccess(StudyPermission.MODIFY_STUDY)
     @DeleteMapping(

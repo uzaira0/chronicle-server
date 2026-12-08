@@ -78,6 +78,8 @@ import org.springframework.web.server.ResponseStatusException
 import com.openlattice.chronicle.services.surveys.AppUsageDayConflictException
 import com.openlattice.chronicle.services.upload.UploadRowRejectedException
 import com.openlattice.chronicle.services.enrollment.EnrollmentAttemptEndedException
+import com.openlattice.chronicle.generated.EnrollmentAttemptContracts
+import com.openlattice.chronicle.services.participantaccess.EnrollmentAttemptRepository
 import com.openlattice.chronicle.services.enrollment.ParticipantAlreadyRegisteredException
 import com.openlattice.chronicle.services.participantaccess.ParticipantSubmissionConflictException
 import com.openlattice.chronicle.storage.ParticipantProcessingBlockedException
@@ -414,7 +416,11 @@ public open class ChronicleServerExceptionHandler @Inject constructor(
      */
     @ExceptionHandler(SQLException::class)
     public fun handleSqlException(req: HttpServletRequest, e: SQLException): ResponseEntity<ApiError> =
-        databaseErrors.handleSqlException(req, e)
+        if (e.sqlState == EnrollmentAttemptRepository.DEVICE_ALREADY_ENROLLED_SQL_STATE) {
+            handleResponseStatusException(req, EnrollmentAttemptEndedException(HttpStatus.CONFLICT,
+                Messages.get("error.enrollment.participantDeviceExists"),
+                EnrollmentAttemptContracts.PARTICIPANT_DEVICE_ALREADY_ENROLLED_CODE))
+        } else databaseErrors.handleSqlException(req, e)
 
     /**
      * Handles JSON mapping/parsing exceptions.

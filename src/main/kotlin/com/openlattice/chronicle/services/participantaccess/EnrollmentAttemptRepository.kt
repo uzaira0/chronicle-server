@@ -31,6 +31,7 @@ internal data class AttemptCancellation(val cancellable: Int, val newlyCancelled
 
 internal class EnrollmentAttemptRepository(private val connection: Connection) {
     companion object {
+        const val DEVICE_ALREADY_ENROLLED_SQL_STATE = "CB015"
         /**
          * The one rule for "this key belongs to a cancelled enrollment attempt", on a key-hash SQL expression. A cancel
          * records the attempt id, and the attempt's binding names the key it proposed. Admin context.
@@ -42,6 +43,31 @@ internal class EnrollmentAttemptRepository(private val connection: Connection) {
                 WHERE code.form_kind = 'ENROLLMENT' AND code.enrollment_proposed_key_hash = $keyHash
             )
         """
+    }
+
+    fun requireEnrollmentDevice(studyId: UUID, participantId: String, randomDeviceId: UUID) {
+        connection.prepareStatement("SELECT chronicle_require_enrollment_device(?, ?, ?)").use { statement ->
+            statement.setObject(1, studyId)
+            statement.setString(2, participantId)
+            statement.setObject(3, randomDeviceId)
+            statement.execute()
+        }
+    }
+
+    fun revokeDeviceReceipts(studyId: UUID, participantId: String, randomDeviceId: UUID, now: OffsetDateTime) {
+        connection.prepareStatement(
+            """
+            UPDATE exchanged_enrollment_access_codes SET revoked_at = ?
+            WHERE study_id = ? AND participant_id = ?
+              AND enrollment_random_device_id = ? AND revoked_at IS NULL
+            """.trimIndent(),
+        ).use { statement ->
+            statement.setObject(1, now)
+            statement.setObject(2, studyId)
+            statement.setString(3, participantId)
+            statement.setObject(4, randomDeviceId)
+            statement.executeUpdate()
+        }
     }
 
     /**

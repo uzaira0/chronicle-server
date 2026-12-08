@@ -239,7 +239,7 @@ public open class ParticipantCollectionAcknowledgmentService(
      * ([decisionSeq]) the phone stamped at capture, never by a time. A batch without them is judged at the latest
      * revision by every recorded decision. A standing required decline, an unissued revision or an unavailable
      * participant refuses the whole write ([CollectionHaltedException], 403); otherwise each source is accepted or
-     * discarded, nothing is held. Clock disagreement refuses the request for retry without calling [write].
+     * discarded, nothing is held.
      * With [allowPartial] false the write is refused unless every source is accepted. Every upload names its own
      * sources in [uploadSources]; a source of another platform than the device decided on is never accepted.
      *
@@ -256,6 +256,7 @@ public open class ParticipantCollectionAcknowledgmentService(
         val (studyId, participantId, randomDeviceId) = request
         val halted = { CollectionHaltedException(studyId, participantId, randomDeviceId) }
         val authorization = RLSConnectionCustomizer.withRestoredAdminTransactionContext(connection) {
+            if (request.apiKeyId != null && !isLiveUploadKey(connection, request)) throw halted()
             if (!ParticipantCollectionGate(connection).isUploadActive(studyId, participantId, allowQueuedCaptures)) {
                 throw halted()
             }
@@ -274,6 +275,19 @@ public open class ParticipantCollectionAcknowledgmentService(
         write(authorization)
     }
 
+    private fun isLiveUploadKey(connection: Connection, request: CollectionUploadRequest): Boolean =
+        connection.prepareStatement("""
+            SELECT 1 FROM api_keys
+            WHERE key_id = ? AND study_id = ? AND participant_id = ? AND random_device_id = ?
+              AND NOT revoked AND expires_at > now()
+        """.trimIndent()).use { statement ->
+            statement.setObject(1, request.apiKeyId)
+            statement.setObject(2, request.studyId)
+            statement.setString(3, request.participantId)
+            statement.setObject(4, request.randomDeviceId)
+            statement.executeQuery().use { it.next() }
+        }
+
     public open fun <T> withHealthUploadRecheck(request: CollectionUploadRequest, write: (AuthorizedHealthScope) -> T): T =
         withCollectionUploadRecheck(request, setOf(AndroidCollectionSource.HEALTH_CONNECT), allowPartial = false) { authorization ->
             write(AuthorizedHealthScope(request.studyId, request.participantId, request.randomDeviceId, authorization.healthConnectRecordTypes))
@@ -290,9 +304,6 @@ public open class ParticipantCollectionAcknowledgmentService(
         }
     }
 
-    // reason: this is the transaction boundary; any persistence/validation failure must roll back
-    // before the connection is returned, including checked JDBC/Jackson failures.
-    @Suppress("TooGenericExceptionCaught")
     private fun persistAcknowledgment(
         context: AcknowledgmentPersistenceContext,
         acknowledgment: PlatformCollectionAcknowledgment,
@@ -338,9 +349,6 @@ public open class ParticipantCollectionAcknowledgmentService(
             statement.executeQuery().use { rows -> check(rows.next()); rows.getLong(1) }
         }
 
-    // reason: this is the transaction boundary; any validation/query failure must roll back
-    // before the connection is returned, including checked JDBC/Jackson failures.
-    @Suppress("TooGenericExceptionCaught")
     private fun <T> withLockedDeviceEvidence(studyId: UUID, randomDeviceId: UUID, operation: (Connection) -> T): T {
         val dataSource = storageResolver.getPlatformStorage()
         return dataSource.connection.use { connection ->
@@ -441,6 +449,7 @@ public data class CollectionUploadRequest(
     val randomDeviceId: UUID,
     val settingsVersion: Int?,
     val decisionSeq: Long?,
+    val apiKeyId: UUID? = null,
 )
 
 public data class CollectionUploadAuthorization(

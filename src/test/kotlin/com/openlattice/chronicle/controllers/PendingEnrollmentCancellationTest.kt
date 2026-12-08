@@ -91,18 +91,21 @@ class PendingEnrollmentCancellationTest : ChronicleServerTests() {
         val event = template.copy(timestamp = template.timestamp.withNano(0))
         val data = ChronicleData(listOf(event))
         assertEquals(1, mobile.uploadAndroidUsageEventDataV4(studyId, participantId, device.randomDeviceId, data).acceptedIds.size)
+        val pendingParticipant = TestDataFactory.participant(ParticipationStatus.ENROLLED)
+        api.registerParticipant(studyId, pendingParticipant)
+        val pendingId = pendingParticipant.participantId
         val accessService = testServer.context.getBean(ParticipantFormAccessService::class.java)
         val code = RLSRequestContext.withContext(RLSConnectionContext(testUser1.id, setOf(studyId), isAdmin = false)) {
-            accessService.createAccessCode(studyId, participantId, ParticipantFormKind.ENROLLMENT,
+            accessService.createAccessCode(studyId, pendingId, ParticipantFormKind.ENROLLMENT,
                 null, null, null, ParticipantAccessCodeIssuerType.RESEARCHER, "cancellation-test").accessCode
         }
         val pendingDevice = TestDataFactory.androidDevice()
-        val pendingEnrollment = beginUsageEnrollmentFixture(studyId, participantId, pendingDevice, accessCode = code)
+        val pendingEnrollment = beginUsageEnrollmentFixture(studyId, pendingId, pendingDevice, accessCode = code)
         val anotherPendingDevice = TestDataFactory.androidDevice()
-        beginUsageEnrollmentFixture(studyId, participantId, anotherPendingDevice)
+        beginUsageEnrollmentFixture(studyId, pendingId, anotherPendingDevice)
         replayUsageEnrollmentFixture(pendingEnrollment)
         val base = "/study/$studyId"
-        val cancel = "$base/participant/$participantId/pending-enrollment/cancel"
+        val cancel = "$base/participant/$pendingId/pending-enrollment/cancel"
         val settingsPath = "$base/settings/type/DataCollection"
         val revised = usageSettingsWithoutUserIdentification(api, studyId)
         val revision = request(settingsPath).headers().firstValue("etag").get()
@@ -116,27 +119,27 @@ class PendingEnrollmentCancellationTest : ChronicleServerTests() {
         val frozen = patch()
         assertEquals(409, frozen.statusCode())
         val problem = mapper.readTree(frozen.body())
-        assertEquals(listOf(participantId), problem.path("blockingParticipantIds").map { it.asText() })
-        assertTrue(problem.path("message").asText().contains(participantId))
+        assertEquals(listOf(pendingId), problem.path("blockingParticipantIds").map { it.asText() })
+        assertTrue(problem.path("message").asText().contains(pendingId))
         assertTrue(problem.path("message").asText().contains("cancel", ignoreCase = true))
-        assertEquals(listOf(participantId), pendingEnrollments(studyId))
+        assertEquals(listOf(pendingId), pendingEnrollments(studyId))
         assertEquals(403, request("$base/pending-enrollments", user = testUser2).statusCode())
         assertEquals(403, request(cancel, "POST", user = testUser2).statusCode())
         assertEquals(204, request(cancel, "POST").statusCode())
         assertEquals(204, request(cancel, "POST").statusCode())
         assertEquals(200, patch().statusCode())
         assertEquals(emptyList<String>(), pendingEnrollments(studyId))
-        assertEquals(ParticipationStatus.ENROLLED, api.getStudyParticipants(studyId).single().participationStatus)
+        assertTrue(api.getStudyParticipants(studyId).all { it.participationStatus == ParticipationStatus.ENROLLED })
         val replayRejected = assertThrows(RhizomeRetrofitCallException::class.java) {
             replayUsageEnrollmentFixture(pendingEnrollment)
         }
         assertCancelled(replayRejected)
         val publicApi = RetrofitClientFactory.newClient(Environment.TESTING_CHRONICLE).create(StudyApi::class.java)
         val revoked = assertThrows(RhizomeRetrofitCallException::class.java) {
-            publicApi.getEnrollmentPreviewV4(studyId, participantId, code, CollectionPlatform.android)
+            publicApi.getEnrollmentPreviewV4(studyId, pendingId, code, CollectionPlatform.android)
         }
         assertEquals(401, revoked.code)
-        assertTrue(accessService.resolveEnrollmentAccessCodeForRequest(code, studyId, participantId) == null)
+        assertTrue(accessService.resolveEnrollmentAccessCodeForRequest(code, studyId, pendingId) == null)
         assertEquals(setOf(event.timestamp.toInstant()), storedUsageTimestamps(studyId, participantId))
         assertPreservedDataAndEnrollmentEvidence(studyId, participantId)
     }
@@ -168,6 +171,21 @@ class PendingEnrollmentCancellationTest : ChronicleServerTests() {
         // Only the first revocation is an audited event; the replay repeats its receipt, not its effect.
         assertEquals(revocations + 1, auditEventCount(studyId, AuditEventType.REVOKE_PARTICIPANT_ACCESS_CODE))
         assertEquals(ParticipationStatus.ENROLLED, clientUser1.studyApi.getStudyParticipants(studyId).single().participationStatus)
+    }
+
+    @Test
+    fun aFailedKeyInstallationDoesNotBlockANewInvitation() {
+        val (studyId, participantId) = registeredUsageParticipant("Replacement after failed key installation")
+        val failed = newUsageEnrollment(studyId, participantId, TestDataFactory.androidDevice()).first
+        bindWithoutInstallingKey(failed)
+        val retry = enrollUsageFixture(studyId, participantId, TestDataFactory.androidDevice())
+        assertEquals(1, liveKeysWithMaterialOf(retry.replay))
+        // This exact attempt already passed the binding check, so installation has to check again.
+        val delayedInstall = assertThrows(RhizomeRetrofitCallException::class.java) { submitUsageEnrollment(failed) }
+        assertEquals(409, delayedInstall.code)
+        assertEquals(EnrollmentAttemptContracts.PARTICIPANT_DEVICE_ALREADY_ENROLLED_CODE,
+            mapper.readTree(delayedInstall.body).path("code").asText())
+        assertEquals(0, keysWithMaterialOf(failed))
     }
 
     /** The phone's cancel of an attempt whose key installed revokes the key and binding; it never withdraws. */

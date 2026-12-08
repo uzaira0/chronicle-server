@@ -28,16 +28,21 @@ class EnrollmentE2ETest : ChronicleServerTests() {
     }
 
     @Test
-    fun `two devices enroll and upload without rewriting the participant policy`() = chronicleScenario(providers) {
+    fun `two successive devices upload without rewriting the participant policy`() = chronicleScenario(providers) {
         asUser("test_user1") {
             study(providers.data.study("DeviceConsent")) {
                 val policy = client.studyApi.getStudySetting(studyId, StudySettingType.ParticipantPolicy)
                 participant {
-                    repeat(2) {
-                        device {
-                            upload(providers.data.usageEvents(studyId, participantId, count = 1)) {
-                                assertEquals(1, rowsWritten)
-                            }
+                    device {
+                        upload(providers.data.usageEvents(studyId, participantId, count = 1)) {
+                            assertEquals(1, rowsWritten)
+                        }
+                    }
+                    val first = client.apiKeyApi.listApiKeys(studyId).single { it.participantId == participantId }
+                    client.apiKeyApi.revokeApiKey(studyId, first.keyId)
+                    device {
+                        upload(providers.data.usageEvents(studyId, participantId, count = 1)) {
+                            assertEquals(1, rowsWritten)
                         }
                     }
                     assertEquals(policy, client.studyApi.getStudySetting(studyId, StudySettingType.ParticipantPolicy))

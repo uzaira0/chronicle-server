@@ -1,6 +1,7 @@
 package com.openlattice.chronicle.client
 
 import com.openlattice.chronicle.admin.AdminApi
+import com.openlattice.chronicle.apikey.ApiKeyApi
 import com.openlattice.chronicle.EditRevisionApi
 import com.openlattice.chronicle.authorization.AuthorizationsApi
 import com.openlattice.chronicle.authorization.PermissionsApi
@@ -24,6 +25,7 @@ class ChronicleClient(jwt: () -> String) {
     val editRevisionApi: EditRevisionApi = retrofit.newBuilder().apply { callAdapterFactories().clear() }
         .build().create(EditRevisionApi::class.java)
     val studyApi: StudyApi = retrofit.create(StudyApi::class.java)
+    val apiKeyApi: ApiKeyApi = retrofit.create(ApiKeyApi::class.java)
     val timeUseDiaryApi: TimeUseDiaryApi = retrofit.create(TimeUseDiaryApi::class.java)
     val candidateApi: CandidateApi = retrofit.create(CandidateApi::class.java)
     val organizationApi: OrganizationApi = retrofit.create(OrganizationApi::class.java)

@@ -39,7 +39,6 @@ import java.time.Duration
 import java.time.OffsetDateTime
 import java.util.UUID
 import java.util.concurrent.Callable
-import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
@@ -486,61 +485,56 @@ class ConsentCaptureAuthorizationTest : ChronicleServerTests() {
 
     /**
      * Two devices of one participant, with identical settings versions and decision sequences but opposite
-     * decisions, upload concurrently. Each device's rows are judged by its own decisions only, before and after the
-     * decisions flip and after one device is enrolled again with a new key. A key never speaks for the other device.
+     * decisions, upload in turn. Each device's rows use its own decisions after replacement, after a toggle,
+     * and after the second device enrolls with a fresh key. A key never speaks for another device or generation.
      */
     @Test
-    fun eachDeviceOfOneParticipantIsJudgedByItsOwnDecisions() {
+    fun eachReplacementDeviceIsJudgedByItsOwnDecisions() {
         val battery = AndroidCollectionSource.BATTERY
         val identification = AndroidCollectionSource.USER_IDENTIFICATION
         val first = Phone(Duration.ZERO).apply { enroll() }
-        val second = Phone(Duration.ZERO, sibling = first).apply { enroll(declined = setOf(battery, identification)) }
         val version = first.version()
-        assertEquals(first.seq, second.seq)
         val stored = mutableListOf<String>()
         val expectedUsers = mutableMapOf<UUID, String>()
 
-        /** Both devices upload one battery sample and one usage row at once; [accepting] is the device whose decision accepts. */
-        fun uploadBoth(accepting: Phone) {
-            val outcomes = listOf(first, second).map { phone ->
-                val sample = phone.battery()
-                val event = phone.usage(null)
-                val seq = phone.seq
-                CompletableFuture.supplyAsync {
-                    Triple(sample, phone.uploadBattery(listOf(sample), version, seq), event to phone.uploadUsage(listOf(event), version, seq))
-                }.thenApply { phone to it }
-            }.map { it.get(60, TimeUnit.SECONDS) }
-            for ((phone, outcome) in outcomes) {
-                val (sample, batteryReceipt, usage) = outcome
-                val (event, usageReceipt) = usage
-                val accepted = phone === accepting
-                assertEquals(if (accepted) setOf(UUID.fromString(sample.id)) else emptySet(), batteryReceipt.acceptedIds)
-                assertEquals(if (accepted) emptySet() else setOf(UUID.fromString(sample.id)), batteryReceipt.discardedIds)
-                assertEquals("base usage is accepted on both devices", setOf(event.clientEventId), usageReceipt.acceptedIds)
-                if (accepted) stored += sample.id
-                expectedUsers[checkNotNull(event.clientEventId)] = if (accepted) event.user else ""
-            }
+        fun upload(phone: Phone, accepted: Boolean) {
+            val sample = phone.battery()
+            val event = phone.usage(null)
+            val batteryReceipt = phone.uploadBattery(listOf(sample), version, phone.seq)
+            val usageReceipt = phone.uploadUsage(listOf(event), version, phone.seq)
+            assertEquals(if (accepted) setOf(UUID.fromString(sample.id)) else emptySet(), batteryReceipt.acceptedIds)
+            assertEquals(if (accepted) emptySet() else setOf(UUID.fromString(sample.id)), batteryReceipt.discardedIds)
+            assertEquals(setOf(event.clientEventId), usageReceipt.acceptedIds)
+            if (accepted) stored += sample.id
+            expectedUsers[checkNotNull(event.clientEventId)] = if (accepted) event.user else ""
             assertEquals(stored.sorted(), first.storedBatteryIds().sorted())
             assertEquals(expectedUsers, first.storedUsage().associate { it.clientEventId to it.username })
         }
 
-        uploadBoth(accepting = first)
-        first.decide(declined = setOf(battery, identification))
-        second.decide(accepted = setOf(battery, identification))
+        upload(first, accepted = true)
+        val active = chronicleClient.apiKeyApi.listApiKeys(first.studyId).single { it.participantId == first.participant.participantId }
+        chronicleClient.apiKeyApi.revokeApiKey(first.studyId, active.keyId)
+        val second = Phone(Duration.ZERO, sibling = first).apply { enroll(declined = setOf(battery, identification)) }
         assertEquals(first.seq, second.seq)
-        uploadBoth(accepting = second)
+        upload(second, accepted = false)
+        second.decide(accepted = setOf(battery, identification))
+        upload(second, accepted = true)
 
-        // A new key for the second device carries only its own new decisions; the first device's evidence is unchanged.
+        val previousSecondKey = second.enrollment
         second.enroll(declined = setOf(battery, identification))
-        first.decide(accepted = setOf(battery, identification))
-        uploadBoth(accepting = first)
+        upload(second, accepted = false)
 
-        // Negative control: the first device's key cannot upload as the second device.
+        // A live device key cannot speak for the previous device.
         val wrongDevice = runCatching {
-            first.enrollment.mobileApi.uploadBatteryTelemetryV4(first.studyId, first.participant.participantId,
-                second.device.randomDeviceId, listOf(first.battery()), version, first.seq)
+            second.enrollment.mobileApi.uploadBatteryTelemetryV4(first.studyId, first.participant.participantId,
+                first.device.randomDeviceId, listOf(first.battery()), version, second.seq)
         }.exceptionOrNull()
         assertTrue("expected a refusal, got $wrongDevice", wrongDevice is RhizomeRetrofitCallException && wrongDevice.code in 401..403)
+        val staleKey = runCatching {
+            previousSecondKey.mobileApi.uploadBatteryTelemetryV4(second.studyId, second.participant.participantId,
+                second.device.randomDeviceId, listOf(second.battery()), version, second.seq)
+        }.exceptionOrNull()
+        assertTrue("expected a refusal, got $staleKey", staleKey is RhizomeRetrofitCallException && staleKey.code in 401..403)
         assertEquals(stored.sorted(), first.storedBatteryIds().sorted())
     }
 
