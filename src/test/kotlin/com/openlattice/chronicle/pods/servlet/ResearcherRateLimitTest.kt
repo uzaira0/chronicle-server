@@ -96,7 +96,7 @@ class ResearcherRateLimitTest : ChronicleServerTests() {
         val expired = com.auth0.jwt.JWT.create().withSubject(testUser2.id)
             .withIssuer(config.issuer).withAudience(config.audience)
             .withIssuedAt(java.time.Instant.EPOCH).withExpiresAt(java.time.Instant.EPOCH.plusSeconds(1))
-            .sign(com.auth0.jwt.algorithms.Algorithm.HMAC256(config.secret))
+            .sign(com.auth0.jwt.algorithms.Algorithm.HMAC512(config.secret))
         listOf("bad-cookie", expired, revoked).forEachIndexed { index, token ->
             val statuses = (0..capacity).map {
                 send(sessionPath, "203.0.113.${160 + index}", HttpHeaders.COOKIE to "${AuthTokenController.AUTH_COOKIE_NAME}=$token")

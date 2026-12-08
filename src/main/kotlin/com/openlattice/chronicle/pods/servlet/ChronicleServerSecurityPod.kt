@@ -24,7 +24,6 @@ import com.openlattice.chronicle.authorization.SystemRole
 import com.openlattice.chronicle.configuration.ChronicleAuthConfiguration
 import com.openlattice.chronicle.configuration.ChronicleJwtClientConfiguration
 import com.openlattice.chronicle.configuration.ChronicleRoleClaims
-import com.openlattice.chronicle.configuration.JwtKeyMaterial
 import com.openlattice.chronicle.configuration.RequestHardeningFilters
 import com.openlattice.chronicle.configuration.boundedRestTemplate
 import com.openlattice.chronicle.configuration.roleClientIdForClaims
@@ -76,12 +75,25 @@ import org.springframework.web.filter.CharacterEncodingFilter
 @EnableWebSecurity(debug = false)
 public open class ChronicleServerSecurityPod(
     private val chronicleAuthConfiguration: ChronicleAuthConfiguration,
-    private val jwtKeyMaterial: JwtKeyMaterial,
     private val requestHardeningFilters: RequestHardeningFilters,
     @Value("\${${REQUIRE_MFA_PROPERTY}:true}") private val requireMfa: Boolean,
     @Value("\${chronicle.security.approved-mfa-acr-values:}") private val approvedMfaAcrValues: String,
+    @Value("\${chronicle.security.jwt.algorithm:}") private val retiredJwtAlgorithm: String,
 ) {
     init {
+        // JWT_ALGORITHM=RS256 once signed dashboard tokens with an RSA key and published it at
+        // /.well-known/jwks.json. The server is the only verifier of its own tokens, so that mode is
+        // gone: tokens are HMAC-signed with JWT_SECRET (signingAlgorithm in chronicle-auth.yaml). A
+        // deployment that still asks for RS256 keeps running on HMAC and says so; its RS256 sessions
+        // end and researchers sign in again. Nothing else depends on the setting.
+        if (retiredJwtAlgorithm.isNotBlank() && MacAlgorithm.from(retiredJwtAlgorithm.trim().uppercase()) == null) {
+            LoggerFactory.getLogger(ChronicleServerSecurityPod::class.java).warn(
+                "chronicle.security.jwt.algorithm (JWT_ALGORITHM) is '{}', but RS256 signing was removed: dashboard " +
+                    "tokens are HMAC-signed with JWT_SECRET, and RS256 sessions must sign in again. Remove JWT_ALGORITHM " +
+                    "and the RSA key paths from the deployment.",
+                retiredJwtAlgorithm,
+            )
+        }
         // The built-in password login mints tokens with no MFA claim. With MFA required and no
         // identity provider, the dashboard would sign in and then get 401 on every call.
         require(!requireMfa || chronicleAuthConfiguration.dashboardPasswordHash.isNullOrBlank() ||
@@ -122,13 +134,13 @@ public open class ChronicleServerSecurityPod(
         val config = activeJwtClientConfiguration()
             ?: error("Chronicle auth configuration is missing JWT client settings.")
         if (!chronicleAuthConfiguration.allowProductionTestingLogin) {
-            return createJwtDecoder(config, jwtKeyMaterial)
+            return createJwtDecoder(config)
         }
 
         val testingConfig = chronicleAuthConfiguration.configurations.firstOrNull { it.testingTokenIssuer }
-            ?: return createJwtDecoder(config, jwtKeyMaterial)
+            ?: return createJwtDecoder(config)
 
-        return createJwtDecoderWithTestingFallback(config, testingConfig, jwtKeyMaterial)
+        return createJwtDecoderWithTestingFallback(config, testingConfig)
     }
 
     private fun activeJwtClientConfiguration(): ChronicleJwtClientConfiguration? {
@@ -228,10 +240,9 @@ public open class ChronicleServerSecurityPod(
     private fun createJwtDecoderWithTestingFallback(
         primaryAuthConfig: ChronicleJwtClientConfiguration,
         testingAuthConfig: ChronicleJwtClientConfiguration,
-        keyMaterial: JwtKeyMaterial,
     ): JwtDecoder {
-        val primaryDecoder = createJwtDecoder(primaryAuthConfig, keyMaterial)
-        val testingDecoder = createJwtDecoder(testingAuthConfig, keyMaterial)
+        val primaryDecoder = createJwtDecoder(primaryAuthConfig)
+        val testingDecoder = createJwtDecoder(testingAuthConfig)
         return JwtDecoder { token ->
             try {
                 primaryDecoder.decode(token)
@@ -258,39 +269,44 @@ public open class ChronicleServerSecurityPod(
 
     private fun createJwtDecoder(
         authConfig: ChronicleJwtClientConfiguration,
-        keyMaterial: JwtKeyMaterial,
     ): JwtDecoder {
         val configuredJwks = authConfig.jwkSetUri?.takeIf { it.isNotBlank() }
         val decoder: NimbusJwtDecoder = if (configuredJwks != null) {
             LoggerFactory.getLogger(ChronicleServerSecurityPod::class.java)
                 .info("Configuring JwtDecoder with OIDC JWKS")
             NimbusJwtDecoder.withJwkSetUri(configuredJwks).restOperations(boundedRestTemplate()).build()
-        } else if (keyMaterial.isRs256()) {
-            val rsaPublicKey = requireNotNull(keyMaterial.rsaPublicKey) {
-                "RSA public key is required when algorithm is RS256"
-            }
-            LoggerFactory.getLogger(ChronicleServerSecurityPod::class.java)
-                .info("Configuring JwtDecoder with RS256 (kid={})", keyMaterial.keyId)
-            NimbusJwtDecoder.withPublicKey(rsaPublicKey).build()
         } else {
-            val algorithm = requireNotNull(MacAlgorithm.from(authConfig.signingAlgorithm)) {
-                "Signing algorithm must be HS256, HS384 or HS512"
+            fun macKey(value: String): Pair<MacAlgorithm, SecretKeySpec> {
+                val algorithm = requireNotNull(MacAlgorithm.from(authConfig.macAlgorithm(value))) {
+                    "Signing algorithm must be HS256, HS384 or HS512"
+                }
+                return algorithm to SecretKeySpec(authConfig.secretBytes(value), "HmacSHA${algorithm.name.removePrefix("HS")}")
             }
-            val keyAlgorithm = "HmacSHA${algorithm.name.removePrefix("HS")}"
-            val key = SecretKeySpec(authConfig.secretBytes(), keyAlgorithm)
-            val previous = authConfig.previousSecret.takeIf { it.isNotEmpty() }
-                ?.let { SecretKeySpec(authConfig.secretBytes(it), keyAlgorithm) }
+            val (algorithm, key) = macKey(authConfig.secret)
+            if (algorithm.name != authConfig.signingAlgorithm.trim().uppercase()) {
+                LoggerFactory.getLogger(ChronicleServerSecurityPod::class.java).warn(
+                    "JWT_SECRET is {} bytes, shorter than {} needs; dashboard tokens are signed {} until " +
+                        "`./chronicle rotate-secret jwt` writes a longer key",
+                    authConfig.secretBytes().size, authConfig.signingAlgorithm, algorithm.name,
+                )
+            }
+            val previous = authConfig.previousSecret.takeIf { it.isNotEmpty() }?.let(::macKey)
             val currentId = authConfig.keyId()
             val previousId = previous?.let { authConfig.keyId(authConfig.previousSecret) }
             NimbusJwtDecoder.withSecretKey(key).macAlgorithm(algorithm).jwtProcessorCustomizer { processor ->
                 processor.setJWSKeySelector { header, _ ->
                     buildList {
-                        if (header.algorithm == JWSAlgorithm.parse(algorithm.name)) {
-                            if (header.keyID == null || header.keyID == currentId) add(key)
-                            // Legacy tokens have no kid; try both keys only during the configured overlap.
-                            val matchesPreviousKey = header.keyID == null || header.keyID == previousId
-                            if (previous != null && Instant.now().epochSecond < authConfig.previousSecretExpiresAt &&
-                                matchesPreviousKey) add(previous)
+                        // Each key verifies only the HMAC it signs with (macAlgorithm), so the header cannot
+                        // choose a weaker one for it.
+                        if (header.algorithm == JWSAlgorithm.parse(algorithm.name) &&
+                            (header.keyID == null || header.keyID == currentId)) add(key)
+                        // Legacy tokens have no kid; try both keys only during the configured overlap.
+                        val previousKey = previous?.takeIf { (previousAlgorithm, _) ->
+                            header.algorithm == JWSAlgorithm.parse(previousAlgorithm.name) &&
+                                (header.keyID == null || header.keyID == previousId)
+                        }
+                        if (previousKey != null && Instant.now().epochSecond < authConfig.previousSecretExpiresAt) {
+                            add(previousKey.second)
                         }
                     }
                 }

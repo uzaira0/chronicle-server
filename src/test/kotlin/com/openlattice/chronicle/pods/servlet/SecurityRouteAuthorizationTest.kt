@@ -39,7 +39,6 @@ class SecurityRouteAuthorizationTest : ChronicleServerTests() {
                 "/chronicle/v3/survey/s/participant/p/device-usage", "/chronicle/v3/survey/s/questionnaire/q",
                 "/chronicle/v3/auth/session", "/chronicle/v3/auth/oidc/login", "/chronicle/v3/auth/oidc/callback",
                 "/v3/auth/oidc/login", "/v3/auth/oidc/callback",
-                "/chronicle/.well-known/jwks.json", "/.well-known/jwks.json",
                 "/chronicle/internal/health/live", "/chronicle/internal/health/ready", "/prometheus/metrics",
             ),
             "POST" to listOf(

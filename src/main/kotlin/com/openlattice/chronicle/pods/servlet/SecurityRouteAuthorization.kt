@@ -114,8 +114,4 @@ private fun configureAuthenticationRoutes(auth: AuthorizeHttpRequestsConfigurer<
 
         // Twilio webhook callback
         .requestMatchers(HttpMethod.POST, "/chronicle/v3/notification/status").permitAll()
-
-        // JWKS endpoint (public key publication for RS256 mode)
-        .requestMatchers(HttpMethod.GET, "/chronicle/.well-known/jwks.json").permitAll()
-        .requestMatchers(HttpMethod.GET, "/.well-known/jwks.json").permitAll()
 }

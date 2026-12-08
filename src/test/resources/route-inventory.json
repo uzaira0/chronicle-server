@@ -1,17 +1,5 @@
 [ {
   "method" : "GET",
-  "path" : "/.well-known/jwks.json",
-  "operation" : "JwksController.getJwks",
-  "studyPermission" : null,
-  "auth" : "PUBLIC"
-}, {
-  "method" : "GET",
-  "path" : "/chronicle/.well-known/jwks.json",
-  "operation" : "JwksController.getJwks",
-  "studyPermission" : null,
-  "auth" : "PUBLIC"
-}, {
-  "method" : "GET",
   "path" : "/chronicle/compliance/notifications",
   "operation" : "StudyComplianceController.triggerComplianceNotificationsForAllStudies",
   "studyPermission" : null,

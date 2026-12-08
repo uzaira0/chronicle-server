@@ -70,8 +70,11 @@ open class ChronicleServerTests {
                 "jetty.yaml" to jettyTestConfig(),
                 "chronicle-auth.yaml" to authenticationTestConfig(),
                 MobileSecurityConfiguration.key.uri to ObjectMappers.getJsonMapper().writeValueAsString(
-                    MobileSecurityConfiguration(internalWebSecret = System.getenv("CHRONICLE_INTERNAL_WEB_SECRET")
-                        ?.takeIf { it.isNotBlank() } ?: "internal-web-test-fixture-secret")
+                    MobileSecurityConfiguration(
+                        internalWebSecret = System.getenv("CHRONICLE_INTERNAL_WEB_SECRET")
+                            ?.takeIf { it.isNotBlank() } ?: "internal-web-test-fixture-secret",
+                        publicBaseUrl = System.getenv("CHRONICLE_TEST_PUBLIC_BASE_URL").orEmpty(),
+                    ),
                 ),
             )
             val local = LocalConfigurationLoader()
@@ -281,6 +284,7 @@ open class ChronicleServerTests {
 
         private fun jettyTestConfig(): String {
             // Only Playwright needs an address before the worker starts. Jetty binds port 0 for the suite.
+            // Bind the clients' address family so an IPv6 wildcard port cannot alias another IPv4 listener.
             val port = if (System.getProperty("chronicle.playwright.backend") == "true") {
                 System.getenv("CHRONICLE_TEST_HTTP_PORT")?.toIntOrNull()?.takeIf { it in 1..65535 } ?: 0
             } else {
@@ -294,6 +298,7 @@ open class ChronicleServerTests {
                     path: /
                     parent-loader-priority: true
                 web-endpoint:
+                    http-host: 127.0.0.1
                     http-port: $port
                     https-port: 8443
                     use-ssl: false
@@ -313,9 +318,9 @@ open class ChronicleServerTests {
                 configurations:
                   - issuer: "https://localhost/"
                     audience: "chronicle-test-client"
-                    secret: "chronicle-e2e-test-secret-key-minimum-256-bits"
+                    secret: "chronicle-e2e-test-secret-key-of-the-64-bytes-an-hs512-key-needs"
                     base64EncodedSecret: false
-                    signingAlgorithm: "HS256"
+                    signingAlgorithm: "HS512"
                 users:
                   - user_id: "test_user1"
                     email: "user1@chronicle.test"

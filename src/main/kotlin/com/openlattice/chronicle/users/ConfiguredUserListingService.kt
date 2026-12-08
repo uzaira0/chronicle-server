@@ -24,7 +24,6 @@ package com.openlattice.chronicle.users
 import com.openlattice.chronicle.configuration.ChronicleAuthConfiguration
 import com.openlattice.chronicle.configuration.ChronicleAuthUser
 import com.openlattice.chronicle.configuration.ChronicleJwtClientConfiguration
-import com.openlattice.chronicle.configuration.JwtKeyMaterial
 import com.openlattice.users.parseAlgorithm
 import com.auth0.jwt.JWT
 import org.slf4j.LoggerFactory
@@ -38,7 +37,6 @@ import java.util.UUID
  */
 public open class ConfiguredUserListingService(
     authConfiguration: ChronicleAuthConfiguration,
-    private val jwtKeyMaterial: JwtKeyMaterial,
     private val accessTokenExpiryMinutes: Long,
 ) : UserListingService {
     internal companion object {
@@ -85,7 +83,7 @@ public open class ConfiguredUserListingService(
         val roles = (metadataRoles as? Collection<*>)?.filterIsInstance<String>() ?: emptyList()
 
         return JWT.create()
-            .withKeyId(if (jwtKeyMaterial.isRs256()) jwtKeyMaterial.keyId else configuredClient.keyId())
+            .withKeyId(configuredClient.keyId())
             .withSubject(profile.id)
             .withClaim("user_id", profile.id)
             .withClaim("email", profile.email)
@@ -96,7 +94,7 @@ public open class ConfiguredUserListingService(
             .withExpiresAt(issuedAt.plusSeconds(accessTokenExpiryMinutes * 60))
             .withJWTId(UUID.randomUUID().toString())
             .withClaim(roleClaimNamespace, mapOf("roles" to roles))
-            .sign(parseAlgorithm(configuredClient, jwtKeyMaterial))
+            .sign(parseAlgorithm(configuredClient))
     }
 
     override fun getUser(userId: String): ChronicleUserProfile {

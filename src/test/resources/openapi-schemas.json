@@ -39,7 +39,7 @@
         },
         "code": {
           "type": "string",
-          "description": "Machine-readable refusal the client acts on, for example UPLOAD_ROW_REJECTED (a 400 caused by a row's own content), ENROLLMENT_CANCELLED, ENROLLMENT_CODE_ALREADY_USED or ENROLLMENT_STUDY_CHANGED."
+          "description": "Machine-readable refusal the client acts on, for example UPLOAD_ROW_REJECTED (a 400 caused by a row's own content), ENROLLMENT_CANCELLED, ENROLLMENT_CODE_ALREADY_USED, ENROLLMENT_STUDY_CHANGED or PARTICIPANT_DEVICE_ALREADY_ENROLLED."
         },
         "rejectedRows": {
           "type": "array",
@@ -1981,6 +1981,11 @@
             }
           ],
           "nullable": true
+        },
+        "iosUserIdentificationClockReversal": {
+          "type": "boolean",
+          "nullable": true,
+          "description": "Whether the server accepts raw iOS user-identification answer timestamps when the device clock moved backwards."
         }
       }
     },
@@ -2474,7 +2479,10 @@
         "timestamp",
         "timezone",
         "user",
-        "applicationLabel"
+        "applicationLabel",
+        "clientEventId",
+        "usageIdentityVersion",
+        "uncertainReread"
       ],
       "properties": {
         "@class": {
@@ -2519,8 +2527,18 @@
         },
         "clientEventId": {
           "type": "string",
-          "format": "uuid",
-          "nullable": true
+          "format": "uuid"
+        },
+        "usageIdentityVersion": {
+          "type": "integer",
+          "enum": [
+            2
+          ],
+          "description": "Version of the durable occurrence ID assigned at capture."
+        },
+        "uncertainReread": {
+          "type": "boolean",
+          "description": "A version 2 observation whose overlap with previously collected history could not be resolved."
         }
       }
     },
@@ -3136,7 +3154,8 @@
         "answeredAt": {
           "type": "string",
           "format": "date-time",
-          "nullable": true
+          "nullable": true,
+          "description": "Captured phone wall time. This may precede promptedAt after a clock correction. Omitted exactly for no_answer."
         },
         "answer": {
           "type": "string",
@@ -5633,40 +5652,6 @@
       "additionalProperties": true,
       "description": "Export columns depend on the selected data asset; values preserve the stored JSON scalar or structure."
     },
-    "JsonWebKeySet": {
-      "type": "object",
-      "required": [
-        "keys"
-      ],
-      "properties": {
-        "keys": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "required": [
-              "kty",
-              "kid",
-              "n",
-              "e"
-            ],
-            "properties": {
-              "kty": {
-                "type": "string"
-              },
-              "kid": {
-                "type": "string"
-              },
-              "n": {
-                "type": "string"
-              },
-              "e": {
-                "type": "string"
-              }
-            }
-          }
-        }
-      }
-    },
     "ParticipantDataPurgeSummary": {
       "type": "object",
       "required": [
@@ -6126,7 +6111,7 @@
       }
     },
     "ParticipantDataType": {
-      "description": "AndroidUsageEvents returns every Android usage-table column and row in the selected range, including device lifecycle events. The activity_class and username columns stay present in CSV and JSON, with blank values where the study did not collect them. AndroidSensor returns all Android sensor samples in the selected range, optionally filtered by sensorTypes.",
+      "description": "AndroidUsageEvents returns every Android usage row in the selected range, including device lifecycle events, with every stored column except usage_identity_version. The activity_class and username columns stay present in CSV and JSON, with blank values where the study did not collect them. AndroidSensor returns all Android sensor samples in the selected range, optionally filtered by sensorTypes.",
       "type": "string",
       "enum": [
         "AndroidUsageEvents",
@@ -7549,7 +7534,7 @@
                 "$ref": "#/components/headers/ServerRelease"
               }
             },
-            "description": "The study the participant reviewed changed before the attempt bound (code\nENROLLMENT_STUDY_CHANGED). The invitation stays live; opening it again shows the\ncurrent study. Other 409s are a server-side conflict and are retried.\n",
+            "description": "The study the participant reviewed changed before the attempt bound (code\nENROLLMENT_STUDY_CHANGED), or another device is actively enrolled under the same participant ID\n(code PARTICIPANT_DEVICE_ALREADY_ENROLLED). The invitation stays live in both cases.\nOther 409s are a server-side conflict and are retried.\n",
             "content": {
               "application/json": {
                 "schema": {
@@ -10554,6 +10539,20 @@
             }
           },
           {
+            "name": "schemaVersion",
+            "in": "query",
+            "required": false,
+            "description": "Defaults to 1 for CSV or JSON. Version 2 requires responseType=json and preserves native value types and explicit nulls.",
+            "schema": {
+              "type": "integer",
+              "enum": [
+                1,
+                2
+              ],
+              "default": 1
+            }
+          },
+          {
             "name": "fileName",
             "in": "query",
             "schema": {
@@ -10694,6 +10693,15 @@
                       "json"
                     ],
                     "default": "csv"
+                  },
+                  "schemaVersion": {
+                    "type": "integer",
+                    "enum": [
+                      1,
+                      2
+                    ],
+                    "default": 1,
+                    "description": "Defaults to 1 for CSV or JSON. Version 2 requires responseType=json and preserves native value types and explicit nulls."
                   },
                   "fileName": {
                     "type": "string",
@@ -13600,6 +13608,14 @@
             "$ref": "#/components/parameters/studyId"
           },
           {
+            "name": "participantId",
+            "in": "query",
+            "description": "When supplied, return only the participant's active device enrollments in this study.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "limit",
             "in": "query",
             "schema": {
@@ -14263,82 +14279,6 @@
             }
           }
         }
-      }
-    },
-    "/.well-known/jwks.json": {
-      "get": {
-        "tags": [
-          "Auth"
-        ],
-        "summary": "Get public jwks",
-        "operationId": "getPublicJwks",
-        "parameters": [],
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/JsonWebKeySet"
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          },
-          "429": {
-            "$ref": "#/components/responses/TooManyRequests"
-          }
-        },
-        "security": []
-      }
-    },
-    "/chronicle/.well-known/jwks.json": {
-      "get": {
-        "tags": [
-          "Auth"
-        ],
-        "summary": "Get chronicle jwks",
-        "operationId": "getChronicleJwks",
-        "parameters": [],
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/JsonWebKeySet"
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          },
-          "429": {
-            "$ref": "#/components/responses/TooManyRequests"
-          }
-        },
-        "security": []
       }
     },
     "/chronicle/v3/auth/dashboard-login": {

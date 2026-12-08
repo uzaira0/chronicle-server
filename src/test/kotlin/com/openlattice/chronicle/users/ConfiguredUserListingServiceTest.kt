@@ -5,7 +5,6 @@ import com.auth0.jwt.algorithms.Algorithm
 import com.openlattice.chronicle.configuration.ChronicleAuthConfiguration
 import com.openlattice.chronicle.configuration.ChronicleAuthUser
 import com.openlattice.chronicle.configuration.ChronicleJwtClientConfiguration
-import com.openlattice.chronicle.configuration.JwtKeyMaterial
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
@@ -14,8 +13,8 @@ import java.security.InvalidAlgorithmParameterException
 
 /** The self-host dashboard password login mints its session through this service; no identity provider exists. */
 class ConfiguredUserListingServiceTest {
-    private val secret = "selfhost-jwt-secret-with-at-least-32-bytes"
-    private val hs256 = JwtKeyMaterial("HS256", "selfhost", null, null, null)
+    // 64 bytes: an HS512 key (RFC 7518 section 3.2); setup and rotate-secret write longer ones.
+    private val secret = "selfhost-jwt-secret-with-the-64-bytes-an-hs512-key-needs-01234567"
     private val localTesting = ChronicleJwtClientConfiguration(
         audience = "dummy-client-id", issuer = "https://localhost/", secret = secret, testingTokenIssuer = true,
     )
@@ -34,12 +33,11 @@ class ConfiguredUserListingServiceTest {
     ) = ConfiguredUserListingService(
         ChronicleAuthConfiguration(configurations = configurations, users = users, testingLoginEnabled = testingLoginEnabled,
             defaultTestingUserId = defaultTestingUserId, sessionIdleMinutes = 15),
-        hs256,
         accessTokenExpiryMinutes = 60,
     )
 
     /**
-     * The pilot bundle: testing login off, one dashboard user, the HS256 local issuer beside a disabled OIDC entry.
+     * The pilot bundle: testing login off, one dashboard user, the HMAC (HS512) local issuer beside a disabled OIDC entry.
      * The password login gets a token the request decoder accepts (issuer, audience, subject, roles, one-hour
      * expiry); the unauthenticated testing bridge gets nothing.
      */
@@ -49,7 +47,7 @@ class ConfiguredUserListingServiceTest {
 
         assertNull(listing.issueTestingToken(null))
         val token = requireNotNull(listing.issueDashboardToken(null))
-        val verified = JWT.require(Algorithm.HMAC256(secret)).withIssuer("https://localhost/")
+        val verified = JWT.require(Algorithm.HMAC512(secret)).withIssuer("https://localhost/")
             .withAudience("dummy-client-id").build().verify(token)
         assertEquals("dashboard-admin", verified.subject)
         assertEquals("pi@example.org", verified.getClaim("email").asString())

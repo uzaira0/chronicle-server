@@ -3,7 +3,6 @@ package com.openlattice.chronicle.filters
 import com.openlattice.chronicle.generated.BrowserDownloadContracts
 import com.openlattice.chronicle.generated.ChronicleHeaders
 import com.openlattice.chronicle.study.StudyApi
-import com.openlattice.chronicle.util.matchingSegments
 import com.openlattice.chronicle.util.parsedPath
 import jakarta.servlet.http.HttpServletRequest
 import org.slf4j.LoggerFactory
@@ -35,13 +34,9 @@ public class ChronicleCookieOrBearerTokenResolver : BearerTokenResolver {
         private val AUTH_PATHS = SESSION_URIS.map {
             PathPatternParser.defaultInstance.parse(it.substringBeforeLast('/') + "/{*remaining}")
         }
-
-        /** JWKS endpoint is unauthenticated — skip JWT filter. */
-        private const val JWKS_PATH_SEGMENT = "/.well-known/jwks.json"
-        private val JWKS_SEGMENTS = requireNotNull(JWKS_PATH_SEGMENT.parsedPath()).matchingSegments()
     }
 
-    // reason: security-critical token-resolution routing (auth/JWKS path skips, header vs httpOnly
+    // reason: security-critical token-resolution routing (auth path skips, header vs httpOnly
     // with CSRF); the guard-clause early returns encode the precedence order and
     // must not be restructured
     @Suppress("ReturnCount")
@@ -50,11 +45,6 @@ public class ChronicleCookieOrBearerTokenResolver : BearerTokenResolver {
         // pass normal JWT and CSRF validation before the blocklist filter can renew it.
         val paths = listOfNotNull(request.parsedPath(), request.servletPath.parsedPath())
         if (paths.any { path -> AUTH_PATHS.any { it.matches(path) } } && !isActivityProbe(request, paths)) {
-            return null
-        }
-
-        // JWKS endpoint is public — no JWT needed
-        if (paths.any { it.matchingSegments().takeLast(JWKS_SEGMENTS.size) == JWKS_SEGMENTS }) {
             return null
         }
 

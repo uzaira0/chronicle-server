@@ -610,7 +610,7 @@ class AuthTokenControllerTest {
         val secret = "testing-issuer-secret-with-at-least-32-bytes!"
         val minted = com.auth0.jwt.JWT.create().withSubject("local-admin").withIssuer("https://localhost/")
             .withAudience("chronicle").withExpiresAt(Instant.now().plusSeconds(600))
-            .sign(com.auth0.jwt.algorithms.Algorithm.HMAC256(secret))
+            .sign(com.auth0.jwt.algorithms.Algorithm.HMAC512(secret))
         Mockito.`when`(jwtDecoder.decode(minted)).thenThrow(BadJwtException("issuer not accepted by the request decoder"))
         Mockito.`when`(userListingService.issueDashboardToken(null)).thenReturn(minted)
         Mockito.`when`(userListingService.issueTestingToken(null)).thenReturn(minted)
