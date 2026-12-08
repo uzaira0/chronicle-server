@@ -130,8 +130,9 @@ internal object ScreenTimeUsageCaptures {
      * Newest capture of each window entry among rows matching [where]. Sequence orders revisions inside one
      * generation. Cross-generation and legacy chronology is unknown, so their candidates use capture time.
      */
-    fun newestCapturesSql(where: String): String {
-        val columns = IOS_SCREEN_TIME_USAGE.columns.joinToString(", ") { it.name }
+    fun newestCapturesSql(
+        where: String, columns: String = IOS_SCREEN_TIME_USAGE.columns.joinToString(", ") { it.name },
+    ): String {
         val window = WINDOW_ENTRY_SQL
         val legacyOrder = "${SCREEN_TIME_CAPTURED_AT.name} DESC, $CAPTURE_ORDER_COLUMN DESC"
         return """

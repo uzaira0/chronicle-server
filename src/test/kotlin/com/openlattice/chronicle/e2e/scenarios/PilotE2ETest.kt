@@ -41,6 +41,7 @@ import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.UUID
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -285,9 +286,10 @@ class PilotE2ETest : ChronicleServerTests() {
     }
 
     private fun StudyScope.download(type: ParticipantDataType, participants: Set<String>, start: OffsetDateTime,
-                                    end: OffsetDateTime, format: String): String {
+                                    end: OffsetDateTime, format: String, schemaVersion: Int? = null): String {
         val query = listOf("dataType" to type.name, "startDate" to start.toString(), "endDate" to end.toString(),
-            "responseType" to format) + participants.map { "participantId" to it }
+            "responseType" to format) + participants.map { "participantId" to it } +
+            listOfNotNull(schemaVersion?.let { "schemaVersion" to it.toString() })
         val encoded = query.joinToString("&") { (key, value) -> "$key=${URLEncoder.encode(value, StandardCharsets.UTF_8)}" }
         val response = http.send(HttpRequest.newBuilder(
             URI("http://localhost:$testHttpPort${StudyApi.BASE}/$studyId/participants/data?$encoded"))
@@ -347,6 +349,8 @@ class PilotE2ETest : ChronicleServerTests() {
                         }
                     }
                 }
+                assertTypedExports(seeded.first(), start, end, now)
+
                 // H-empty-export: a range holding none of their rows still names every documented column once.
                 val empty = start.minusYears(1)
                 for ((type, columns) in pilotExportColumns) {
@@ -358,6 +362,37 @@ class PilotE2ETest : ChronicleServerTests() {
                 }
             }
         }
+    }
+
+    private fun StudyScope.assertTypedExports(
+        one: Seeded, start: OffsetDateTime, end: OffsetDateTime, now: OffsetDateTime,
+    ) {
+        val selected = setOf(one.participant)
+        val typedUsage = mapper.readTree(download(
+            ParticipantDataType.AndroidUsageEvents, selected, start, end, "json", 2,
+        ))
+        assertEquals(2, typedUsage.size())
+        val application = typedUsage.single { it.path("client_event_id").asText() == one.usage.clientEventId.toString() }
+        assertEquals(one.usage.applicationLabel, application.path("application_label").asText())
+        assertTrue(application.path("event_type").isIntegralNumber)
+        val uncertainReread = application.path("uncertain_reread")
+        assertTrue(uncertainReread.isBoolean)
+        assertEquals(one.usage.uncertainReread, uncertainReread.booleanValue())
+        assertEquals("reported_at_read", application.path("timezone_provenance").asText())
+        val device = application.path("random_device_id").asText()
+        assertEquals(device, UUID.fromString(device).toString())
+        assertFalse(application.has("usage_identity_version"))
+        val typedBattery = mapper.readTree(download(
+            ParticipantDataType.AndroidBattery, selected, start, end, "json", 2,
+        )).single()
+        assertEquals(one.battery.levelPercent, typedBattery.path("level_percent").intValue())
+        assertTrue(typedBattery.path("low_power_mode").isNull)
+        val typedAvailability = mapper.readTree(download(
+            ParticipantDataType.AndroidSensorAvailability, selected, now.minusDays(1), now.plusDays(1), "json", 2,
+        )).single()
+        assertTrue(typedAvailability.path("available_sensors").isArray)
+        assertEquals(one.availability.availableSensors.mapTo(hashSetOf()) { it.name },
+            typedAvailability.path("available_sensors").mapTo(hashSetOf()) { it.asText() })
     }
 
     /** CSV defuses a value a spreadsheet would run as a formula by prefixing a quote; JSON keeps it as sent. */

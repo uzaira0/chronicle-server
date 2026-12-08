@@ -409,7 +409,8 @@ public open class StudyController @Inject constructor(
     /** The upload's identity and the settings version and decision sequence its rows were captured under (headers). */
     private fun uploadRequest(
         studyId: UUID, participantId: String, randomDeviceId: UUID, settingsVersion: Int? = null, decisionSeq: Long? = null,
-    ) = CollectionUploadRequest(studyId, participantId, randomDeviceId, uploadSettingsVersion(settingsVersion), uploadDecisionSeq(decisionSeq))
+    ) = CollectionUploadRequest(studyId, participantId, randomDeviceId, uploadSettingsVersion(settingsVersion), uploadDecisionSeq(decisionSeq),
+        (SecurityContextHolder.getContext().authentication as? ApiKeyAuthenticationToken)?.keyId)
 
     private fun uploadSettingsVersion(version: Int? = null): Int? =
         (version?.toString() ?: requestHeader(CollectionUploadEvidence.SETTINGS_VERSION_HEADER))?.let { raw ->
@@ -491,22 +492,6 @@ public open class StudyController @Inject constructor(
         return try {
             val id = enrollmentService.registerDevice(realStudyId, participantId, randomDeviceId, sourceDevice)
 
-            // Audit every device enrollment.
-            auditService.logWithContext {
-                action(AuditEventType.DEVICE_ENROLLMENT)
-                resourceType("Device")
-                resourceId(id)
-                studyId(realStudyId)
-                success(true)
-                accessedPHI(true)
-                phiFields(listOf("participantId", "deviceInfo"))
-                additionalData(mapOf(
-                    "participantId" to participantId,
-                    "randomDeviceId" to id.toString(),
-                    "deviceType" to (sourceDevice.javaClass.simpleName)
-                ))
-            }
-
             // Issue a per-device API key bound to (studyId, participantId, chronicleId).
             // The Android client persists this key and sends it as X-Api-Key for all
             // subsequent uploads to this server. ApiKeyAuthenticationFilter enforces
@@ -524,8 +509,23 @@ public open class StudyController @Inject constructor(
                 proposedApiKey = proposedApiKey,
             ).rawKey
 
-            EnrollmentResponse(chronicleId = id, apiKey = apiKey,
+            val response = EnrollmentResponse(chronicleId = id, apiKey = apiKey,
                 hardStopGeneration = enrollmentService.getDeviceCollectionStatus(realStudyId, participantId).hardStop?.generation ?: 0)
+            auditService.logWithContext {
+                action(AuditEventType.DEVICE_ENROLLMENT)
+                resourceType("Device")
+                resourceId(id)
+                studyId(realStudyId)
+                success(true)
+                accessedPHI(true)
+                phiFields(listOf("participantId", "deviceInfo"))
+                additionalData(mapOf(
+                    "participantId" to participantId,
+                    "randomDeviceId" to id.toString(),
+                    "deviceType" to (sourceDevice.javaClass.simpleName)
+                ))
+            }
+            response
         } catch (ex: Exception) {
             // Log failed enrollment attempts for security monitoring
             auditService.logWithContext {
@@ -549,7 +549,6 @@ public open class StudyController @Inject constructor(
         platform: CollectionPlatform,
     ): EnrollmentPreviewResponse = enrollmentManifestService.getPreview(studyId, participantId, enrollmentCode, platform)
 
-    @Suppress("DEPRECATION")
     override fun enrollV4(
         studyId: UUID,
         participantId: String,
@@ -1636,10 +1635,9 @@ public open class StudyController @Inject constructor(
 
         return try {
             val count = collectionWriteOrReject(realStudyId, participantId, randomDeviceId, "health metrics upload") {
-                participantCollectionAcknowledgmentService.withHealthUploadRecheck(CollectionUploadRequest(
-                    studyId = realStudyId, participantId = participantId, randomDeviceId = randomDeviceId,
-                    settingsVersion = uploadSettingsVersion(), decisionSeq = uploadDecisionSeq(),
-                )) { scope ->
+                participantCollectionAcknowledgmentService.withHealthUploadRecheck(
+                    uploadRequest(realStudyId, participantId, randomDeviceId),
+                ) { scope ->
                     webhookService.withDataSubmission(realStudyId, participantId, ParticipantDataType.AndroidHealthConnect) {
                         healthMetricsUploadService.upload(scope, data)
                     }
@@ -2510,6 +2508,7 @@ public open class StudyController @Inject constructor(
         dataType: ParticipantDataType,
         participantIds: Set<String>,
         window: SynchronousExportWindow,
+        typed: Boolean = false,
     ): Iterable<Map<String, Any>> {
         val startDateTime = window.start
         val endDateTime = window.end
@@ -2521,6 +2520,7 @@ public open class StudyController @Inject constructor(
                 startDateTime,
                 endDateTime,
                 StudySettings(studyService.getStudySettings(studyId)).timeZone(),
+                typed,
             )
 
             ParticipantDataType.AndroidUploadDiagnostics -> downloadService.getParticipantsUploadDiagnosticsData(
@@ -2529,30 +2529,33 @@ public open class StudyController @Inject constructor(
                 startDateTime,
                 endDateTime,
                 StudySettings(studyService.getStudySettings(studyId)).timeZone(),
+                typed,
             )
 
             ParticipantDataType.AndroidUsageEvents -> downloadService.getParticipantsUsageEventsData(
-                studyId, participantIds, startDateTime, endDateTime,
+                studyId, participantIds, startDateTime, endDateTime, typed,
             )
 
             ParticipantDataType.AndroidSensor -> downloadService.getParticipantsAndroidSensorData(
-                studyId, participantIds, startDateTime, endDateTime,
+                studyId, participantIds, startDateTime, endDateTime, typed = typed,
             )
 
-            else -> downloadService.getParticipantsCollectionData(studyId, participantIds, dataType, startDateTime, endDateTime)
+            else -> downloadService.getParticipantsCollectionData(
+                studyId, participantIds, dataType, startDateTime, endDateTime, typed,
+            )
         }
     }
 
     private fun getParticipantsDataWithSensorFilter(
-        studyId: UUID, request: SynchronousExportRequest, window: SynchronousExportWindow,
+        studyId: UUID, request: SynchronousExportRequest, window: SynchronousExportWindow, typed: Boolean,
     ): Iterable<Map<String, Any>> {
         if (request.dataType == ParticipantDataType.AndroidSensor && !request.sensorTypes.isNullOrEmpty()) {
             ensureReadAccess(AclKey(studyId))
             return downloadService.getParticipantsAndroidSensorData(
-                studyId, request.participantId, window.start, window.end, request.sensorTypes,
+                studyId, request.participantId, window.start, window.end, request.sensorTypes, typed,
             )
         }
-        return participantsData(studyId, request.dataType, request.participantId, window)
+        return participantsData(studyId, request.dataType, request.participantId, window, typed)
     }
 
     @PatchMapping(
@@ -2659,8 +2662,9 @@ public open class StudyController @Inject constructor(
             "Requested file type must be json or CSV."
         }
         val window = SynchronousExportLimits.validate(request.participantId, request.startDate, request.endDate)
+        val typed = SynchronousExportLimits.usesTypedProjection(request.schemaVersion, request.responseType)
         val data = getParticipantsDataWithSensorFilter(
-            studyId, request, window,
+            studyId, request, window, typed,
         )
         ChronicleServerUtil.setDownloadContentType(response, request.responseType)
         ChronicleServerUtil.setContentDisposition(response,

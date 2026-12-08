@@ -556,7 +556,8 @@ public open class TimeUseDiaryService(
         participantIds?.let {
             sql += " AND ${PARTICIPANT_ID.name} = ANY(?)"
         }
-        return sql
+        // submission_id is the primary key, so two downloads of the same submissions list them in one order.
+        return "$sql\nORDER BY ${SUBMISSION_DATE.name} ASC, ${SUBMISSION_ID.name} ASC"
     }
 
     private fun getSummarizedTimeUseDiarySql(
@@ -572,7 +573,8 @@ public open class TimeUseDiaryService(
         participantIds?.let {
             sql += " AND ${PARTICIPANT_ID.name} = ANY(?)"
         }
-        return sql
+        // submission_id is the primary key, so two downloads of the same submissions list them in one order.
+        return "$sql\nORDER BY ${SUBMISSION_DATE.name} ASC, ${SUBMISSION_ID.name} ASC"
     }
 
     /**
@@ -603,7 +605,7 @@ public open class TimeUseDiaryService(
         WHERE ${STUDY_ID.name} = ?
         AND ${PARTICIPANT_ID.name} = ?
         AND ${SUBMISSION_DATE.name} >= ? AND ${SUBMISSION_DATE.name} < ?
-        ORDER BY ${SUBMISSION_DATE.name} ASC
+        ORDER BY ${SUBMISSION_DATE.name} ASC, ${SUBMISSION_ID.name} ASC
     """.trimIndent()
 
     /**
@@ -618,7 +620,7 @@ public open class TimeUseDiaryService(
         FROM ${TIME_USE_DIARY_SUBMISSIONS.name}
         WHERE ${STUDY_ID.name} = ?
         AND ${SUBMISSION_DATE.name} >= ? AND ${SUBMISSION_DATE.name} < ?
-        ORDER BY ${SUBMISSION_DATE.name} ASC
+        ORDER BY ${SUBMISSION_DATE.name} ASC, ${SUBMISSION_ID.name} ASC
     """.trimIndent()
 
 }

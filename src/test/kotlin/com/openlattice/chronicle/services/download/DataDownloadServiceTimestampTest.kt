@@ -3,6 +3,7 @@ package com.openlattice.chronicle.services.download
 import com.geekbeast.postgres.PostgresColumnDefinition
 import com.geekbeast.postgres.PostgresDatatype
 import com.openlattice.chronicle.storage.PostgresColumns
+import com.openlattice.chronicle.study.ParticipantDataType
 import com.openlattice.chronicle.storage.PostgresEventColumns
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -19,7 +20,8 @@ import java.time.ZoneOffset
  */
 class DataDownloadServiceTimestampTest {
 
-    private val usageColumns = com.openlattice.chronicle.storage.PostgresEventTables.CHRONICLE_USAGE_EVENTS.columns.toList()
+    /** The columns the usage export reads: every stored column, the V13 device and receipt columns included. */
+    private val usageColumns = DataDownloadService.exportRows(ParticipantDataType.AndroidUsageEvents).table.columns.toList()
     private val sampleTimestamp = PostgresColumnDefinition("sample_timestamp", PostgresDatatype.TIMESTAMPTZ)
 
     @Test
@@ -31,6 +33,25 @@ class DataDownloadServiceTimestampTest {
         assertEquals(id, row[PostgresEventColumns.CLIENT_EVENT_ID.name])
         org.junit.Assert.assertTrue(row.containsKey(PostgresEventColumns.ACTIVITY_CLASS.name))
         assertNull(row[PostgresEventColumns.ACTIVITY_CLASS.name])
+    }
+
+    @Test
+    fun usageRowsKeepTheDeviceAndRereadFlagIndependentlyNullable() {
+        val device = "00000000-0000-4000-8000-0000000000d1"
+        fun row(device: String?, uncertain: Boolean?): Map<String, Any?> {
+            val rs = Mockito.mock(ResultSet::class.java)
+            Mockito.`when`(rs.getString(PostgresEventColumns.USAGE_RANDOM_DEVICE_ID.name)).thenReturn(device)
+            Mockito.`when`(rs.getObject(PostgresEventColumns.UNCERTAIN_REREAD.name)).thenReturn(uncertain)
+            return DataDownloadService.usageEventRow(rs, usageColumns)
+        }
+        val reread = PostgresEventColumns.UNCERTAIN_REREAD.name
+        val deviceColumn = PostgresEventColumns.USAGE_RANDOM_DEVICE_ID.name
+        // A current receipt, a receipt the phone could not be sure it had not sent before, a row stored before
+        // the phone recorded the flag but after the server knew its device, and a fully historical row.
+        assertEquals(mapOf(deviceColumn to device, reread to false), row(device, false).filterKeys { it in setOf(deviceColumn, reread) })
+        assertEquals(mapOf(deviceColumn to device, reread to true), row(device, true).filterKeys { it in setOf(deviceColumn, reread) })
+        assertEquals(mapOf(deviceColumn to device, reread to null), row(device, null).filterKeys { it in setOf(deviceColumn, reread) })
+        assertEquals(mapOf(deviceColumn to null, reread to null), row(null, null).filterKeys { it in setOf(deviceColumn, reread) })
     }
 
     @Test

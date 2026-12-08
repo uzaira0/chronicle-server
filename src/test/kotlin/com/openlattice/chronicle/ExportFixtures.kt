@@ -11,7 +11,8 @@ fun parseExportCsv(body: String): List<Map<String, String>> = CsvMapper().reader
 /** Documented pilot columns, independent of the production export projection. */
 val pilotExportColumns = mapOf(
     ParticipantDataType.AndroidUsageEvents to setOf("app_package_name", "application_label", "activity_class", "username",
-        "interaction_type", "event_type", "event_timestamp", "timezone", "uploaded_at", "client_event_id"),
+        "interaction_type", "event_type", "event_timestamp", "timezone", "uploaded_at", "client_event_id",
+        "random_device_id", "uncertain_reread"),
     ParticipantDataType.AndroidBattery to setOf("sample_id", "sample_timestamp", "timezone", "level_percent",
         "charging_state", "plug_type", "health", "temperature_deci_c", "voltage_millivolts", "uploaded_at", "low_power_mode",
         "random_device_id", "device_type", "producer_version"),

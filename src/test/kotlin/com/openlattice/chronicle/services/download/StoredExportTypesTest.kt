@@ -48,7 +48,9 @@ class StoredExportTypesTest {
     fun studyNoLongerCollectingOffersOnlyWhatWasStored() {
         whenever(studies.getStudy(studyId)).thenReturn(study())
         whenever(storedData.hasRows(any(), any(), any())).thenReturn(false)
-        whenever(storedData.hasRows(eq(studyId), eq(PostgresEventTables.CHRONICLE_USAGE_EVENTS), eq(true))).thenReturn(true)
+        // The usage table the export itself reads (V13's stored columns), so the stub follows the export's owner.
+        val usage = DataDownloadService.exportRows(ParticipantDataType.AndroidUsageEvents)
+        whenever(storedData.hasRows(eq(studyId), eq(usage.table), eq(usage.eventStorage))).thenReturn(true)
         whenever(storedData.hasRows(eq(studyId), eq(ChroniclePostgresTables.APP_USAGE_SURVEY), eq(false))).thenReturn(true)
 
         whenever(storedData.hasRows(eq(studyId), eq(ChroniclePostgresTables.ANDROID_SENSOR_DATA), eq(false))).thenReturn(true)

@@ -58,14 +58,146 @@ class ParticipantExportBoundsTest : ChronicleServerTests() {
         prepareUsageFixture(chronicleClient, study)
         val (participant, _) = uploadedExportParticipant(study, listOf(OffsetDateTime.parse("2026-09-06T01:00:00-03:00")))
         val required = setOf("event_timestamp", "timezone", "app_package_name", "interaction_type",
-            "application_label", "study_id", "participant_id", "username")
+            "application_label", "study_id", "participant_id", "username",
+            "client_event_id", "random_device_id", "uncertain_reread")
+        val identity = mutableMapOf<String, Pair<String?, String?>>()
         val missing = listOf("csv", "json").associateWith { format ->
             val response = downloadParticipantData(study, ExportBoundsCase(listOf(participant), null, null, format, "GET"))
             Assert.assertEquals(format, 200, response.statusCode())
-            val columns = exportRows(format, response.body()).single().keys
-            required - columns
+            val row = exportRows(format, response.body()).single()
+            identity[format] = row["random_device_id"] to row["uncertain_reread"]
+            required - row.keys
         }
         Assert.assertEquals("CSV and JSON preprocessing columns", emptyMap<String, Set<String>>(), missing.filterValues { it.isNotEmpty() })
+        // The reader keeps equal-looking occurrences apart by (device, receipt) and treats
+        // only a receipt the phone marked as not re-read as its own occurrence.
+        for ((format, values) in identity) {
+            val (device, uncertain) = values
+            Assert.assertEquals(format, device, UUID.fromString(device).toString())
+            Assert.assertEquals(format, "false", uncertain)
+        }
+    }
+
+    @Test
+    fun typedJsonUsesTheSameAuthenticatedGetAndBrowserPost() {
+        val study = chronicleClient.studyApi.createStudy(Study(title = "Typed export", contact = "test@example.org"))
+        prepareUsageFixture(chronicleClient, study)
+        val timestamp = OffsetDateTime.parse("2026-09-06T01:00:00-03:00")
+        val (participant, historicalId) = seedHistoricalUsage(study, timestamp)
+        val get = ExportBoundsCase(listOf(participant), null, null, "json", "GET", schemaVersion = 2)
+        val read = downloadParticipantData(study, get)
+        val browser = downloadParticipantData(study, get.copy(method = "POST"))
+        Assert.assertEquals(200, read.statusCode())
+        Assert.assertEquals(200, browser.statusCode())
+        val mapper = ObjectMappers.getJsonMapper()
+        val row = mapper.readTree(read.body()).single()
+        Assert.assertEquals(row, mapper.readTree(browser.body()).single())
+        Assert.assertEquals(historicalId.toString(), row.path("client_event_id").asText())
+        Assert.assertTrue(row.path("event_type").isIntegralNumber)
+        Assert.assertTrue(row.path("uncertain_reread").isNull)
+        Assert.assertTrue("historical rows have no enrolled device", row.path("random_device_id").isNull)
+        Assert.assertEquals(400, downloadParticipantData(study, get.copy(format = "csv")).statusCode())
+        Assert.assertEquals(400, downloadParticipantData(study, get.copy(schemaVersion = 3)).statusCode())
+
+        val (modernParticipant, _) = uploadedExportParticipant(study, listOf(timestamp), unknownZoneAndUncertainReread = true)
+        val modern = downloadParticipantData(study, get.copy(scope = listOf(modernParticipant)))
+        Assert.assertEquals(200, modern.statusCode())
+        val modernRow = mapper.readTree(modern.body()).single()
+        Assert.assertEquals("", modernRow.path("timezone").asText())
+        Assert.assertEquals("unknown", modernRow.path("timezone_provenance").asText())
+        Assert.assertTrue(modernRow.path("uncertain_reread").booleanValue())
+        val modernDevice = modernRow.path("random_device_id").asText()
+        Assert.assertEquals(modernDevice, UUID.fromString(modernDevice).toString())
+    }
+
+    /**
+     * The device and the re-read flag are independently nullable: a row stored after the server knew the phone's
+     * device but before the phone recorded the flag has a device and no flag; a fully historical row has neither.
+     * CSV leaves an absent value empty, both JSON forms write null, and the flag is a JSON boolean, never a string.
+     */
+    @Test
+    fun usageExportWritesTheDeviceAndRereadFlagIndependentlyInEveryFormat() {
+        val study = chronicleClient.studyApi.createStudy(Study(title = "Legacy identity export", contact = "test@example.org"))
+        prepareUsageFixture(chronicleClient, study)
+        val timestamp = OffsetDateTime.parse("2026-09-06T01:00:00-03:00")
+        val legacy = TestDataFactory.participant(ParticipationStatus.ENROLLED)
+        chronicleClient.studyApi.registerParticipant(study, legacy)
+        val knownDevice = UUID.randomUUID()
+        val withDevice = insertLegacyUsage(study, legacy.participantId, timestamp, knownDevice, "org.example.known")
+        val historical = insertLegacyUsage(study, legacy.participantId, timestamp.plusMinutes(1), null, "org.example.historical")
+        val (modern, modernEvents) = uploadedExportParticipant(study, listOf(timestamp))
+        val modernId = modernEvents.single().clientEventId.toString()
+        val scope = listOf(legacy.participantId, modern)
+        val mapper = ObjectMappers.getJsonMapper()
+        // client_event_id -> (random_device_id, uncertain_reread) as each format writes them.
+        val csv = parseExportCsv(downloadParticipantData(study, ExportBoundsCase(scope, null, null, "csv", "GET")).body())
+            .associate { it.getValue("client_event_id") to (it["random_device_id"] to it["uncertain_reread"]) }
+        Assert.assertEquals(mapOf(
+            withDevice.toString() to (knownDevice.toString() to ""),
+            historical.toString() to ("" to ""),
+        ), csv - modernId)
+        Assert.assertEquals("false", csv.getValue(modernId).second)
+        for (version in listOf(null, 2)) {
+            val response = downloadParticipantData(study, ExportBoundsCase(scope, null, null, "json", "GET", schemaVersion = version))
+            Assert.assertEquals("JSON v${version ?: 1}", 200, response.statusCode())
+            val rows = mapper.readTree(response.body()).associateBy { it.path("client_event_id").asText() }
+            val label = "JSON v${version ?: 1}"
+            Assert.assertEquals(label, knownDevice.toString(), rows.getValue(withDevice.toString()).path("random_device_id").asText())
+            Assert.assertTrue(label, rows.getValue(withDevice.toString()).path("uncertain_reread").isNull)
+            Assert.assertTrue(label, rows.getValue(historical.toString()).path("random_device_id").isNull)
+            Assert.assertTrue(label, rows.getValue(historical.toString()).path("uncertain_reread").isNull)
+            val current = rows.getValue(modernId).path("uncertain_reread")
+            Assert.assertTrue("$label: $current", current.isBoolean && !current.booleanValue())
+        }
+    }
+
+    /**
+     * Rows at one instant come out in one order, by device and then receipt, so two downloads of the same data are
+     * byte-identical; the rows are stored in the reverse of that order.
+     */
+    @Test
+    fun usageRowsAtOneInstantDownloadInOneOrder() {
+        val study = chronicleClient.studyApi.createStudy(Study(title = "Same-instant export", contact = "test@example.org"))
+        prepareUsageFixture(chronicleClient, study)
+        val timestamp = OffsetDateTime.parse("2026-09-06T01:00:00-03:00")
+        val participant = TestDataFactory.participant(ParticipationStatus.ENROLLED)
+        chronicleClient.studyApi.registerParticipant(study, participant)
+        val first = UUID(0, 1)
+        val second = UUID(0, 2)
+        // (device, receipt) in export order: devices ascending with the device-less row last, receipts ascending.
+        val expected = listOf(first to UUID(0, 11), first to UUID(0, 12), second to UUID(0, 11), second to UUID(0, 12), null to UUID(0, 13))
+        expected.reversed().forEachIndexed { index, (device, receipt) ->
+            insertLegacyUsage(study, participant.participantId, timestamp, device, "org.example.same$index", receipt)
+        }
+        val case = ExportBoundsCase(listOf(participant.participantId), null, null, "csv", "GET")
+        val download = downloadParticipantData(study, case).body()
+        Assert.assertEquals(expected.map { it.second.toString() }, parseExportCsv(download).map { it.getValue("client_event_id") })
+        Assert.assertEquals(download, downloadParticipantData(study, case).body())
+    }
+
+    /** Sensor samples and availability reports at one instant likewise come out in one order, whatever their storage order. */
+    @Test
+    fun sensorAndCollectionRowsAtOneInstantDownloadInOneOrder() {
+        val api = chronicleClient.studyApi
+        val study = api.createStudy(Study(title = "Same-instant collection export", contact = "test@example.org"))
+        prepareUsageFixture(chronicleClient, study, setOf(AndroidCollectionSource.SENSOR_ACCELEROMETER))
+        val participant = TestDataFactory.participant(ParticipationStatus.ENROLLED)
+        api.registerParticipant(study, participant)
+        val device = TestDataFactory.androidDevice()
+        val mobile = enrollUsageFixture(study, participant.participantId, device).mobileApi
+        val instant = OffsetDateTime.parse("2026-09-06T01:00:00-03:00")
+        val ids = (1..4).map { UUID.fromString("00000000-0000-4000-8000-00000000000$it") }
+        val samples = ids.reversed().map { AndroidSensorSample(it, AndroidSensorType.accelerometer, instant, "America/Santiago", x = 1f) }
+        Assert.assertEquals(samples.size, mobile.uploadAndroidSensorDataReceiptV4(
+            study, participant.participantId, device.randomDeviceId, samples).acceptedIds.size)
+        ids.reversed().forEach { insertAvailability(study, participant.participantId, instant.toInstant(), it) }
+        // Bounded to the one instant, so rows the enrollment itself stores stay out.
+        val case = ExportBoundsCase(listOf(participant.participantId), instant, instant.plusNanos(1_000_000), "csv", "GET")
+        for ((type, column) in listOf("AndroidSensor" to "sample_id", "AndroidSensorAvailability" to "random_device_id")) {
+            val download = downloadParticipantData(study, case, type).body()
+            Assert.assertEquals(type, ids.map { it.toString() }, parseExportCsv(download).map { it.getValue(column) })
+            Assert.assertEquals(type, download, downloadParticipantData(study, case, type).body())
+        }
     }
 
     @Test
@@ -84,16 +216,30 @@ class ParticipantExportBoundsTest : ChronicleServerTests() {
                     buildSet { while (columns.next()) add(columns.getString("COLUMN_NAME")) }
                 }
                 Assert.assertTrue("Database columns for $table", expected.isNotEmpty())
+                val storageOnly = when (type) {
+                    ParticipantDataType.IosScreenTime -> setOf(
+                        ScreenTimeUsageCaptures.CAPTURE_ORDER_COLUMN, ScreenTimeUsageCaptures.LABELS_HASH_COLUMN,
+                        ScreenTimeUsageCaptures.CAPTURE_SEQUENCE_GENERATION_COLUMN,
+                        ScreenTimeUsageCaptures.CAPTURE_SEQUENCE_COLUMN,
+                    )
+                    ParticipantDataType.AndroidUsageEvents -> setOf("usage_identity_version")
+                    else -> emptySet()
+                }
+                // A stored-row definition an export names lists every stored column it does not keep for storage
+                // only, and nothing that is not stored; diagnostics names its table only.
+                val declared = export.table.columns.map { it.name }.toSet()
+                if (declared.isNotEmpty()) {
+                    Assert.assertEquals("Declared $table columns that are not stored", emptySet<String>(), declared - expected)
+                    Assert.assertEquals("Stored $table columns missing from the definition for $type", emptySet<String>(),
+                        expected - declared - storageOnly)
+                }
                 val request = ExportBoundsCase(listOf(participant.participantId), null, null, "csv", "GET", type)
                 val response = downloadParticipantData(study, request)
                 Assert.assertEquals(type.name, 200, response.statusCode())
                 val header = response.body().lineSequence().first().split(',').toSet()
-                // Screen Time's newest-capture query uses these storage fields internally.
-                val storageOnly = if (type == ParticipantDataType.IosScreenTime) setOf(
-                    ScreenTimeUsageCaptures.CAPTURE_ORDER_COLUMN, ScreenTimeUsageCaptures.LABELS_HASH_COLUMN,
-                    ScreenTimeUsageCaptures.CAPTURE_SEQUENCE_GENERATION_COLUMN, ScreenTimeUsageCaptures.CAPTURE_SEQUENCE_COLUMN,
-                ) else emptySet()
                 Assert.assertEquals("Missing $table columns in $type", storageOnly, expected - header)
+                val calculated = if (type == ParticipantDataType.AppUsageSurvey) setOf("answer_lag_seconds") else emptySet()
+                Assert.assertEquals("Unexpected columns in $type", calculated, header - expected)
             }
         }
     }
@@ -159,16 +305,55 @@ class ParticipantExportBoundsTest : ChronicleServerTests() {
     private data class ExportBoundsCase(
         val scope: List<String>, val start: OffsetDateTime?, val end: OffsetDateTime?, val format: String, val method: String,
         val dataType: ParticipantDataType = ParticipantDataType.AndroidUsageEvents,
+        val schemaVersion: Int? = null,
     )
 
-    private fun uploadedExportParticipant(study: UUID, times: List<OffsetDateTime>): Pair<String, List<ChronicleUsageEvent>> {
+    /** Older stored rows remain exportable after the upload endpoint starts requiring V2 receipts. */
+    private fun seedHistoricalUsage(study: UUID, timestamp: OffsetDateTime): Pair<String, UUID> {
+        val participant = TestDataFactory.participant(ParticipationStatus.ENROLLED)
+        chronicleClient.studyApi.registerParticipant(study, participant)
+        return participant.participantId to insertLegacyUsage(study, participant.participantId, timestamp, null, "org.example.historical")
+    }
+
+    /** A usage row stored before receipts carried an identity version: [device] is null for rows older than V13. */
+    private fun insertLegacyUsage(
+        study: UUID, participantId: String, timestamp: OffsetDateTime, device: UUID?, app: String,
+        eventId: UUID = UUID.randomUUID(),
+    ): UUID {
+        hds.connection.use { connection ->
+            connection.prepareStatement("""
+                INSERT INTO chronicle_usage_events (study_id, participant_id, app_package_name, interaction_type,
+                    event_type, event_timestamp, timezone, username, application_label, uploaded_at, client_event_id,
+                    random_device_id)
+                VALUES (?, ?, ?, 'Activity Resumed', 1, ?, 'America/Santiago', '', 'Fixture', now(), ?, ?)
+            """.trimIndent()).use { statement ->
+                statement.setString(1, study.toString())
+                statement.setString(2, participantId)
+                statement.setString(3, app)
+                statement.setObject(4, timestamp)
+                statement.setString(5, eventId.toString())
+                statement.setObject(6, device)
+                Assert.assertEquals(1, statement.executeUpdate())
+            }
+        }
+        return eventId
+    }
+
+    private fun uploadedExportParticipant(
+        study: UUID, times: List<OffsetDateTime>, unknownZoneAndUncertainReread: Boolean = false,
+    ): Pair<String, List<ChronicleUsageEvent>> {
         val api = chronicleClient.studyApi
         val participant = TestDataFactory.participant(ParticipationStatus.ENROLLED)
         api.registerParticipant(study, participant)
         val device = TestDataFactory.androidDevice()
         val mobile = enrollUsageFixture(study, participant.participantId, device).mobileApi
         val template = TestDataFactory.chronicleUsageEvents(study, participant.participantId, 1).single() as ChronicleUsageEvent
-        val events = times.map { time -> template.copy(timestamp = time, timezone = "America/Santiago", clientEventId = UUID.randomUUID()) }
+        val events = times.map { time ->
+            template.copy(
+                timestamp = time, timezone = if (unknownZoneAndUncertainReread) "" else "America/Santiago",
+                clientEventId = UUID.randomUUID(), usageIdentityVersion = 2, uncertainReread = unknownZoneAndUncertainReread,
+            )
+        }
         Assert.assertEquals(events.size, mobile.uploadAndroidUsageEventDataV4(
             study, participant.participantId, device.randomDeviceId, ChronicleData(events)).acceptedIds.size)
         RLSRequestContext.withSystemContext {
@@ -191,6 +376,7 @@ class ParticipantExportBoundsTest : ChronicleServerTests() {
         parameters += sensorTypes.map { "sensorTypes" to it }
         case.start?.let { parameters += StudyApi.START_DATE to it.toString() }
         case.end?.let { parameters += StudyApi.END_DATE to it.toString() }
+        case.schemaVersion?.let { parameters += "schemaVersion" to it.toString() }
         if (case.method == "POST") parameters += BrowserDownloadContracts.BROWSER_DOWNLOAD_CSRF_FIELD to csrf
         val encoded = parameters.joinToString("&") { (key, value) -> "$key=${URLEncoder.encode(value, StandardCharsets.UTF_8)}" }
         val path = "http://localhost:$testHttpPort${StudyApi.BASE}/$study/participants/data"
@@ -261,7 +447,9 @@ class ParticipantExportBoundsTest : ChronicleServerTests() {
         return SeededCollection(participant.participantId, samples.mapValues { it.value.id }, devices.mapValues { it.value.toString() })
     }
 
-    private fun insertAvailability(study: UUID, participantId: String, reportedAt: Instant): UUID = UUID.randomUUID().also { deviceId ->
+    private fun insertAvailability(
+        study: UUID, participantId: String, reportedAt: Instant, deviceId: UUID = UUID.randomUUID(),
+    ): UUID = deviceId.also {
         hds.connection.use { connection ->
             connection.prepareStatement("""
                 INSERT INTO android_device_sensor_availability (study_id, participant_id, random_device_id, available_sensors, reported_at)

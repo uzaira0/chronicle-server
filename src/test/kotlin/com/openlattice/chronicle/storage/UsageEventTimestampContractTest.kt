@@ -145,22 +145,17 @@ class UsageEventTimestampContractTest {
             LoggerFactory.getLogger(UsageEventTimestampContractTest::class.java)) {})
     }
 
-    /**
-     * The database owns logical event identity, not only the writer's dedupe pass: the fresh schema declares the
-     * identity over every column but the phone's id, NULL equal to NULL, and the key text columns NOT NULL.
-     */
+    /** The database enforces the legacy receipt key with NULL equal to NULL. */
     @Test
     fun freshSchemaDeclaresTheUsageEventIdentity() {
-        val identity = PostgresEventTables.CHRONICLE_USAGE_EVENTS.columns.map { it.name } - CLIENT_EVENT_ID.name
+        val identity = (PostgresEventTables.LEGACY_USAGE_LOGICAL_COLUMNS + UPLOADED_AT).map { it.name }
         hds.connection.use { connection ->
             connection.prepareStatement("""
                 SELECT array_agg(a.attname::text ORDER BY k.ord), bool_and(i.indnullsnotdistinct)
-                FROM pg_constraint c
-                JOIN pg_index i ON i.indexrelid = c.conindid
-                CROSS JOIN LATERAL unnest(c.conkey) WITH ORDINALITY AS k(attnum, ord)
-                JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.attnum
-                WHERE c.conrelid = 'public.chronicle_usage_events'::regclass
-                  AND c.conname = 'chronicle_usage_events_identity' AND c.contype = 'u'
+                FROM pg_index i
+                CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS k(attnum, ord)
+                JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
+                WHERE i.indexrelid = 'public.chronicle_usage_events_legacy_receipt_idx'::regclass AND i.indisunique
             """.trimIndent()).use { statement ->
                 statement.executeQuery().use { rows ->
                     assertTrue(rows.next())
@@ -188,7 +183,7 @@ class UsageEventTimestampContractTest {
         assertEquals(1, UsageEventStorageWriter.write(hds,
             listOf(UsageEventQueueEntry(study, "p1", columns(Event(null)), FIRST_UPLOAD)), logger) {})
         // Same identity, no phone id: the client_event_id index cannot be what refuses it.
-        val identity = (PostgresEventTables.CHRONICLE_USAGE_EVENTS.columns - CLIENT_EVENT_ID).joinToString { it.name }
+        val identity = (PostgresEventTables.LEGACY_USAGE_LOGICAL_COLUMNS + UPLOADED_AT).joinToString { it.name }
         val duplicate = assertThrows(PSQLException::class.java) {
             hds.connection.use { connection ->
                 connection.prepareStatement(
@@ -200,7 +195,7 @@ class UsageEventTimestampContractTest {
             }
         }
         assertEquals("23505", duplicate.sqlState)
-        assertEquals("chronicle_usage_events_identity", duplicate.serverErrorMessage?.constraint)
+        assertEquals("chronicle_usage_events_legacy_receipt_idx", duplicate.serverErrorMessage?.constraint)
     }
 
     @Test
@@ -219,6 +214,8 @@ class UsageEventTimestampContractTest {
         val partition = sql.substringAfter("PARTITION BY ").substringBefore("ORDER BY")
 
         assertFalse(partition.contains(UPLOADED_AT.name))
+        assertFalse(partition.contains("uncertain_reread"))
+        assertTrue(sql.contains("usage_identity_version IS NULL"))
         assertTrue(sql.contains("ORDER BY ${UPLOADED_AT.name} ASC"))
         assertTrue(sql.contains("duplicate_rank > 1"))
     }

@@ -8,7 +8,11 @@ import com.fasterxml.jackson.databind.node.ObjectNode
 import com.geekbeast.mappers.mappers.ObjectMappers
 import com.openlattice.chronicle.ChronicleServerTests
 import com.openlattice.chronicle.UsageEnrollmentFixtures
+import com.openlattice.chronicle.parseExportCsv
 import com.openlattice.chronicle.pilotExportColumns
+import com.openlattice.chronicle.apikey.ApiKeyApi
+import com.openlattice.chronicle.client.Environment
+import com.openlattice.chronicle.client.RetrofitClientFactory
 import com.openlattice.chronicle.collection.ConsentTrigger
 import com.openlattice.chronicle.generated.ChronicleHeaders
 import com.openlattice.chronicle.services.upload.AppDataUploadService
@@ -17,8 +21,10 @@ import com.openlattice.chronicle.study.ParticipantDataType
 import com.openlattice.chronicle.study.Study
 import com.openlattice.chronicle.study.StudyApi
 import com.openlattice.chronicle.study.StudySettingType
+import com.openlattice.chronicle.util.RandomDeviceIdUtils
 import com.openlattice.chronicle.util.tests.TestDataFactory
 import java.net.URI
+import java.net.URLEncoder
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
@@ -27,6 +33,7 @@ import java.nio.file.Path
 import java.time.Instant
 import java.time.OffsetDateTime
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 import kotlin.io.path.name
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -53,6 +60,8 @@ class AndroidReplayTest : ChronicleServerTests() {
             AndroidCollectionSource.SENSOR_AVAILABILITY, AndroidCollectionSource.BATTERY)
         const val PILOT_PARTICIPANT = "pilot-p-07"
         const val PILOT_DEVICE = "device-7"
+        const val USAGE_DEVICE_A_CAPTURE = "android-usage-identity-v2-device-a"
+        const val USAGE_DEVICE_B_CAPTURE = "android-usage-identity-v2-device-b"
         const val ENROLL_DEVICE = "00000000-0000-4000-8000-000000000007"
         const val PROPOSED_KEY = "ck_AAAAAAAA_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
         const val DISCLOSURE_VERSION = "consent-1"
@@ -63,6 +72,12 @@ class AndroidReplayTest : ChronicleServerTests() {
             "00000000-0000-0000-0000-0000000000a2" to (mapOf("app_package_name" to "com.whatsapp", "application_label" to "WhatsApp",
                 "activity_class" to "", "username" to "Someone else", "timezone" to "America/Santiago",
                 "interaction_type" to "Activity Paused", "event_type" to "2") to Instant.parse("2026-10-31T00:40:00Z")),
+            "00000000-0000-0000-0000-0000000000a3" to (mapOf("app_package_name" to "cl.banco.app", "application_label" to "Banco",
+                "activity_class" to "cl.banco.app.Login", "username" to "Study participant", "timezone" to "America/Santiago",
+                "interaction_type" to "Activity Paused", "event_type" to "2") to Instant.parse("2026-10-30T12:17:00Z")),
+            "00000000-0000-0000-0000-0000000000a4" to (mapOf("app_package_name" to "com.whatsapp", "application_label" to "WhatsApp",
+                "activity_class" to "", "username" to "Someone else", "timezone" to "America/Santiago",
+                "interaction_type" to "Activity Resumed", "event_type" to "1") to Instant.parse("2026-10-31T00:38:00Z")),
         )
         const val PILOT_BATTERY_ID = "00000000-0000-0000-0000-0000000000b1"
         val PILOT_BATTERY = mapOf("timezone" to "America/Santiago", "level_percent" to "37", "charging_state" to "DISCHARGING",
@@ -142,6 +157,54 @@ class AndroidReplayTest : ChronicleServerTests() {
         researcher.testStudyApi.getParticipantsData(studyId, type, setOf(participantId),
             from.atOffset(java.time.ZoneOffset.UTC), to.atOffset(java.time.ZoneOffset.UTC), "json")
             .map { row -> row.mapValues { it.value?.toString().orEmpty() } }
+
+    private fun exportUsageCsv(studyId: UUID, participantId: String, from: Instant, to: Instant): List<Map<String, String>> {
+        val query = mapOf("dataType" to ParticipantDataType.AndroidUsageEvents.name, "participantId" to participantId,
+            "startDate" to from.toString(), "endDate" to to.toString(), "responseType" to "csv")
+            .entries.joinToString("&") { (key, value) -> "$key=${URLEncoder.encode(value, Charsets.UTF_8)}" }
+        val token = activeFixtureToken(testUser1)
+        val url = "http://127.0.0.1:$testHttpPort${StudyApi.BASE}/$studyId/participants/data?$query"
+        val response = http.send(HttpRequest.newBuilder(URI(url))
+            .header("Authorization", "Bearer $token").GET().build(), HttpResponse.BodyHandlers.ofString())
+        assertEquals("Android CSV status", 200, response.statusCode())
+        return parseExportCsv(response.body())
+    }
+
+    private fun checkPilotCsv(studyId: UUID, participantId: String, from: Instant, to: Instant) {
+        val rows = exportUsageCsv(studyId, participantId, from, to)
+        // One phone, four distinct instants: the export lists them in capture order, whatever order they were uploaded in.
+        val captureOrder = PILOT_USAGE.entries.sortedBy { it.value.second }.map { it.key }
+        assertEquals("Android CSV rows in capture order", captureOrder, rows.map { it.getValue("client_event_id") })
+        rows.forEach { entry ->
+            val id = entry.getValue("client_event_id")
+            val (columns, timestamp) = PILOT_USAGE.getValue(id)
+            assertEquals("Android CSV fields", pilotExportColumns.getValue(ParticipantDataType.AndroidUsageEvents), entry.keys)
+            assertEquals(id, columns, entry.filterKeys { it in columns })
+            assertEquals(id, timestamp, OffsetDateTime.parse(entry["event_timestamp"]).toInstant())
+        }
+        checkResearchReader(studyId, participantId, from, to, captureOrder)
+    }
+
+    private fun checkResearchReader(studyId: UUID, participantId: String, from: Instant, to: Instant, fixtureArgs: List<String>) {
+        val probe = checkNotNull(System.getenv("CHRONICLE_ANDROID_REPLAY_PROBE")) { "Android replay requires the research reader probe" }
+        val python = checkNotNull(System.getenv("CHRONICLE_ANDROID_REPLAY_PYTHON")) {
+            "Android replay requires the research reader Python environment"
+        }
+        val capt = Path.of(checkNotNull(System.getenv("CHRONICLE_ANDROID_PILOT_UPLOAD_DIR")))
+        val output = Files.createTempDirectory(capt, "research-download-")
+        // The probe's own message names the check that refused the download, so it goes into the failure.
+        val log = output.resolve("probe.log").toFile()
+        val process = ProcessBuilder(listOf(python, "-I", probe, "http://127.0.0.1:$testHttpPort", studyId.toString(), participantId,
+            from.toString(), to.toString(), output.toString()) + fixtureArgs).redirectErrorStream(true).redirectOutput(log).apply {
+            environment()["CHRONICLE_ANDROID_REPLAY_TOKEN"] = activeFixtureToken(testUser1)
+        }.start()
+        try {
+            check(process.waitFor(90, TimeUnit.SECONDS)) { "Android research download check timed out\n${log.readText()}" }
+            assertEquals("Download accepted by the Android preprocessing reader\n${log.readText()}", 0, process.exitValue())
+        } finally {
+            if (process.isAlive) process.destroyForcibly()
+        }
+    }
 
     /** Posts each usage body to the usage route; the receipt must accept every clientEventId it carries. */
     private fun ingestUsage(studyId: UUID, participantId: String, headers: Map<String, String>, bodies: Collection<ByteArray>) {
@@ -223,7 +286,7 @@ class AndroidReplayTest : ChronicleServerTests() {
 
     @Test
     fun capturedPilotUploadsExportEveryValue() {
-        val bodies = captures("CHRONICLE_ANDROID_PILOT_UPLOAD_DIR")
+        val bodies = captures("CHRONICLE_ANDROID_PILOT_UPLOAD_DIR") - setOf(USAGE_DEVICE_A_CAPTURE, USAGE_DEVICE_B_CAPTURE)
         assertEquals("every captured route is replayed", ROUTES.keys, bodies.keys)
         val studyId = study(PILOT_MODULES)
         val participantId = register(studyId, PILOT_PARTICIPANT)
@@ -249,6 +312,7 @@ class AndroidReplayTest : ChronicleServerTests() {
             assertEquals(id, expected.first, row.filterKeys { it in expected.first.keys })
             assertEquals(id, expected.second, OffsetDateTime.parse(row["event_timestamp"]).toInstant())
         }
+        checkPilotCsv(studyId, participantId, from, to)
         val battery = export(studyId, ParticipantDataType.AndroidBattery, participantId, from, to).single()
         assertEquals(PILOT_BATTERY_ID, battery["sample_id"])
         assertEquals(PILOT_BATTERY, battery.filterKeys { it in PILOT_BATTERY.keys })
@@ -258,6 +322,77 @@ class AndroidReplayTest : ChronicleServerTests() {
         val display = mapOf("screen_width_pixels" to "", "screen_height_pixels" to "", "screen_density_dpi" to "",
             "screen_xdpi" to "", "screen_ydpi" to "", "display_rotation" to "", "interaction_pointer_capture_capability" to "")
         assertEquals(display, sensors.filterKeys { it in display })
+    }
+
+    @Test
+    fun capturedUsageOccurrencesSurviveDeviceReplacementAndOneRetry() {
+        val captured = captures("CHRONICLE_ANDROID_PILOT_UPLOAD_DIR")
+        val deviceABody = captured.getValue(USAGE_DEVICE_A_CAPTURE)
+        val deviceBBody = captured.getValue(USAGE_DEVICE_B_CAPTURE)
+        val deviceAEvents = mapper.readTree(deviceABody).toList()
+        val deviceBEvents = mapper.readTree(deviceBBody).toList()
+        val events = deviceAEvents + deviceBEvents
+        assertEquals(listOf(2, 2), listOf(deviceAEvents.size, deviceBEvents.size))
+        assertTrue(events.all { it.path("usageIdentityVersion").asInt() == 2 && it.path("uncertainReread").isBoolean })
+        assertEquals(1, events.count { it.path("uncertainReread").asBoolean() })
+        val expectedIds = listOf("00000000-0000-4000-8000-0000000000a1", "00000000-0000-4000-8000-0000000000a1",
+            "00000000-0000-4000-8000-0000000000a2", "00000000-0000-4000-8000-0000000000b2")
+        assertEquals(expectedIds, events.map { it.path("clientEventId").asText() }.sorted())
+
+        val studyId = study(PILOT_MODULES)
+        val participantId = register(studyId)
+        val deviceA = UsageEnrollmentFixtures.enrollUsageFixture(studyId, participantId,
+            TestDataFactory.androidDevice().copy(randomDeviceId = "usage-device-a"))
+        ingestUsage(studyId, participantId, mobileHeaders(deviceA), listOf(deviceABody))
+        val retried = mapper.writeValueAsBytes(deviceAEvents.take(1))
+        ingestUsage(studyId, participantId, mobileHeaders(deviceA), listOf(retried))
+
+        val keys = RetrofitClientFactory.newClient(Environment.TESTING_CHRONICLE) { activeFixtureToken(testUser1) }
+            .create(ApiKeyApi::class.java)
+        val firstKey = keys.listApiKeys(studyId).single { it.participantId == participantId }
+        keys.revokeApiKey(studyId, firstKey.keyId)
+        val deviceB = UsageEnrollmentFixtures.enrollUsageFixture(studyId, participantId,
+            TestDataFactory.androidDevice().copy(randomDeviceId = "usage-device-b"))
+        ingestUsage(studyId, participantId, mobileHeaders(deviceB), listOf(deviceBBody))
+        val rejected = post(participantPath(studyId, participantId, StudyApi.ANDROID_PATH), mobileHeaders(deviceA), retried)
+        assertEquals("ended device must not upload after replacement", 401, rejected.statusCode())
+        flush()
+
+        val capturedAt = Instant.parse("2026-10-30T12:15:00Z")
+        val from = capturedAt.minusSeconds(1)
+        val to = capturedAt.plusSeconds(1)
+        // Each captured event as it must be stored: under the device the server derived for the enrollment that
+        // uploaded it, with the phone's receipt, flag and instant. The receipt a1 is on both devices, so a row filed
+        // under the other phone's device fails even though every count agrees.
+        fun occurrences(enrollment: UsageEnrollmentFixtures.UsageEnrollmentFixture, events: List<JsonNode>) = events.map {
+            listOf(RandomDeviceIdUtils.deriveRandomDeviceId(studyId, participantId, enrollment.replay.device.randomDeviceId)
+                .toString(), it.path("clientEventId").asText(), it.path("uncertainReread").asBoolean().toString(),
+                OffsetDateTime.parse(it.path("timestamp").asText()).toInstant().toString())
+        }
+        val expectedOccurrences = (occurrences(deviceA, deviceAEvents) + occurrences(deviceB, deviceBEvents))
+            .sortedBy { it.joinToString("|") }
+        assertEquals(2, expectedOccurrences.map { it[0] }.toSet().size)
+        val json = export(studyId, ParticipantDataType.AndroidUsageEvents, participantId, from, to)
+        val csv = exportUsageCsv(studyId, participantId, from, to)
+        for (rows in listOf(json, csv)) {
+            assertEquals(expectedOccurrences, rows.map {
+                listOf(it.getValue("random_device_id"), it.getValue("client_event_id"), it.getValue("uncertain_reread"),
+                    OffsetDateTime.parse(it.getValue("event_timestamp")).toInstant().toString())
+            }.sortedBy { it.joinToString("|") })
+            for (row in rows) {
+                val expected = PILOT_USAGE.values.first().first
+                assertEquals(pilotExportColumns.getValue(ParticipantDataType.AndroidUsageEvents), row.keys)
+                assertEquals(expected, row.filterKeys { it in expected })
+                assertEquals(capturedAt, OffsetDateTime.parse(row.getValue("event_timestamp")).toInstant())
+            }
+        }
+        // The reader's rows are attributed to a phone through its row lineage; the fixture names each enrollment.
+        val deviceBlocks = listOf(deviceA, deviceB).flatMap { enrollment ->
+            listOf("--device-block", enrollment.replay.device.randomDeviceId,
+                RandomDeviceIdUtils.deriveRandomDeviceId(studyId, participantId, enrollment.replay.device.randomDeviceId).toString())
+        }
+        checkResearchReader(studyId, participantId, from, to,
+            expectedIds + "--usage-identity" + expectedOccurrences.flatMap { listOf("--occurrence") + it } + deviceBlocks)
     }
 
     @Test

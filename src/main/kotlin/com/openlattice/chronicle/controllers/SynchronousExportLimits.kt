@@ -15,6 +15,12 @@ internal data class SynchronousExportWindow(val start: OffsetDateTime, val end: 
 
 /** Request checks for synchronous participant-data exports; results stream, they are never capped. */
 internal object SynchronousExportLimits {
+    fun usesTypedProjection(schemaVersion: Int, fileType: FileType): Boolean = when {
+        schemaVersion == 1 -> false
+        schemaVersion == 2 && fileType == FileType.json -> true
+        else -> reject(Messages.get("error.export.schemaVersionInvalid"))
+    }
+
     fun validate(
         participantIds: Set<String>,
         start: OffsetDateTime?,
@@ -46,4 +52,5 @@ public data class SynchronousExportRequest(
     @field:Size(max = SynchronousExportBounds.SYNC_EXPORT_MAX_FILENAME_CHARS)
     val fileName: String? = null,
     val sensorTypes: Set<String>? = null,
+    val schemaVersion: Int = 1,
 )

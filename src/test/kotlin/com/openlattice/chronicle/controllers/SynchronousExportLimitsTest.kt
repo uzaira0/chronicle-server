@@ -1,15 +1,39 @@
 package com.openlattice.chronicle.controllers
 
+import com.openlattice.chronicle.data.FileType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
+import org.springframework.context.i18n.LocaleContextHolder
 import org.springframework.http.HttpStatus
 import org.springframework.web.server.ResponseStatusException
 import java.time.OffsetDateTime
+import java.util.Locale
 
 class SynchronousExportLimitsTest {
     private val start = OffsetDateTime.parse("2026-07-01T00:00:00Z")
     private val end = start.plusDays(400)
+
+    @Test
+    fun `invalid schema version uses the request language`() {
+        val previous = LocaleContextHolder.getLocaleContext()
+        val messages = mapOf(
+            Locale.ENGLISH to "schemaVersion must be 1, or 2 for JSON exports.",
+            Locale.forLanguageTag("es") to "schemaVersion debe ser 1, o 2 para las exportaciones en JSON.",
+        )
+        try {
+            messages.forEach { (locale, message) ->
+                LocaleContextHolder.setLocale(locale)
+                val error = assertThrows(ResponseStatusException::class.java) {
+                    SynchronousExportLimits.usesTypedProjection(2, FileType.csv)
+                }
+                assertEquals(HttpStatus.BAD_REQUEST, error.statusCode)
+                assertEquals(message, error.reason)
+            }
+        } finally {
+            LocaleContextHolder.setLocaleContext(previous)
+        }
+    }
 
     @Test
     fun `accepts a 400 day synchronous export`() {

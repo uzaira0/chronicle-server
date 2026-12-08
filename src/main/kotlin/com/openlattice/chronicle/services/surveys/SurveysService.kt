@@ -57,6 +57,7 @@ import com.openlattice.chronicle.storage.PostgresColumns.Companion.QUESTION_TITL
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.RECURRENCE_RULE
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.RESPONSES
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.STUDY_ID
+import com.openlattice.chronicle.storage.PostgresColumns.Companion.SUBMISSION_ID
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.TITLE
 import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.APP_PACKAGE_NAME
 import com.openlattice.chronicle.storage.StorageResolver
@@ -215,6 +216,7 @@ public open class SurveysService(
             SELECT ${PARTICIPANT_ID.name}, ${QUESTION_TITLE.name}, ${COMPLETED_AT.name}, ${RESPONSES.name}
             FROM ${QUESTIONNAIRE_SUBMISSIONS.name}
             WHERE ${STUDY_ID.name} = ? AND ${QUESTIONNAIRE_ID.name} = ?
+            ORDER BY ${COMPLETED_AT.name} ASC, ${SUBMISSION_ID.name} ASC, ${QUESTION_TITLE.name} ASC
         """.trimIndent()
 
         /**

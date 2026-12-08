@@ -18,6 +18,7 @@ public interface DataDownloadManager {
         startDateTime: OffsetDateTime,
         endDateTime: OffsetDateTime,
         studyZone: ZoneId,
+        typed: Boolean = false,
     ): Iterable<Map<String, Any>>
 
     /** Full Android usage-event export, including device lifecycle rows. */
@@ -26,6 +27,7 @@ public interface DataDownloadManager {
         participantIds: Set<String>,
         startDateTime: OffsetDateTime,
         endDateTime: OffsetDateTime,
+        typed: Boolean = false,
     ): Iterable<Map<String, Any>>
 
     /** All Android sensor samples in scope, optionally restricted to the requested sensor names. */
@@ -35,6 +37,7 @@ public interface DataDownloadManager {
         startDateTime: OffsetDateTime,
         endDateTime: OffsetDateTime,
         sensorTypes: Set<String>? = null,
+        typed: Boolean = false,
     ): Iterable<Map<String, Any>>
 
     /** Exports one of the dedicated collection tables through a bounded, study-scoped query. */
@@ -44,6 +47,7 @@ public interface DataDownloadManager {
         dataType: StudyParticipantDataType,
         startDateTime: OffsetDateTime,
         endDateTime: OffsetDateTime,
+        typed: Boolean = false,
     ): Iterable<Map<String, Any>>
 
     /** Full retained Android upload-diagnostic history, filtered by diagnostic day. */
