@@ -214,9 +214,8 @@ class TwoStepOperationFaultTest {
                 { tx ->
                     tx.prepareStatement(StudyService.SET_PARTICIPATION_STATUS_SQL).use {
                         it.setString(1, "NOT_ENROLLED")
-                        it.setObject(2, null)
-                        it.setObject(3, studyId)
-                        it.setString(4, participantId)
+                        it.setObject(2, studyId)
+                        it.setString(3, participantId)
                         it.executeUpdate()
                     }
                 },

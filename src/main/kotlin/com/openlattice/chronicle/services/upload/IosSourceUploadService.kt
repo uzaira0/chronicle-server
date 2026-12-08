@@ -277,7 +277,8 @@ public open class IosUserIdentificationUploadService(storageResolver: StorageRes
         "trigger" to record.trigger.name, "thresholdMinutes" to record.thresholdMinutes,
     )
 
-    override fun observedAt(record: IosUserIdentificationPrompt): OffsetDateTime = record.promptedAt
+    override fun observedAt(record: IosUserIdentificationPrompt): OffsetDateTime =
+        record.answeredAt?.takeIf { it.isBefore(record.promptedAt) } ?: record.promptedAt
 }
 
 /** The upload service of every iOS source with its own table: one per source, nothing shared between them. */

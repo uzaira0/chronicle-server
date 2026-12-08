@@ -40,10 +40,6 @@ import com.openlattice.chronicle.storage.rls.RLSConnectionCustomizer
 import com.openlattice.chronicle.study.StudyLifecycleStatus
 import com.openlattice.chronicle.util.LogSanitizer
 import com.openlattice.chronicle.util.SqlFailures
-import com.openlattice.chronicle.util.processClockEstimate
-import com.openlattice.chronicle.util.requireCaptureClockEvidence
-import com.openlattice.chronicle.util.requireServerClockAgreement
-import com.openlattice.chronicle.util.serverClocksDisagree
 import org.slf4j.LoggerFactory
 import org.springframework.http.HttpStatus
 import org.springframework.security.access.AccessDeniedException
@@ -158,8 +154,7 @@ public open class EnrollmentService(
          */
         private val GET_DEVICE_PARTICIPATION_STATUS = """
             SELECT chronicle_has_participant_erasure(?::uuid, ?::text) AS erased, clock_timestamp() AS server_time,
-                   participant.${PARTICIPATION_STATUS.name}, participant.hard_stop_generation, participant.hard_stopped_at,
-                   participant.capture_clock_disputed
+                   participant.${PARTICIPATION_STATUS.name}, participant.hard_stop_generation, participant.hard_stopped_at
             FROM (SELECT 1) one LEFT JOIN LATERAL (
                 SELECT CASE WHEN participant.processing_blocked_at IS NOT NULL
                                   AND participant.${PARTICIPATION_STATUS.name} IN (
@@ -170,9 +165,7 @@ public open class EnrollmentService(
                                   AND participant.${PARTICIPATION_STATUS.name} = '${ParticipationStatus.ENROLLED.name}'
                             THEN '${ParticipationStatus.PAUSED.name}' ELSE participant.${PARTICIPATION_STATUS.name}
                        END AS ${PARTICIPATION_STATUS.name},
-                       participant.hard_stop_generation, participant.hard_stopped_at,
-                       (study.capture_clock_dispute_event_id IS NOT NULL OR
-                        participant.capture_clock_dispute_event_id IS NOT NULL) AS capture_clock_disputed
+                       participant.hard_stop_generation, participant.hard_stopped_at
                 FROM ${STUDY_PARTICIPANTS.name} participant
                 JOIN ${STUDIES.name} study USING (${STUDY_ID.name})
                 LEFT JOIN study_limits limits ON limits.study_id = study.study_id
@@ -403,7 +396,7 @@ public open class EnrollmentService(
     override fun getDeviceParticipationStatus(studyId: UUID, participantId: String): ParticipationStatus =
         readDeviceStatus(studyId, participantId, withWindows = false).participationStatus
 
-    /** Closed capture windows and their database clock reference, while the server clocks agree. */
+    /** Closed capture windows and their database clock reference. */
     override fun getDeviceCollectionStatus(studyId: UUID, participantId: String): MobileParticipationStatus =
         readDeviceStatus(studyId, participantId, withWindows = true)
 
@@ -417,7 +410,6 @@ public open class EnrollmentService(
                     it.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
                 }
                 RLSConnectionCustomizer.withWithdrawalEnrollmentContext(connection) {
-                    val processTime = processClockEstimate()
                     connection.prepareStatement(GET_DEVICE_PARTICIPATION_STATUS).use { ps ->
                         ps.setObject(1, studyId)
                         ps.setString(2, participantId)
@@ -432,21 +424,13 @@ public open class EnrollmentService(
                                 else -> ResultSetAdapters.participantStatus(it)
                             }
                             val serverTime = it.getObject("server_time", OffsetDateTime::class.java)
-                            val disputed = it.getBoolean("capture_clock_disputed")
-                            // An explicit current hard stop takes effect without an uncertain historical timestamp.
-                            val statusOnly = status == ParticipationStatus.ERASED || (status == ParticipationStatus.NOT_ENROLLED &&
-                                (disputed || serverClocksDisagree(serverTime, processTime)))
-                            val published = withWindows && !statusOnly
-                            // A legacy phone uses one time reference for every historical or newly published stop.
-                            if (!statusOnly) {
-                                requireServerClockAgreement(serverTime, processTime)
-                                requireCaptureClockEvidence(disputed)
-                            }
+                            val published = withWindows && status != ParticipationStatus.ERASED
                             MobileParticipationStatus(status, serverTime,
-                                if (published) ParticipantCollectionGate(connection).captureWindows(studyId, participantId, processTime)
+                                if (published) ParticipantCollectionGate(connection).captureWindows(studyId, participantId)
                                 else emptyList(),
                                 it.getObject("hard_stopped_at", OffsetDateTime::class.java)?.takeIf { published }
-                                    ?.let { at -> HardStop(it.getLong("hard_stop_generation"), at) })
+                                    ?.let { at -> HardStop(it.getLong("hard_stop_generation"), at) },
+                                iosUserIdentificationClockReversal = true.takeIf { published })
                         }
                     }
                 }

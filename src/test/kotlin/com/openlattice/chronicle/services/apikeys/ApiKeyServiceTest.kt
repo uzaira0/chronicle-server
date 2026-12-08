@@ -309,10 +309,6 @@ class ApiKeyServiceTest {
         `when`(mockRs.next()).thenReturn(true, false, true)
         `when`(mockRs.getBoolean("revoked")).thenReturn(false)
         `when`(mockRs.getString("participation_status")).thenReturn("ENROLLED")
-        // The database clocks agree with this process, so the claim records no capture clock dispute.
-        val now = OffsetDateTime.now()
-        `when`(mockRs.getObject(1, OffsetDateTime::class.java)).thenReturn(now)
-        `when`(mockRs.getObject(2, OffsetDateTime::class.java)).thenReturn(now)
 
         val intent = service.bindWithdrawalIntent(mockConnection, studyId, participantId, randomDeviceId, keyId, requestId)
 
@@ -328,9 +324,8 @@ class ApiKeyServiceTest {
         assertTrue(statements[4].contains("FROM mobile_withdrawal_requests"))
         assertTrue(statements[5].contains("FROM study_participants"))
         assertTrue(statements[6].contains("INSERT INTO mobile_withdrawal_requests"))
-        assertEquals("SELECT clock_timestamp()", statements[7])
-        assertTrue(statements[8].contains("SET participation_status = 'NOT_ENROLLED'"))
-        assertTrue(statements[9].contains("SET revoked = true"))
+        assertTrue(statements[7].contains("SET participation_status = 'NOT_ENROLLED'"))
+        assertTrue(statements[8].contains("SET revoked = true"))
     }
 
     @Test

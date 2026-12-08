@@ -1,0 +1,30 @@
+id: no-jvm-wall-clock-estimate
+valid:
+  - 'fun elapsedSince(start: Long) = System.nanoTime() - start'
+  - 'fun deadlineStatement() = "SELECT study_ends <= now() FROM study_limits"'
+invalid:
+  - |
+    import java.lang.management.ManagementFactory
+    import java.time.Instant
+    import java.time.OffsetDateTime
+    import java.time.ZoneOffset
+
+    internal fun processClockEstimate(): OffsetDateTime = ManagementFactory.getRuntimeMXBean().let { runtime ->
+        Instant.ofEpochMilli(runtime.startTime).plusMillis(runtime.uptime).atOffset(ZoneOffset.UTC)
+    }
+  - |
+    import java.lang.management.ManagementFactory.getRuntimeMXBean as clock
+    fun read() = clock().uptime
+  - 'fun read() = java.lang.management.ManagementFactory.runtimeMXBean.startTime'
+---
+id: no-jvm-wall-clock-estimate-java
+valid:
+  - 'class Timer { long elapsed(long start) { return System.nanoTime() - start; } }'
+invalid:
+  - |
+    class Estimate {
+      long currentTime() {
+        var runtime = java.lang.management.ManagementFactory.getRuntimeMXBean();
+        return runtime.getStartTime() + runtime.getUptime();
+      }
+    }

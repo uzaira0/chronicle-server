@@ -12,6 +12,7 @@ import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.AndroidFlavour
 import com.openlattice.chronicle.collection.CollectionPlatform
 import com.openlattice.chronicle.collection.CollectionSettings
+import com.openlattice.chronicle.collection.ConsentTrigger
 import com.openlattice.chronicle.collection.IosBuild
 import com.openlattice.chronicle.collection.IosCollectionAcknowledgment
 import com.openlattice.chronicle.collection.IosCollectionSection
@@ -20,6 +21,7 @@ import com.openlattice.chronicle.collection.IosScreenState
 import com.openlattice.chronicle.collection.IosScreenStateEvent
 import com.openlattice.chronicle.collection.IosSourceRecord
 import com.openlattice.chronicle.collection.IosSourceSetting
+import com.openlattice.chronicle.collection.IosUserIdentificationPrompt
 import com.openlattice.chronicle.data.ParticipationStatus
 import com.openlattice.chronicle.generated.ChronicleHeaders
 import com.openlattice.chronicle.generated.CollectionConsentContracts
@@ -72,6 +74,55 @@ class IosSourceUploadRouteTest : ChronicleServerTests() {
         val apiKey: String,
         val preview: EnrollmentPreviewResponse,
     )
+
+    @Test
+    fun exactAcknowledgmentReplaySucceedsButReusingItsDecisionNumberRefusesTheNewDecision() {
+        val initialSources = setOf(IosCollectionSource.SCREEN_TIME, IosCollectionSource.BATTERY)
+        val studyId = iosStudy("iOS acknowledgment replay", initialSources)
+        val iphone = enrollIphone(studyId)
+        val path = "${StudyApi.IOS_PATH}${StudyApi.COLLECTION_ACK_PATH}"
+        val accepted = setOf(IosCollectionSource.SCREEN_TIME)
+        val enrollment = IosCollectionAcknowledgment(
+            build = IosBuild.app_store,
+            acknowledgedSources = accepted,
+            unavailableSources = setOf(IosCollectionSource.BATTERY),
+            acknowledgedAt = captured,
+            settingsVersion = iphone.preview.manifest.settingsVersion,
+            disclosureVersion = iphone.preview.manifest.participantPolicy.version,
+            manifestDigest = iphone.preview.manifestDigest,
+            decisionSeq = 1,
+        )
+        val first = post(iphone, path, mapper.writeValueAsString(enrollment))
+        assertEquals(first.body(), 200, first.statusCode())
+
+        val settings = clientUser1.studyApi.getStudySetting(studyId, StudySettingType.DataCollection) as CollectionSettings
+        clientUser1.studyApi.updateStudySettings(studyId, StudySettingType.DataCollection, settings.copy(ios = allIosSources()))
+        val revised = clientUser1.studyApi.getStudySetting(studyId, StudySettingType.DataCollection) as CollectionSettings
+        val change = enrollment.copy(
+            unavailableSources = IosCollectionSource.activeSources - accepted,
+            acknowledgedAt = captured.plusSeconds(1),
+            trigger = ConsentTrigger.SETTINGS_CHANGE,
+            settingsVersion = revised.settingsVersion,
+        )
+        val replay = post(iphone, path, mapper.writeValueAsString(enrollment))
+        assertEquals(replay.body(), 200, replay.statusCode())
+        assertEquals(first.body(), replay.body())
+        val refused = post(iphone, path, mapper.writeValueAsString(change))
+        assertEquals(refused.body(), 400, refused.statusCode())
+        assertEquals(CollectionConsentContracts.COLLECTION_ACK_REJECTED_CODE, mapper.readTree(refused.body()).path("code").asText())
+        clientUser1.studyApi.getStudyCollectionAcknowledgments(studyId, 10, 0).single().let { stored ->
+            assertEquals(1L, stored.decisionSeq)
+            assertEquals(enrollment.unavailableSources, stored.unavailableSources)
+        }
+
+        val second = post(iphone, path, mapper.writeValueAsString(change.copy(decisionSeq = 2)))
+        assertEquals(second.body(), 200, second.statusCode())
+        val stored = clientUser1.studyApi.getStudyCollectionAcknowledgments(studyId, 10, 0).sortedBy { it.decisionSeq }
+        assertEquals(listOf(1L, 2L), stored.map { it.decisionSeq })
+        assertEquals(change.settingsVersion, stored.last().settingsVersion)
+        assertEquals(ConsentTrigger.SETTINGS_CHANGE, stored.last().trigger)
+        assertEquals(change.unavailableSources, stored.last().unavailableSources)
+    }
 
     @Test
     fun anAcknowledgedIphoneCannotWriteAndroidDiagnosticsOrDisplayDimensions() {
@@ -129,6 +180,36 @@ class IosSourceUploadRouteTest : ChronicleServerTests() {
         // A route takes only its own record: a battery row is not a screen-state row.
         val wrongBody = upload(iphone, IosCollectionSource.SCREEN_STATE, listOf(record(IosCollectionSource.BATTERY)))
         assertEquals(wrongBody.body(), 400, wrongBody.statusCode())
+    }
+
+    @Test
+    fun aReversedIosPromptKeepsBothCapturedTimesAndStillRequiresConsent() {
+        val source = IosCollectionSource.USER_IDENTIFICATION
+        val iphone = enrollIphone(iosStudy("iOS prompt clock change"))
+        val original = record(source) as IosUserIdentificationPrompt
+        val answered = original.promptedAt.minusSeconds(5)
+        val row = original.copy(answeredAt = answered, recordedAt = answered)
+
+        assertEquals(403, upload(iphone, source, listOf(row)).statusCode())
+        assertEquals(200, acknowledge(iphone, emptySet()).statusCode())
+        repeat(2) {
+            assertEquals(setOf(row.recordId), receipt(upload(iphone, source, listOf(row)), source).acceptedIds)
+        }
+        assertEquals(1, rows(source, iphone))
+        hds.connection.use { connection ->
+            connection.prepareStatement(
+                "SELECT prompted_at, answered_at FROM ios_user_identification WHERE study_id = ? AND participant_id = ? AND record_id = ?",
+            ).use { statement ->
+                statement.setObject(1, iphone.studyId)
+                statement.setString(2, iphone.participantId)
+                statement.setObject(3, row.recordId)
+                statement.executeQuery().use { result ->
+                    assertTrue(result.next())
+                    assertEquals(row.promptedAt.toInstant(), result.getObject(1, OffsetDateTime::class.java).toInstant())
+                    assertEquals(answered.toInstant(), result.getObject(2, OffsetDateTime::class.java).toInstant())
+                }
+            }
+        }
     }
 
     @Test
@@ -211,18 +292,21 @@ class IosSourceUploadRouteTest : ChronicleServerTests() {
     }
 
     /** A study collecting every iOS source, with its disclosure published. */
-    private fun iosStudy(title: String): UUID {
+    private fun iosStudy(title: String, enabled: Set<IosCollectionSource> = IosCollectionSource.activeSources): UUID {
         val studyId = clientUser1.studyApi.createStudy(Study(title = title, contact = "tests@openlattice.com"))
         clientUser1.studyApi.updateStudy(studyId, StudyUpdate(
             modules = mapOf(StudyFeature.CHRONICLE_DATA_COLLECTION to emptyMap<String, Any>()),
         ))
         val settings = clientUser1.studyApi.getStudySetting(studyId, StudySettingType.DataCollection) as CollectionSettings
         clientUser1.studyApi.updateStudySettings(studyId, StudySettingType.DataCollection, settings.copy(
-            ios = IosCollectionSection(IosCollectionSource.activeSources.associateWith { IosSourceSetting.defaultFor(it).withEnabled(true) }),
+            ios = allIosSources(enabled),
         ))
         clientUser1.studyApi.updateStudySettings(studyId, StudySettingType.ParticipantPolicy, TestDataFactory.participantPolicy())
         return studyId
     }
+
+    private fun allIosSources(enabled: Set<IosCollectionSource> = IosCollectionSource.activeSources): IosCollectionSection =
+        IosCollectionSection(IosCollectionSource.activeSources.associateWith { IosSourceSetting.defaultFor(it).withEnabled(it in enabled) })
 
     /** Enrolls an iPhone through the public invitation protocol: the iOS preview, then the enroll it binds. */
     private fun enrollIphone(studyId: UUID): Iphone {

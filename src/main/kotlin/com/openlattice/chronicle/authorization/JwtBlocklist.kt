@@ -6,10 +6,8 @@ import com.hazelcast.map.IMap
 import com.openlattice.chronicle.hazelcast.HazelcastMap
 import com.openlattice.chronicle.storage.StorageResolver
 import com.openlattice.chronicle.storage.rls.RLSRequestContext
-import com.openlattice.chronicle.util.expirationCutoff
 import org.slf4j.LoggerFactory
 import java.security.MessageDigest
-import java.time.Clock
 import java.time.Instant
 import java.time.Duration
 import java.time.ZoneOffset
@@ -22,7 +20,6 @@ import java.util.concurrent.TimeUnit
  */
 public class JwtBlocklist(hazelcastInstance: HazelcastInstance,
     private val storageResolver: StorageResolver? = null,
-    private val expirationClock: Clock = Clock.systemUTC(),
 ) {
 
     public data class ActivityTiming(val receivedAt: Instant, val age: Duration = Duration.ZERO) {
@@ -48,14 +45,10 @@ public class JwtBlocklist(hazelcastInstance: HazelcastInstance,
      * @param expiresAt When the token expires (entries auto-evict after this)
      */
     public fun blockToken(tokenId: String, expiresAt: Instant): Boolean {
-        val ttlSeconds = expiresAt.epochSecond - Instant.now().epochSecond
-        if (ttlSeconds > 0) {
-            writeState(blocklist, tokenId, expiresAt.epochSecond, expiresAt)
-            logger.warn("Blocked JWT: {}... (TTL: {}s)", tokenId.take(8), ttlSeconds)
-            return true
-        }
-        logger.warn("JWT already expired, skipping blocklist entry: {}...", tokenId.take(8))
-        return false
+        val written = writeState(blocklist, tokenId, expiresAt.epochSecond, expiresAt)
+        if (written) logger.warn("Blocked JWT: {}...", tokenId.take(8))
+        else logger.warn("JWT already expired, skipping blocklist entry: {}...", tokenId.take(8))
+        return written
     }
 
     /**
@@ -89,23 +82,24 @@ public class JwtBlocklist(hazelcastInstance: HazelcastInstance,
                     """
                     SELECT state_value FROM jwt_session_state
                     WHERE state_group = ? AND state_key = ?
-                      AND (expires_at IS NULL OR expires_at > LEAST(now(), ?::timestamptz))
+                      AND (expires_at IS NULL OR expires_at > now())
                     """.trimIndent(),
                 ).use { statement ->
                     statement.setString(1, map.name); statement.setString(2, key)
-                    statement.setObject(3, expirationCutoff(expirationClock))
                     statement.executeQuery().use { rows -> if (rows.next()) rows.getLong(1) else null }
                 }
             }
         }
     }
 
-    private fun writeState(map: IMap<String, Long>, key: String, value: Long, expiresAt: Instant?) {
+    private fun writeState(map: IMap<String, Long>, key: String, value: Long, expiresAt: Instant?): Boolean {
         storageResolver?.let { storage ->
-            RLSRequestContext.withSystemContext {
+            return RLSRequestContext.withSystemContext {
                 storage.getDefaultPlatformStorage().dataSource.connection.use { connection ->
-                    connection.prepareStatement("""
-                        INSERT INTO jwt_session_state (state_group, state_key, state_value, expires_at) VALUES (?, ?, ?, ?)
+                    val written = connection.prepareStatement("""
+                        INSERT INTO jwt_session_state (state_group, state_key, state_value, expires_at)
+                        SELECT ?, ?, ?, expiry.at FROM (VALUES (?::timestamptz)) expiry(at)
+                        WHERE expiry.at IS NULL OR expiry.at > now()
                         ON CONFLICT (state_group, state_key) DO UPDATE SET
                             state_value = GREATEST(jwt_session_state.state_value, EXCLUDED.state_value),
                             expires_at = CASE WHEN jwt_session_state.expires_at IS NULL OR EXCLUDED.expires_at IS NULL
@@ -113,24 +107,31 @@ public class JwtBlocklist(hazelcastInstance: HazelcastInstance,
                     """.trimIndent()).use { statement ->
                         statement.setString(1, map.name); statement.setString(2, key); statement.setLong(3, value)
                         statement.setObject(4, expiresAt?.atOffset(ZoneOffset.UTC))
-                        statement.executeUpdate()
+                        statement.executeUpdate() != 0
                     }
+                    if (!written) return@use false
                     connection.prepareStatement("""
                         DELETE FROM jwt_session_state WHERE (state_group, state_key) IN (
                             SELECT state_group, state_key FROM jwt_session_state
-                            WHERE expires_at <= LEAST(now(), ?::timestamptz) ORDER BY expires_at
+                            WHERE expires_at <= now() ORDER BY expires_at
                             LIMIT ? FOR UPDATE SKIP LOCKED
                         )
                     """.trimIndent()).use { statement ->
-                        statement.setObject(1, expirationCutoff(expirationClock))
-                        statement.setInt(2, EXPIRED_STATE_PURGE_LIMIT)
+                        statement.setInt(1, EXPIRED_STATE_PURGE_LIMIT)
                         statement.executeUpdate()
                     }
+                    true
                 }
             }
         }
-        if (expiresAt == null) map.set(key, value)
-        else map.set(key, value, maxOf(1, expiresAt.epochSecond - Instant.now().epochSecond), TimeUnit.SECONDS)
+        if (expiresAt == null) {
+            map.set(key, value)
+        } else {
+            val ttlSeconds = expiresAt.epochSecond - Instant.now().epochSecond
+            if (ttlSeconds <= 0) return false
+            map.set(key, value, ttlSeconds, TimeUnit.SECONDS)
+        }
+        return true
     }
 
     private fun sha256(input: String): String =
@@ -179,8 +180,7 @@ public class JwtBlocklist(hazelcastInstance: HazelcastInstance,
         try {
             if (!isSessionActive(tokenValue, issuedAt, expiresAt, idleWindow, timing.receivedAt)) return false
             val previous = readState(activity, key) ?: requireNotNull(issuedAt).epochSecond
-            writeState(activity, key, maxOf(previous, timing.receivedAt.minus(timing.age).epochSecond), expiresAt)
-            return true
+            return writeState(activity, key, maxOf(previous, timing.receivedAt.minus(timing.age).epochSecond), expiresAt)
         } finally {
             activity.unlock(key)
         }

@@ -5,6 +5,7 @@ import com.openlattice.chronicle.storage.ParticipantCollectionGate
 import com.openlattice.chronicle.storage.ParticipantPurgeCutoff
 
 import com.openlattice.chronicle.android.UploadReceipt
+import com.openlattice.chronicle.collection.AndroidCaptureHoldReason
 import com.openlattice.chronicle.collection.AndroidUploadDiagnosticEvent
 import com.openlattice.chronicle.storage.StorageResolver
 import com.openlattice.chronicle.storage.DeletionStudyFence
@@ -178,7 +179,10 @@ public open class UploadDiagnosticsUploadService(
         val httpStatus = event.httpStatus
         if (httpStatus == null) statement.setNull(11, Types.INTEGER) else statement.setInt(11, httpStatus)
         statement.setString(12, event.errorType?.takeIf { ERROR_TYPE.matches(it) })
-        statement.setString(13, event.captureHoldReason?.name)
+        val reportableHold = event.captureHoldReason?.takeIf {
+            it == AndroidCaptureHoldReason.ORIGINAL_AUTHORIZATION_MISSING || it == AndroidCaptureHoldReason.SERVER_REFUSED_CAPTURE
+        }
+        statement.setString(13, reportableHold?.name)
         statement.setObject(14, studyId)
         statement.setString(15, studyId.toString())
         statement.setString(16, participantId)

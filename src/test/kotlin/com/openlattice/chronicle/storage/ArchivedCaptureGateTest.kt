@@ -15,7 +15,6 @@ import com.openlattice.chronicle.data.ParticipationStatus
 import com.openlattice.chronicle.exceptions.CollectionUnavailableException
 import com.openlattice.chronicle.filters.ApiKeyAuthenticationToken
 import com.openlattice.chronicle.ids.HazelcastIdGenerationService
-import com.openlattice.chronicle.observability.ChronicleMetrics
 import com.openlattice.chronicle.services.delete.DataDeletionOrchestrator
 import com.openlattice.chronicle.services.delete.ServerSweepTestFixture
 import com.openlattice.chronicle.services.studies.CollectionHaltedException
@@ -25,7 +24,6 @@ import com.openlattice.chronicle.services.studies.ParticipantProcessingService
 import com.openlattice.chronicle.services.studies.StudyLifecycleService
 import com.openlattice.chronicle.services.studies.StudyLimitsManager
 import com.openlattice.chronicle.services.studies.StudyLimitsService
-import com.openlattice.chronicle.services.studies.studyHasExpired
 import com.openlattice.chronicle.services.surveys.SurveysManager
 import com.openlattice.chronicle.services.upload.UploadDiagnosticsUploadService
 import com.openlattice.chronicle.services.webhooks.WebhookService
@@ -50,7 +48,6 @@ import org.springframework.http.converter.json.MappingJackson2HttpMessageConvert
 import org.springframework.security.core.authority.SimpleGrantedAuthority
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get
 import org.springframework.test.web.servlet.setup.MockMvcBuilders
-import org.springframework.web.server.ResponseStatusException
 import org.springframework.mock.web.MockHttpServletResponse
 
 /**
@@ -198,81 +195,38 @@ class ArchivedCaptureGateTest : MobileCaptureClockTestFixture() {
         } finally { TestSecurityUtils.clearSecurityContext() }
     }
 
-    @Test fun aForwardClockStepTemporarilyStopsCollectionWithoutPermanentlyArchivingTheStudy() {
+    @Test fun anElapsedDeadlinePublishesItsWindowAndArchivesByDatabaseTime() {
         val study = UUID.randomUUID()
-        seed(study, "clock-step")
-        TestSecurityUtils.setupSecurityContext()
-        try {
-            pool("study-clock-step").use { hds ->
-                val storage = resolver(hds)
-                val participants = studyService(storage)
-                val limits = StudyLimitsService(storage, Mockito.mock(HazelcastInstance::class.java, Mockito.RETURNS_DEEP_STUBS))
-                val databaseTime = hds.connection.use(::serverNow)
-                val before = databaseTime.minusDays(60).withNano(0)
-                val ends = before.plusHours(6)
-                val previousEnd = utc(before.minusDays(1))
-                val previousStop = CaptureWindow(utc(before.minusDays(2)), previousEnd)
-                hds.connection.use { connection ->
-                    limits.initializeStudyLimits(connection, study, StudyLimits(studyEnds = ends))
-                    addClosedWindow(connection, study, previousStop.start, previousEnd)
-                }
-                val status = mobileStatusReader(storage, study, "clock-step")
-                withProjectedProcessTime(before) {
-                    automaticArchive(storage)
-                    assertEquals(0, participants.pauseEnrolledParticipants(study))
-                    assertEquals("ACTIVE", lifecycle(hds, study))
-                    assertEquals(503, status().status)
-                    assertUploadRetriesWhileClocksDisagree(storage, study, "clock-step")
-                }
-                setLimit(hds, limits, study, databaseTime.plusHours(6))
-                val recovered = readMobileStatus(status())
-                assertEquals(ParticipationStatus.ENROLLED, recovered.participationStatus)
-                assertEquals(listOf(previousStop), recovered.captureWindows)
-            }
-        } finally { TestSecurityUtils.clearSecurityContext() }
-    }
-
-    @Test fun confirmedActiveDeadlineWithFastDatabaseWaitsForClockAgreement() =
-        confirmedDeadlineWaitsForClockAgreement(archive = false, databaseAhead = true)
-
-    @Test fun confirmedArchivedDeadlineWithFastDatabaseWaitsForClockAgreement() =
-        confirmedDeadlineWaitsForClockAgreement(archive = true, databaseAhead = true)
-
-    @Test fun confirmedArchivedDeadlineWithSlowDatabaseWaitsForClockAgreement() =
-        confirmedDeadlineWaitsForClockAgreement(archive = true, databaseAhead = false)
-
-    private fun confirmedDeadlineWaitsForClockAgreement(archive: Boolean, databaseAhead: Boolean) {
-        val study = UUID.randomUUID()
-        val participant = "confirmed-deadline"
+        val participant = "elapsed-deadline"
         seed(study, participant)
         TestSecurityUtils.setupSecurityContext()
         try {
-            pool("confirmed-fast-db-$archive").use { hds ->
+            pool("elapsed-study-end").use { hds ->
                 val storage = resolver(hds)
-                val databaseTime = utc(hds.connection.use(::serverNow).withNano(0))
-                val processTime = if (databaseAhead) databaseTime.minusHours(6) else databaseTime.plusHours(6)
-                val stop = CaptureWindow(minOf(processTime, databaseTime).minusHours(1))
+                val databaseTime = hds.connection.use(::serverNow)
+                val end = utc(databaseTime.minusMinutes(5).withNano(0))
+                val oldWindow = CaptureWindow(end.minusDays(2), end.minusDays(1))
                 val limits = StudyLimitsService(storage, Mockito.mock(HazelcastInstance::class.java, Mockito.RETURNS_DEEP_STUBS))
-                hds.connection.use { limits.initializeStudyLimits(it, study, StudyLimits(studyEnds = stop.start)) }
-                val status = mobileStatusReader(storage, study, participant)
-                withProjectedProcessTime(processTime) {
-                    if (archive) automaticArchive(storage)
-                    assertEquals(if (archive) "ARCHIVED" else "ACTIVE", lifecycle(hds, study))
-                    assertEquals(503, status().status)
-                    assertUploadRetriesWhileClocksDisagree(storage, study, participant)
+                hds.connection.use { connection ->
+                    limits.initializeStudyLimits(connection, study, StudyLimits(studyEnds = end))
+                    addClosedWindow(connection, study, oldWindow.start, checkNotNull(oldWindow.end))
                 }
-                val stopped = readMobileStatus(status())
-                assertEquals(ParticipationStatus.PAUSED, stopped.participationStatus)
-                assertEquals(listOf(stop), stopped.captureWindows)
-                assertAcquisitionPaused(hds, study, participant)
-                assertTrue(ParticipantCollectionAcknowledgmentService(storage).withCollectionUploadRecheck(
-                    CollectionUploadRequest(study, participant, UUID.randomUUID(), null, null), emptySet(),
-                    allowPartial = false, allowQueuedCaptures = true) { true })
+                val status = mobileStatusReader(storage, study, participant)
+                withProjectedProcessTime(databaseTime.minusMinutes(10)) {
+                    val elapsed = readMobileStatus(status())
+                    assertEquals(ParticipationStatus.PAUSED, elapsed.participationStatus)
+                    assertEquals(listOf(oldWindow, CaptureWindow(end)), elapsed.captureWindows)
+                    assertAcquisitionPaused(hds, study, participant)
+                    assertEquals(1, studyService(storage).pauseEnrolledParticipants(study))
+                    automaticArchive(storage)
+                    assertEquals("ARCHIVED", lifecycle(hds, study))
+                    assertEquals(end, readMobileStatus(status()).captureWindows.first { it.start == end }.start)
+                }
             }
         } finally { TestSecurityUtils.clearSecurityContext() }
     }
 
-    @Test fun aNewManualPauseDoesNotMixItsDatabaseCutoffWithAnotherClock() {
+    @Test fun statusPollPublishesTheDatabasePauseWindow() {
         val study = UUID.randomUUID()
         val participant = "manual-stop"
         seed(study, participant)
@@ -281,17 +235,15 @@ class ArchivedCaptureGateTest : MobileCaptureClockTestFixture() {
             val databaseTime = hds.connection.use(::serverNow)
             hds.connection.use { transitionParticipation(it, study, ParticipationStatus.PAUSED) }
             val status = mobileStatusReader(storage, study, participant)
-            withProjectedProcessTime(databaseTime.minusHours(6)) {
-                assertEquals(503, status().status)
-                assertUploadRetriesWhileClocksDisagree(storage, study, participant)
+            withProjectedProcessTime(databaseTime.minusMinutes(10)) {
+                val paused = readMobileStatus(status())
+                assertEquals(ParticipationStatus.PAUSED, paused.participationStatus)
+                assertFalse(paused.captureWindows.single().start.toInstant().isBefore(databaseTime.toInstant()))
             }
-            val paused = readMobileStatus(status())
-            assertEquals(ParticipationStatus.PAUSED, paused.participationStatus)
-            assertFalse(paused.captureWindows.single().start.toInstant().isBefore(databaseTime.toInstant()))
         }
     }
 
-    @Test fun anAuthorizedPausedUploadWaitsForClockAgreementInTheWriteTransaction() {
+    @Test fun theUploadWriteTransactionAdmitsAnAuthorizedQueuedCapture() {
         val study = UUID.randomUUID()
         val participant = "paused-upload"
         seed(study, participant)
@@ -299,8 +251,10 @@ class ArchivedCaptureGateTest : MobileCaptureClockTestFixture() {
             val storage = resolver(hds)
             val databaseTime = hds.connection.use(::serverNow)
             hds.connection.use { transitionParticipation(it, study, ParticipationStatus.PAUSED) }
-            withProjectedProcessTime(databaseTime.minusHours(6)) {
-                assertUploadRetriesWhileClocksDisagree(storage, study, participant)
+            withProjectedProcessTime(databaseTime.minusMinutes(10)) {
+                assertTrue(ParticipantCollectionAcknowledgmentService(storage).withCollectionUploadRecheck(
+                    CollectionUploadRequest(study, participant, UUID.randomUUID(), null, null), emptySet(),
+                    allowPartial = false, allowQueuedCaptures = true) { true })
             }
         }
     }
@@ -329,24 +283,6 @@ class ArchivedCaptureGateTest : MobileCaptureClockTestFixture() {
         }
     }
 
-    @Test fun discrepantClockDeferralsAreVisible() {
-        val study = UUID.randomUUID()
-        seed(study, "deadline-clock-metric")
-        pool("study-clock-metric").use { hds ->
-            val limits = StudyLimitsService(resolver(hds), Mockito.mock(HazelcastInstance::class.java, Mockito.RETURNS_DEEP_STUBS))
-            hds.connection.use { connection ->
-                val dbNow = serverNow(connection)
-                limits.initializeStudyLimits(connection, study, StudyLimits(studyEnds = dbNow.minusHours(1)))
-                val count = ChronicleMetrics.backgroundTaskFailuresTotal.labels("study_limits")
-                val before = count.get()
-                withProjectedProcessTime(dbNow.minusDays(3)) {
-                    assertFalse(studyHasExpired(connection, study))
-                }
-                assertEquals(before + 1, count.get(), 0.0)
-            }
-        }
-    }
-
     @Test fun aNewBackdatedDeadlineDoesNotRetroactivelyCloseAnActiveStudy() {
         val study = UUID.randomUUID()
         seed(study, "backdated-deadline")
@@ -366,25 +302,21 @@ class ArchivedCaptureGateTest : MobileCaptureClockTestFixture() {
         }
     }
 
-    @Test fun aNewBackdatedDeadlineWaitsOutClockDisagreement() {
+    @Test fun aBackdatedDeadlineEditUsesTheDatabaseClock() {
         val study = UUID.randomUUID()
-        seed(study, "backdated-deadline")
-        pool("study-disputed-backdate").use { hds ->
+        val participant = "backdated-deadline"
+        seed(study, participant)
+        pool("study-backdated-end").use { hds ->
             val limits = StudyLimitsService(resolver(hds), Mockito.mock(HazelcastInstance::class.java, Mockito.RETURNS_DEEP_STUBS))
-            hds.connection.use { connection ->
-                val dbNow = serverNow(connection)
-                limits.initializeStudyLimits(connection, study, StudyLimits(studyEnds = dbNow.plusDays(1)))
-                withProjectedProcessTime(dbNow.minusDays(3)) {
-                    connection.autoCommit = false
-                    val refused = assertThrows(ResponseStatusException::class.java) {
-                        PinnedPlatformConnection.committing(hds, connection) {
-                            limits.setStudyLimits(connection, study, StudyLimits(studyEnds = dbNow.minusDays(4)))
-                        }
-                    }
-                    assertEquals(503, refused.statusCode.value())
-                    connection.rollback()
-                }
-                assertTrue(ParticipantCollectionGate(connection).captureWindows(study, "backdated-deadline").isEmpty())
+            val dbNow = hds.connection.use(::serverNow)
+            hds.connection.use { limits.initializeStudyLimits(it, study, StudyLimits(studyEnds = dbNow.plusDays(1))) }
+            withProjectedProcessTime(dbNow.minusMinutes(10)) {
+                setLimit(hds, limits, study, dbNow.minusDays(1))
+            }
+            val applied = configuredDeadline(hds, study)
+            assertTrue(applied >= dbNow && applied <= hds.connection.use(::serverNow))
+            hds.connection.use {
+                assertEquals(listOf(CaptureWindow(utc(applied))), ParticipantCollectionGate(it).captureWindows(study, participant))
             }
         }
     }
@@ -521,15 +453,6 @@ class ArchivedCaptureGateTest : MobileCaptureClockTestFixture() {
 
 abstract class MobileCaptureClockTestFixture : ServerSweepTestFixture() {
     protected val statusMapper = JacksonSecurityConfig().secureObjectMapper()
-
-    protected fun assertUploadRetriesWhileClocksDisagree(storage: StorageResolver, study: UUID, participant: String) {
-        val refused = assertThrows(ResponseStatusException::class.java) {
-            ParticipantCollectionAcknowledgmentService(storage).withCollectionUploadRecheck(
-                CollectionUploadRequest(study, participant, UUID.randomUUID(), null, null), emptySet(),
-                allowPartial = false, allowQueuedCaptures = true) { error("Disputed upload reached the write transaction") }
-        }
-        assertEquals(503, refused.statusCode.value())
-    }
 
     protected fun mobileStatusReader(
         storage: StorageResolver, study: UUID, participant: String, token: ApiKeyAuthenticationToken? = null,

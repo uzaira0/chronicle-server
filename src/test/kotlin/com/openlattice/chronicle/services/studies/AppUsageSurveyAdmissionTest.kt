@@ -109,6 +109,26 @@ class AppUsageSurveyAdmissionTest {
         return (ParticipantFormKind.APP_USAGE in reminderKinds(study)) to (opened.getOrNull() != null)
     }
 
+    @Test fun surveyAdmissionUsesTheDatabaseClock() = asResearcher {
+        val (study, _) = enrolledStudy()
+        val forms = participantFormAccessServiceForTest(db.storageResolver)
+        val displaced = db.postgres.createConnection("").use { connection ->
+            connection.createStatement().use { statement ->
+                statement.executeQuery("SELECT now() - interval '10 minutes'").use { rows ->
+                    check(rows.next())
+                    rows.getObject(1, OffsetDateTime::class.java).toInstant().toEpochMilli()
+                }
+            }
+        }
+        val runtime = org.mockito.Mockito.mock(java.lang.management.RuntimeMXBean::class.java)
+        whenever(runtime.startTime).thenReturn(displaced)
+        whenever(runtime.uptime).thenReturn(0L)
+        org.mockito.Mockito.mockStatic(java.lang.management.ManagementFactory::class.java, org.mockito.Mockito.CALLS_REAL_METHODS).use {
+            it.`when`<java.lang.management.RuntimeMXBean> { java.lang.management.ManagementFactory.getRuntimeMXBean() }.thenReturn(runtime)
+            assertEquals(true to true, surveyOpen(forms, study))
+        }
+    }
+
     @Test fun surveyRunsOnlyWhileTheStudyCollectsUserIdentification() = asResearcher {
         val forms = participantFormAccessServiceForTest(db.storageResolver)
         assertEquals(false to false, surveyOpen(forms, enrolledStudy(sharedDevices = false).first))

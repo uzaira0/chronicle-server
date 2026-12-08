@@ -1,0 +1,9 @@
+id: no-jvm-wall-clock-estimate
+language: Kotlin
+severity: error
+message: Use PostgreSQL for stored time decisions. JVM startup time and uptime cannot establish a wall-clock instant.
+note: 'Blind spots: The rule detects direct JVM management API references, including imports and aliases. It does not resolve reflective access or clocks supplied by other libraries.'
+files: ["src/main/**"]
+rule:
+  kind: simple_identifier
+  regex: '^(getRuntimeMXBean|runtimeMXBean|RuntimeMXBean)$'

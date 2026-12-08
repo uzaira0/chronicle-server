@@ -6,7 +6,6 @@ import com.geekbeast.postgres.streams.BasePostgresIterable
 import com.geekbeast.postgres.streams.PreparedStatementHolderSupplier
 import com.hazelcast.core.HazelcastInstance
 import com.openlattice.chronicle.hazelcast.HazelcastMap
-import com.openlattice.chronicle.observability.ChronicleMetrics
 import com.openlattice.chronicle.postgres.ResultSetAdapters
 import com.openlattice.chronicle.storage.ChroniclePostgresTables
 import com.openlattice.chronicle.storage.ChroniclePostgresTables.Companion.STUDIES
@@ -18,8 +17,6 @@ import com.openlattice.chronicle.storage.StorageResolver
 import com.openlattice.chronicle.storage.PinnedPlatformConnection
 import com.openlattice.chronicle.study.StudyLifecycleStatus
 import com.openlattice.chronicle.study.StudyLimits
-import com.openlattice.chronicle.util.processClockEstimate
-import com.openlattice.chronicle.util.requireServerClockAgreement
 import java.sql.Connection
 import java.time.OffsetDateTime
 import java.util.*
@@ -48,8 +45,8 @@ public open class StudyLimitsService(
         """.trimIndent()
         private val UPSERT_STUDY_LIMITS = INSERT_STUDY_LIMITS + " ON CONFLICT (${STUDY_ID.name}) DO UPDATE SET " +
             STUDY_LIMITS.columns.drop(1).joinToString(",") { "${it.name} = EXCLUDED.${it.name}" }
-        private val ACTIVE_STUDY_END_EDIT_TIME = """
-            SELECT clock_timestamp() AS edited_at
+        private val ACTIVE_STUDY_END = """
+            SELECT GREATEST(?::timestamptz, clock_timestamp())
             FROM ${STUDIES.name} study LEFT JOIN ${STUDY_LIMITS.name} old USING (${STUDY_ID.name})
             WHERE study.${STUDY_ID.name} = ?
               AND study.lifecycle_status = '${StudyLifecycleStatus.ACTIVE.name}'
@@ -99,14 +96,12 @@ public open class StudyLimitsService(
     }
 
     private fun endForActiveStudyEdit(connection: Connection, studyId: UUID, requested: OffsetDateTime): OffsetDateTime {
-        val editTime = connection.prepareStatement(ACTIVE_STUDY_END_EDIT_TIME).use { statement ->
-            statement.setObject(1, studyId)
-            statement.setObject(2, requested)
-            statement.executeQuery().use { if (it.next()) it.getObject(1, OffsetDateTime::class.java) else null }
-        } ?: return requested
-        val processTime = processClockEstimate()
-        if (requested <= maxOf(editTime, processTime)) requireServerClockAgreement(editTime, processTime)
-        return maxOf(requested, editTime)
+        return connection.prepareStatement(ACTIVE_STUDY_END).use { statement ->
+            statement.setObject(1, requested)
+            statement.setObject(2, studyId)
+            statement.setObject(3, requested)
+            statement.executeQuery().use { if (it.next()) it.getObject(1, OffsetDateTime::class.java) else requested }
+        }
     }
 
     override fun getStudyLimits(studyId: UUID): StudyLimits {
@@ -159,24 +154,12 @@ public open class StudyLimitsService(
     }
 }
 
-internal fun studyHasExpired(connection: Connection, studyId: UUID): Boolean = confirmedStudyEnd(connection, studyId) != null
+internal fun studyHasExpired(connection: Connection, studyId: UUID): Boolean = elapsedStudyEnd(connection, studyId) != null
 
-/** Call after locking the study row, so a concurrent settings edit cannot change the corroborated deadline. */
-internal fun confirmedStudyEnd(connection: Connection, studyId: UUID): OffsetDateTime? = connection.prepareStatement(
-    """SELECT ${STUDY_ENDS.name}, ${STUDY_ENDS.name} <= now() AS reached_in_database,
-           ${STUDY_ENDS.name} <= ?::timestamptz AS reached_by_process
-        FROM ${STUDY_LIMITS.name} WHERE ${STUDY_ID.name} = ?""".trimIndent(),
+/** Call after locking the study row, so a concurrent settings edit cannot change the deadline. */
+internal fun elapsedStudyEnd(connection: Connection, studyId: UUID): OffsetDateTime? = connection.prepareStatement(
+    "SELECT ${STUDY_ENDS.name} FROM ${STUDY_LIMITS.name} WHERE ${STUDY_ID.name} = ? AND ${STUDY_ENDS.name} <= now()",
 ).use { statement ->
-    statement.setObject(1, processClockEstimate())
-    statement.setObject(2, studyId)
-    statement.executeQuery().use { rows ->
-        when {
-            !rows.next() || !rows.getBoolean("reached_in_database") -> null
-            !rows.getBoolean("reached_by_process") -> {
-                ChronicleMetrics.recordBackgroundTaskFailure(ChronicleMetrics.BackgroundTask.STUDY_LIMITS)
-                null
-            }
-            else -> rows.getObject(STUDY_ENDS.name, OffsetDateTime::class.java)
-        }
-    }
+    statement.setObject(1, studyId)
+    statement.executeQuery().use { rows -> if (rows.next()) rows.getObject(1, OffsetDateTime::class.java) else null }
 }

@@ -24,9 +24,7 @@ import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
 import org.testcontainers.containers.PostgreSQLContainer
 import java.security.MessageDigest
-import java.sql.Statement
-import java.time.Clock
-import java.time.Duration
+import java.sql.Connection
 import java.time.Instant
 import java.util.*
 
@@ -224,7 +222,7 @@ class JwtBlocklistTest {
             pg.start()
             ChronicleContractTestSchema.waitForQueryReady(pg)
             ChronicleContractTestSchema.applyFrameworkSchemaAndMigrations(pg)
-            pg.createConnection("").use { connection -> connection.createStatement().use { seedSessionState(it, limit) } }
+            pg.createConnection("").use { seedSessionState(it, limit) }
             for ((index, role) in listOf("chronicle_app", "chronicle").withIndex()) {
                 HikariDataSource().apply {
                     jdbcUrl = pg.jdbcUrl
@@ -235,29 +233,49 @@ class JwtBlocklistTest {
                     val storage = mock<StorageResolver>()
                     whenever(storage.getDefaultPlatformStorage()).thenReturn(
                         ResolvedStorage(PostgresFlavor.VANILLA, RLSDataSources.wrapUncachedRequestScoped(dataSource)))
-                    val applicationClock = Clock.offset(Clock.systemUTC(), Duration.ofDays(-2))
-                    val durable = JwtBlocklist(hz, storage, applicationClock)
+                    val durable = JwtBlocklist(hz, storage)
                     val tokenId = "cleanup-${UUID.randomUUID()}"
-                    assertTrue(durable.blockToken(tokenId, Instant.now().plusSeconds(3600)))
-                    assertTrue(durable.isBlocked(tokenId))
+                    assertWritesUseDatabaseClock(durable, tokenId)
                     assertBoundedPurge(pg, index)
                 }
             }
         }
     }
 
-    private fun seedSessionState(statement: Statement, limit: Int) {
-        statement.executeUpdate("""
+    private fun assertWritesUseDatabaseClock(durable: JwtBlocklist, tokenId: String) {
+        val now = Instant.now()
+        val future = now.plusSeconds(300)
+        val displaced = now.plusSeconds(600)
+        val past = now.minusSeconds(86_400)
+        val earlier = now.minusSeconds(172_800)
+        org.mockito.Mockito.mockStatic(Instant::class.java, org.mockito.Mockito.CALLS_REAL_METHODS).use { clock ->
+            clock.`when`<Instant> { Instant.now() }.thenReturn(displaced)
+            assertTrue(durable.blockToken(tokenId, future))
+            clock.`when`<Instant> { Instant.now() }.thenReturn(earlier)
+            assertTrue(durable.isBlocked(tokenId))
+            assertFalse(durable.isBlocked("database-ahead"))
+            assertFalse(durable.blockToken("already-expired", past))
+        }
+    }
+
+    private fun seedSessionState(connection: Connection, limit: Int) {
+        connection.prepareStatement("""
             INSERT INTO jwt_session_state (state_group, state_key, state_value, expires_at)
             SELECT 'expired-' || (n % 2), n::text, 1, now() - interval '3 days'
-            FROM generate_series(1, ${limit + 1}) n
-        """.trimIndent())
-        statement.executeUpdate("""
+            FROM generate_series(1, ?) n
+        """.trimIndent()).use { statement ->
+            statement.setInt(1, limit + 1)
+            statement.executeUpdate()
+        }
+        connection.prepareStatement("""
             INSERT INTO jwt_session_state (state_group, state_key, state_value, expires_at) VALUES
-                ('retained', 'database-ahead', 1, now() - interval '1 day'),
+                (?, 'database-ahead', 1, now() - interval '1 day'),
                 ('retained', 'unexpired', 1, now() + interval '1 day'),
                 ('retained', 'permanent', 1, NULL)
-        """.trimIndent())
+        """.trimIndent()).use { statement ->
+            statement.setString(1, HazelcastMap.JWT_BLOCKLIST.getMap(hz).name)
+            statement.executeUpdate()
+        }
     }
 
     private fun assertBoundedPurge(pg: PostgreSQLContainer<*>, index: Int) {
@@ -266,14 +284,14 @@ class JwtBlocklistTest {
                 SELECT count(*) FILTER (WHERE expires_at <= now() - interval '2 days'),
                     count(*) FILTER (WHERE expires_at > now()),
                     count(*) FILTER (WHERE expires_at IS NULL),
-                    count(*) FILTER (WHERE state_group = 'retained' AND state_key = 'database-ahead')
+                    count(*) FILTER (WHERE state_key = 'database-ahead')
                 FROM jwt_session_state
             """.trimIndent()).use { rows ->
                 assertTrue(rows.next())
                 assertEquals(1 - index, rows.getInt(1))
                 assertEquals(index + 2, rows.getInt(2))
                 assertEquals(1, rows.getInt(3))
-                assertEquals("a database-only time change cannot remove a live marker", 1, rows.getInt(4))
+                assertEquals("the bounded sweep removes the expired marker once it reaches it", 1 - index, rows.getInt(4))
             }
         } }
     }

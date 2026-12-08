@@ -1,0 +1,11 @@
+id: no-jvm-wall-clock-estimate-java
+language: Java
+severity: error
+message: Use PostgreSQL for stored time decisions. JVM startup time and uptime cannot establish a wall-clock instant.
+note: 'Blind spots: The rule detects direct JVM management API references. It does not resolve reflective access or clocks supplied by other libraries.'
+files: ["src/main/**"]
+rule:
+  any:
+    - kind: identifier
+    - kind: type_identifier
+  regex: '^(getRuntimeMXBean|RuntimeMXBean)$'

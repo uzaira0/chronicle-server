@@ -1,17 +1,20 @@
 package com.openlattice.chronicle.upgrades
 
 import com.openlattice.chronicle.contract.ChronicleContractTestSchema
+import com.openlattice.chronicle.contract.seedEnrolledParticipant
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.sql.Connection
 import java.sql.Statement
+import java.util.UUID
 
 class ClockMigrationTest {
     @Test fun upgradingThePopulatedReleaseRetainsRawCapturesAndPendingUploads() {
         val schema = ChronicleContractTestSchema
         schema.prodPostgresContainer("clock_migration").use { database ->
             database.start()
-            database.createConnection("").use(schema::applyFrameworkSchema)
+            database.createConnection("").use(schema::applyFrameworkBootstrap)
             FlywayMigrationService.baseConfiguration()
                 .dataSource(database.jdbcUrl, database.username, database.password).target("1").load().migrate()
             database.createConnection("").use { connection -> connection.createStatement().use(::insertReleaseRows) }
@@ -25,7 +28,7 @@ class ClockMigrationTest {
         val schema = ChronicleContractTestSchema
         schema.prodPostgresContainer("blank_zone_migration").use { database ->
             database.start()
-            database.createConnection("").use(schema::applyFrameworkSchema)
+            database.createConnection("").use(schema::applyFrameworkBootstrap)
             FlywayMigrationService.baseConfiguration()
                 .dataSource(database.jdbcUrl, database.username, database.password).target("7").load().migrate()
             database.createConnection("").use { connection -> connection.createStatement().use(::insertBlankZoneRows) }
@@ -34,6 +37,78 @@ class ClockMigrationTest {
                 assertEquals(BLANK_ZONE_ROWS.map { (row, filled) -> row.copy(zone = filled) },
                     connection.createStatement().use(::storedZoneRows))
             }
+        }
+    }
+
+    @Test fun upgradingV7DropsTheDisputeColumnsWithExistingReferences() = upgradeV7(populated = true)
+
+    @Test fun upgradingV7DropsTheDisputeColumnsOnAnEmptyInstall() = upgradeV7(populated = false)
+
+    private fun upgradeV7(populated: Boolean) {
+        val schema = ChronicleContractTestSchema
+        val study = UUID.randomUUID()
+        val dispute = UUID.randomUUID()
+        schema.prodPostgresContainer("remove_clock_dispute").use { database ->
+            database.start()
+            database.createConnection("").use(schema::applyFrameworkBootstrap)
+            FlywayMigrationService.baseConfiguration()
+                .dataSource(database.jdbcUrl, database.username, database.password).target("7").load().migrate()
+            if (populated) database.createConnection("").use { seedDisputeReferences(it, study, dispute) }
+            assertTrue(schema.migrate(database).success)
+            database.createConnection("").use { connection ->
+                connection.createStatement().use { assertDisputeColumnsRemoved(it, study, populated) }
+                if (populated) assertDisputeAuditSurvived(connection, study, dispute)
+            }
+        }
+    }
+
+    private fun seedDisputeReferences(connection: Connection, study: UUID, dispute: UUID) {
+        connection.prepareStatement("INSERT INTO studies (study_id, title, capture_clock_dispute_event_id) VALUES (?, 'clock', ?)").use {
+            it.setObject(1, study)
+            it.setObject(2, dispute)
+            assertEquals(1, it.executeUpdate())
+        }
+        seedEnrolledParticipant(connection, study, "clock-participant")
+        connection.prepareStatement("UPDATE study_participants SET capture_clock_dispute_event_id = ? WHERE study_id = ?").use {
+            it.setObject(1, dispute)
+            it.setObject(2, study)
+            assertEquals(1, it.executeUpdate())
+        }
+        connection.prepareStatement("""
+            INSERT INTO audit (event_id, description, acl_key, id, principal_type,
+                principal_id, audit_event_type, study_id, organization_id, data)
+            VALUES (?, 'Fixture clock dispute', 'fixture', gen_random_uuid()::text, 'USER',
+                'fixture', 'ARCHIVE_STUDY', ?, gen_random_uuid()::text, ?)
+        """.trimIndent()).use {
+            it.setObject(1, dispute)
+            it.setString(2, study.toString())
+            it.setString(3, DISPUTE_AUDIT_DATA)
+            assertEquals(1, it.executeUpdate())
+        }
+    }
+
+    private fun assertDisputeAuditSurvived(connection: Connection, study: UUID, dispute: UUID) {
+        connection.prepareStatement("SELECT data FROM audit WHERE event_id = ? AND study_id = ?").use {
+            it.setObject(1, dispute)
+            it.setString(2, study.toString())
+            it.executeQuery().use { rows ->
+                assertTrue(rows.next())
+                assertEquals(DISPUTE_AUDIT_DATA, rows.getString(1))
+            }
+        }
+    }
+
+    private fun assertDisputeColumnsRemoved(statement: Statement, study: UUID, populated: Boolean) {
+        statement.executeQuery(
+            "SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' " +
+                "AND column_name = 'capture_clock_dispute_event_id'",
+        ).use { rows ->
+            check(rows.next())
+            assertEquals(0, rows.getInt(1))
+        }
+        statement.executeQuery("SELECT count(*) FROM study_participants WHERE study_id = '$study'").use { rows ->
+            check(rows.next())
+            assertEquals(if (populated) 1 else 0, rows.getInt(1))
         }
     }
 
@@ -63,6 +138,7 @@ class ClockMigrationTest {
          'Example', gen_random_uuid())"""
 
     private companion object {
+        const val DISPUTE_AUDIT_DATA = """{"captureClockDisputed":true}"""
         const val ZONED_STUDY = "00000000-0000-4000-8000-0000000000a1"
         const val PLAIN_STUDY = "00000000-0000-4000-8000-0000000000a2"
 
