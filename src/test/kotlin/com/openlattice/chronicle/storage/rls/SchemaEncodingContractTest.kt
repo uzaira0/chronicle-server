@@ -18,7 +18,7 @@ class SchemaEncodingContractTest {
             ChronicleContractTestSchema.waitForQueryReady(postgres)
             postgres.createConnection("").use { connection ->
                 assertNonUtf8Encoding(connection)
-                ChronicleContractTestSchema.applyFrameworkSchema(connection)
+                ChronicleContractTestSchema.applyFrameworkBootstrap(connection)
             }
             val failure = assertThrows(FlywayException::class.java) {
                 ChronicleContractTestSchema.migrate(postgres)

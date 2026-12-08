@@ -51,7 +51,7 @@ class ScreenTimeHourTotalsMigrationTest {
     private fun publishedInstall(postgres: org.testcontainers.containers.PostgreSQLContainer<*>, study: UUID) =
         ChronicleContractTestSchema.flywayFor(postgres.jdbcUrl, postgres.username, postgres.password).also {
             postgres.createConnection("").use { connection ->
-                ChronicleContractTestSchema.applyFrameworkSchema(connection)
+                ChronicleContractTestSchema.applyFrameworkBootstrap(connection)
                 connection.createStatement().use { statement ->
                     schemaTwoColumns.forEach { statement.execute("ALTER TABLE ios_screen_time_usage DROP COLUMN $it") }
                 }

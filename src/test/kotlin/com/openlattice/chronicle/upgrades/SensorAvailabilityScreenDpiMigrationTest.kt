@@ -40,7 +40,7 @@ class SensorAvailabilityScreenDpiMigrationTest {
     /** The availability table as 2026.12.3 shipped it, Flyway at V8, and one device snapshot stored. */
     private fun installPublishedRelease(postgres: PostgreSQLContainer<*>) {
         postgres.createConnection("").use { connection ->
-            ChronicleContractTestSchema.applyFrameworkSchema(connection)
+            ChronicleContractTestSchema.applyFrameworkBootstrap(connection)
             connection.createStatement().use { statement ->
                 dpiColumns.forEach { statement.execute("ALTER TABLE android_device_sensor_availability DROP COLUMN $it") }
             }

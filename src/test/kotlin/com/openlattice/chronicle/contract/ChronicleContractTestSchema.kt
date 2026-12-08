@@ -5,9 +5,7 @@ import com.geekbeast.configuration.postgres.PostgresConfiguration
 import com.openlattice.chronicle.configuration.ChronicleStorageConfiguration
 import java.util.Properties
 import java.util.UUID
-import com.openlattice.chronicle.storage.ChroniclePostgresTables
-import com.openlattice.chronicle.storage.PostgresDataTables
-import com.openlattice.chronicle.storage.PostgresEventTables
+import com.openlattice.chronicle.upgrades.FlywayMigrationCommand
 import com.openlattice.chronicle.upgrades.FlywayMigrationService
 import org.flywaydb.core.Flyway
 import org.flywaydb.core.api.output.MigrateResult
@@ -15,8 +13,6 @@ import org.testcontainers.containers.PostgreSQLContainer
 import org.testcontainers.containers.wait.strategy.Wait
 import org.testcontainers.containers.wait.strategy.WaitAllStrategy
 import org.testcontainers.utility.DockerImageName
-import java.lang.reflect.Field
-import java.lang.reflect.Modifier
 import java.nio.file.Files
 import java.nio.file.Path
 import java.sql.Connection
@@ -43,7 +39,7 @@ object ChronicleContractTestSchema {
      * Postgres testcontainer on this constant. Pinned by the index digest of postgres.image in
      * toolchain-manifest.yaml (Testcontainers rejects tag@digest, so the tag lives there).
      */
-    const val PROD_POSTGRES_IMAGE = "percona/percona-distribution-postgresql@sha256:25b6ee7e12e0fb6eb57001b6a89023168b03ae33827e834beb69139b3c092ce7"
+    const val PROD_POSTGRES_IMAGE = "percona/percona-distribution-postgresql@sha256:f4749a863c836416261ad31f5b2af77a4841c39314dff92310f8a8dd08e86638"
     const val TEST_PASSWORD = "testpass"
     const val BOOTSTRAP_MAXIMUM_POOL_SIZE = 2
     const val RUNTIME_USERNAME = "chronicle_app"
@@ -102,38 +98,48 @@ object ChronicleContractTestSchema {
     }
 
     /**
-     * All PostgresTableDefinition fields from ChroniclePostgresTables via reflection,
-     * mirroring the approach used by PostgresTablesPod in production. `fields` and
-     * `declaredFields` overlap for public declared fields, hence distinctBy.
+     * The table definitions `FlywayMigrationCommand` registers before Flyway runs, from the same list
+     * ([FlywayMigrationCommand.frameworkTables]); rhizome's `PostgresTableManager` skips a name it has already
+     * registered, so the first definition of each name is the one production creates.
      */
-    fun allChronicleTableDefinitions(): List<PostgresTableDefinition> =
-        (ChroniclePostgresTables::class.java.fields.asSequence() +
-            ChroniclePostgresTables::class.java.declaredFields.asSequence())
-            .filter { f: Field -> Modifier.isStatic(f.modifiers) && Modifier.isFinal(f.modifiers) }
-            .filter { f: Field -> PostgresTableDefinition::class.java.isAssignableFrom(f.type) }
-            .map { f: Field ->
-                f[null] as PostgresTableDefinition
-            }
-            .distinctBy { it.name }
-            .toList()
+    fun frameworkTableDefinitions(): List<PostgresTableDefinition> =
+        FlywayMigrationCommand.frameworkTables().flatMap { it.tables().toList() }.distinctBy { it.name }
 
     /**
-     * Framework base schema (everything the rhizome PostgresTables framework creates
-     * in production, constraints included), the event-storage tables, and the
-     * `chronicle` JDBC application role that the migration corpus GRANT/REVOKEs against.
+     * Framework base schema (every table the rhizome PostgresTables framework creates
+     * in production, constraints included) and the `chronicle` JDBC application role that
+     * the migration corpus GRANT/REVOKEs against. Tables only, for a test of a database whose framework indexes were
+     * never created (V16 refuses it); everything else prepares a database with [applyFrameworkBootstrap].
      */
-    fun applyFrameworkSchema(conn: Connection) {
+    fun applyFrameworkTablesWithoutIndexes(conn: Connection) {
         bootstrapApplicationRoles(conn)
         conn.createStatement().use { stmt ->
-            for (table in allChronicleTableDefinitions()) {
+            for (table in frameworkTableDefinitions()) {
                 stmt.execute(table.createTableQuery())
             }
-            // Match the production framework definitions; V1 adds the usage-event identity constraint.
-            stmt.execute(PostgresEventTables.CHRONICLE_USAGE_EVENTS.createTableQuery())
-            stmt.execute(PostgresDataTables.CHRONICLE_USAGE_STATS.createTableQuery())
-            stmt.execute(PostgresDataTables.AUDIT.createTableQuery())
             stmt.execute(FlywayMigrationService.ENSURE_CHRONICLE_ROLE_SQL)
         }
+    }
+
+    /**
+     * The framework indexes `FlywayMigrationCommand` creates before Flyway runs: its owner pool sets
+     * `initializeIndices = true`, so rhizome's `PostgresTableManager.registerTables` runs each table's index SQL.
+     */
+    private fun applyFrameworkIndexes(conn: Connection) {
+        conn.createStatement().use { stmt ->
+            for (table in frameworkTableDefinitions()) {
+                table.indexes.forEach { stmt.execute(it.sql()) }
+            }
+        }
+    }
+
+    /**
+     * Framework tables and their indexes, as the owner migration command creates them before Flyway. The only public
+     * bootstrap: V16 refuses to run on a database whose framework indexes were never created.
+     */
+    fun applyFrameworkBootstrap(conn: Connection) {
+        applyFrameworkTablesWithoutIndexes(conn)
+        applyFrameworkIndexes(conn)
     }
 
     /** Real Flyway with the exact production configuration (single source: FlywayMigrationService). */
@@ -147,9 +153,7 @@ object ChronicleContractTestSchema {
 
     /** Framework bootstrap + full Flyway corpus, exactly like a production fresh install. */
     fun applyFrameworkSchemaAndMigrations(container: PostgreSQLContainer<*>) {
-        container.createConnection("").use { conn ->
-            applyFrameworkSchema(conn)
-        }
+        container.createConnection("").use(::applyFrameworkBootstrap)
         val result = migrate(container)
         check(result.success) { "Flyway corpus failed to apply: ${result.warnings}" }
     }

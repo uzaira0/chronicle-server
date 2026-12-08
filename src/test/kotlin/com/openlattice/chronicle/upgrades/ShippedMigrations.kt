@@ -12,3 +12,9 @@ internal fun shippedMigrationsAfter(version: Int): Int =
     checkNotNull(File("src/main/resources/db/migration").listFiles()) { "migration directory missing" }
         .mapNotNull { Regex("""V(\d+)__.+\.sql""").matchEntire(it.name)?.groupValues?.get(1)?.toInt() }
         .count { it > version }
+
+/** The highest version the server ships: where a complete migration leaves the schema. */
+internal val latestShippedVersion: Int =
+    checkNotNull(File("src/main/resources/db/migration").listFiles()) { "migration directory missing" }
+        .mapNotNull { Regex("""V(\d+)__.+\.sql""").matchEntire(it.name)?.groupValues?.get(1)?.toInt() }
+        .max()

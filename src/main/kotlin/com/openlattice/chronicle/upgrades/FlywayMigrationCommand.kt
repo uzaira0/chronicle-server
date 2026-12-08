@@ -9,6 +9,7 @@ import com.fasterxml.jackson.module.kotlin.readValue
 import com.geekbeast.configuration.postgres.PostgresConfiguration
 import com.geekbeast.jdbc.DataSourceManager
 import com.geekbeast.mappers.mappers.ObjectMappers
+import com.geekbeast.postgres.PostgresTables
 import com.openlattice.chronicle.auditing.PostgresAuditingManager
 import com.openlattice.chronicle.configuration.ChronicleStorageConfiguration
 import com.openlattice.chronicle.mapstores.stats.TransactionOnlyParticipantStatsCache
@@ -20,6 +21,9 @@ import com.openlattice.chronicle.services.delete.RestoreContinuityReconciler
 import com.openlattice.chronicle.storage.ChronicleStorage
 import com.openlattice.chronicle.storage.StorageResolver
 import com.openlattice.chronicle.storage.rls.RLSRequestContext
+import org.flywaydb.core.api.FlywayException
+import org.postgresql.util.PSQLException
+import org.postgresql.util.ServerErrorMessage
 
 /**
  * Owner-credential, one-shot Flyway entry point for hardened deployments.
@@ -68,6 +72,38 @@ public object FlywayMigrationCommand {
     }
 
     private fun migrate(properties: Properties) {
+        try {
+            migrateAndReconcile(properties)
+        } catch (failure: FlywayException) {
+            throw withMigrationHint(failure)
+        }
+        println("Owner migration and restore continuity complete")
+    }
+
+    /**
+     * The failure with the recovery hint a migration raised itself (`RAISE EXCEPTION ... USING HINT`, SQLSTATE
+     * P0001), or [failure] unchanged when there is none. DataSourceManager keeps pgjdbc's logServerErrorDetail off on
+     * every pool, so the server's DETAIL and HINT are left out of each exception message; DETAIL can carry row values
+     * and stays out, but a migration's own hint is fixed text written for the operator, who reads this command's
+     * uncaught failure in the migrate container's log that `./chronicle update` prints.
+     */
+    internal fun withMigrationHint(failure: FlywayException): Exception {
+        // Explicit types: pgjdbc annotates these getters with Checker Framework nullness, which is not on the
+        // classpath, so Kotlin cannot infer them.
+        val raised: ServerErrorMessage = generateSequence<Throwable>(failure) { it.cause }
+            .filterIsInstance<PSQLException>()
+            .mapNotNull { error -> val message: ServerErrorMessage? = error.serverErrorMessage; message }
+            .firstOrNull { message -> val state: String? = message.sqlState; state == RAISED_BY_MIGRATION }
+            ?: return failure
+        val raisedHint: String? = raised.hint
+        val hint: String = raisedHint?.takeIf { it.isNotBlank() } ?: return failure
+        return IllegalStateException("${failure.message}\nHint: $hint", failure)
+    }
+
+    /** SQLSTATE of PL/pgSQL `RAISE EXCEPTION` without its own ERRCODE. */
+    private const val RAISED_BY_MIGRATION = "P0001"
+
+    private fun migrateAndReconcile(properties: Properties) {
         val owner = PostgresConfiguration(properties, initializeTables = true, initializeIndices = true)
         val runtime = owner.copy(initializeTables = false, initializeIndices = false)
         DataSourceManager(mapOf(
@@ -76,14 +112,21 @@ public object FlywayMigrationCommand {
             ChronicleStorageConfiguration.DEFAULT_BOOTSTRAP_STORAGE to owner,
         ), HealthCheckRegistry(), MetricRegistry()).use { manager ->
             val storage = StorageResolver(manager, ChronicleStorageConfiguration())
-            val tables = listOf(PostgresTablesPod().postgresTables(), PostgresDataTablesPod().postgresDataTables(),
-                PostgresEventTablesPod().postgresEventTables())
-            FlywayMigrationService(storage, tables).migrate()
+            FlywayMigrationService(storage, frameworkTables()).migrate()
             val erasure = DataDeletionOrchestrator(storage, PostgresAuditingManager(storage), TransactionOnlyParticipantStatsCache)
             RLSRequestContext.withSystemContext { RestoreContinuityReconciler(storage, erasure).reconcile() }
         }
-        println("Owner migration and restore continuity complete")
     }
+
+    /**
+     * The rhizome tables the owner pool registers before Flyway runs, in order; with `initializeIndices` it creates
+     * each table and then its indexes, and the first definition of a table name wins.
+     */
+    internal fun frameworkTables(): List<PostgresTables> = listOf(
+        PostgresTablesPod().postgresTables(),
+        PostgresDataTablesPod().postgresDataTables(),
+        PostgresEventTablesPod().postgresEventTables(),
+    )
 
     private fun requiredEnvironment(name: String): String {
         return requireNotNull(System.getenv(name)?.takeIf { it.isNotBlank() }) {

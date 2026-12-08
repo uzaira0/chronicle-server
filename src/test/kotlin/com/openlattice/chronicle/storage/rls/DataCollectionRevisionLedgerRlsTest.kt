@@ -175,7 +175,7 @@ class DataCollectionRevisionLedgerRlsTest {
     private fun freshDatabase(prefix: String): Connection {
         val jdbcUrl = ChronicleContractTestSchema.createDatabase(postgres, prefix)
         val connection = DriverManager.getConnection(jdbcUrl, postgres.username, postgres.password)
-        ChronicleContractTestSchema.applyFrameworkSchema(connection)
+        ChronicleContractTestSchema.applyFrameworkBootstrap(connection)
         check(ChronicleContractTestSchema.flywayFor(jdbcUrl, postgres.username, postgres.password).migrate().success)
         return connection
     }

@@ -42,7 +42,7 @@ internal class V10CollectionInstall {
     /** The same install over JDBC; tests/selfhost-py/V10CollectionDrill.java installs it for the update drill. */
     fun install(jdbcUrl: String, user: String, password: String) {
         DriverManager.getConnection(jdbcUrl, user, password).use { connection ->
-            ChronicleContractTestSchema.applyFrameworkSchema(connection)
+            ChronicleContractTestSchema.applyFrameworkBootstrap(connection)
             connection.createStatement().use {
                 it.execute("ALTER TABLE participant_collection_acknowledgment DROP COLUMN platform, DROP COLUMN build")
             }
