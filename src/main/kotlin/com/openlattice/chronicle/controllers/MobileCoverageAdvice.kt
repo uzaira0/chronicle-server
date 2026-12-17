@@ -1,5 +1,6 @@
 package com.openlattice.chronicle.controllers
 
+import com.openlattice.chronicle.i18n.Messages
 import com.openlattice.chronicle.services.upload.AndroidRowReceipt
 import com.openlattice.chronicle.storage.MobileCoverage
 import com.openlattice.chronicle.storage.SensorBurstCodec
@@ -52,7 +53,10 @@ public class MobileCoverageAdvice(mapping: RequestMappingHandlerMapping) : Respo
             http.getHeader(AndroidRowReceipt.HEADER) == "1") {
             val rows = http.getAttribute(AndroidRowReceipt.attribute) as? AndroidRowReceipt
             if (mark?.accepted == null || rows == null || rows.acceptedIds.size != body) {
-                throw ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Committed upload receipt unavailable")
+                throw ResponseStatusException(
+                    HttpStatus.SERVICE_UNAVAILABLE,
+                    Messages.get("error.upload.receiptUnavailable"),
+                )
             }
             rows
         } else body
