@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Sourced by run.sh in the disposable fixture. Hold the participant row until
 # the worker has demonstrably blocked, then wait longer than its entire lease.
 sql <<'SQL'
