@@ -25,8 +25,10 @@ internal class SensorBurstWriter(
         study: UUID, participant: String, device: UUID, rows: List<SensorProjection>,
         sent: Int, revision: Int, decision: Long, bodyBytes: Int, wireBytes: Int,
     ): Int {
+        // Same partition gate as StorageIngest, before touching streams or the other FK targets.
         val (deviceId, studyKey) = connection.prepareStatement("""
-            SELECT device_id, study_key FROM devices JOIN studies USING (study_id)
+            SELECT device_id, study_key, pg_advisory_xact_lock_shared(83412, 0)
+            FROM devices JOIN studies USING (study_id)
             WHERE study_id = ? AND participant_id = ? AND random_device_id = ?
         """).use { query ->
             query.setObject(1, study)

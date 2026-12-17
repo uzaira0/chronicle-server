@@ -189,6 +189,8 @@ class ChronicleServerExceptionHandlerTest : ChronicleServerExceptionHandlerTestS
         val e = ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "postgres pool exhausted on host db-7")
         val result = handler.handleResponseStatusException(mockRequest(), e)
         assertEquals(HttpStatus.SERVICE_UNAVAILABLE, result.statusCode)
+        assertEquals(503, result.body?.status)
+        assertEquals("Service Unavailable", result.body?.error)
         assertFalse(requireNotNull(result.body?.message) { "Server error response should include a message" }.contains("db-7"))
     }
 

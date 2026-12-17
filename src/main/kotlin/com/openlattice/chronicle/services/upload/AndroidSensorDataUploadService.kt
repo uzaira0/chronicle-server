@@ -89,10 +89,7 @@ public open class AndroidSensorDataUploadService(
     internal fun ensureWeek(studyKey: Int) {
         storageResolver.getPlatformStorage().connection.use { connection ->
             connection.withTransaction {
-                connection.prepareStatement("SELECT chronicle_sensor_partitions_ensure(?)").use {
-                    it.setInt(1, studyKey)
-                    it.execute()
-                }
+                connection.prepareSensorWeek(studyKey)
                 connection.commit()
             }
         }
@@ -170,5 +167,21 @@ public open class AndroidSensorDataUploadService(
         }
 
         return data.size
+    }
+}
+
+internal fun Connection.prepareSensorWeek(studyKey: Int) {
+    // The failed upload has rolled back. Drain writers before ATTACH takes its first FK lock.
+    // Wait for this study first, so a busy study cannot stall unrelated uploads. The database
+    // function re-enters the same transaction lock before checking and attaching partitions.
+    createStatement().use { it.execute("SET LOCAL lock_timeout = '2s'") }
+    prepareStatement("SELECT pg_advisory_xact_lock(83411, ?)").use {
+        it.setInt(1, studyKey)
+        it.execute()
+    }
+    createStatement().use { it.execute("SELECT pg_advisory_xact_lock(83412, 0)") }
+    prepareStatement("SELECT chronicle_sensor_partitions_ensure(?)").use {
+        it.setInt(1, studyKey)
+        it.execute()
     }
 }

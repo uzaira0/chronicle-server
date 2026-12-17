@@ -33,7 +33,9 @@ internal class ErrorResponses(private val config: ErrorSanitizationConfig) {
         req: HttpServletRequest,
         errorId: String,
         status: HttpStatus = HttpStatus.INTERNAL_SERVER_ERROR,
-    ): ResponseEntity<ApiError> = response(req, errorId, status) { ApiError.internalServerError(errorId = it) }
+    ): ResponseEntity<ApiError> = response(req, errorId, status) {
+        ApiError.internalServerError(errorId = it).copy(status = status.value(), error = status.reasonPhrase)
+    }
 
     fun response(
         req: HttpServletRequest,

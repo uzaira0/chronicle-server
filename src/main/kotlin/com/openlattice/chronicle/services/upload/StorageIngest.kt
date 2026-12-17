@@ -42,8 +42,10 @@ internal class StorageIngest(
         check(!db.autoCommit && db.transactionIsolation == Connection.TRANSACTION_READ_COMMITTED)
     }
 
+    // ATTACH locks the shared foreign-key targets (builds, streams, time_zones) in a different
+    // order from uploads. Join the shared gate before any of those writes, across studies.
     val device = query("""
-        SELECT device_id FROM devices WHERE study_id = ? AND participant_id = ? AND random_device_id = ?
+        SELECT device_id, pg_advisory_xact_lock_shared(83412, 0) FROM devices WHERE study_id = ? AND participant_id = ? AND random_device_id = ?
     """, request.studyId, request.participantId, request.randomDeviceId) { it.getInt(1) }.single()
 
     val cutoff by lazy { ParticipantPurgeCutoff.load(db, request.studyId, request.participantId) }
