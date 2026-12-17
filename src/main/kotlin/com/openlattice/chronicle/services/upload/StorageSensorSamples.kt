@@ -8,6 +8,7 @@ import com.openlattice.chronicle.storage.MissingSensorWeek
 import com.openlattice.chronicle.storage.SensorBurstCodec
 import com.openlattice.chronicle.storage.readSensorBurst
 import com.openlattice.chronicle.storage.sensorQualityFlags
+import com.openlattice.chronicle.util.SqlFailures
 import java.sql.SQLException
 import java.time.temporal.ChronoUnit.MICROS
 import java.util.UUID
@@ -115,9 +116,9 @@ private fun StorageIngest.writeBurst(stream: Long, upload: Long, rows: List<Read
             sensorQualityFlags(axes, false), encoded.payload) == 1)
     } catch (failure: SQLException) {
         if (failure.sqlState == "23514" && failure.message.orEmpty().contains("no partition of relation")) {
-            throw MissingSensorWeek(study, failure)
+            throw MissingSensorWeek(study)
         }
-        throw failure
+        throw SqlFailures.sanitize(failure)
     }
     check(execute("""
         INSERT INTO client_sensor_ids(stream_id, capture_seq, sample_id, original_position)

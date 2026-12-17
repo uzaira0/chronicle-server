@@ -151,6 +151,8 @@ import com.openlattice.chronicle.services.upload.UploadDiagnosticsUploadService
 import com.openlattice.chronicle.services.upload.UploadRowRejectedException
 import com.openlattice.chronicle.services.upload.SensorReceipt
 import com.openlattice.chronicle.storage.MissingSensorWeek
+import com.openlattice.chronicle.util.ChronicleStorageException
+import com.openlattice.chronicle.util.SqlFailures
 import com.openlattice.chronicle.storage.parseSensorUpload
 import com.openlattice.chronicle.services.upload.BatteryRequestRejected
 import com.openlattice.chronicle.services.upload.parseIosBattery
@@ -2314,10 +2316,17 @@ public open class StudyController @Inject constructor(
                 androidSensorDataUploadService.ensureWeek(missing.studyKey)
                 return attempt()
             } catch (failure: Exception) {
-                if (failure !is MissingSensorWeek && failure !is java.sql.SQLException) throw failure
-                sensorWeekUnavailable(failure)
+                when (failure) {
+                    is MissingSensorWeek, is ChronicleStorageException -> sensorWeekUnavailable(failure)
+                    is java.sql.SQLException -> sensorWeekUnavailable(SqlFailures.sanitize(failure))
+                    else -> throw failure
+                }
             }
         } catch (failure: java.sql.SQLException) {
+            val safe = SqlFailures.sanitize(failure)
+            if (failure.sqlState != "CH019") throw safe
+            sensorWeekUnavailable(safe)
+        } catch (failure: ChronicleStorageException) {
             if (failure.sqlState != "CH019") throw failure
             sensorWeekUnavailable(failure)
         }

@@ -6,11 +6,12 @@ import com.openlattice.chronicle.android.UploadRowRejectionReason.CUTOFF_UNRESOL
 import com.openlattice.chronicle.services.upload.UploadRowRejectedException
 import java.sql.Connection
 import java.sql.ResultSet
+import com.openlattice.chronicle.util.SqlFailures
 import java.sql.SQLException
 import java.time.OffsetDateTime
 import java.util.UUID
 
-internal class MissingSensorWeek(val studyKey: Int, cause: SQLException) : RuntimeException(cause)
+internal class MissingSensorWeek(val studyKey: Int) : RuntimeException()
 
 internal class SensorBurstWriter(
     private val connection: Connection,
@@ -185,9 +186,9 @@ internal class SensorBurstWriter(
                 check(query.executeUpdate() == rows.size)
             } catch (failure: SQLException) {
                 if (failure.sqlState == "23514" && failure.message.orEmpty().contains("no partition of relation")) {
-                    throw MissingSensorWeek(studyKey, failure)
+                    throw MissingSensorWeek(studyKey)
                 }
-                throw failure
+                throw SqlFailures.sanitize(failure)
             }
         }
     }

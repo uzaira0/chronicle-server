@@ -24,6 +24,7 @@ import com.openlattice.chronicle.storage.rls.RLSRequestContext
 import com.openlattice.chronicle.util.LogSanitizer
 import java.nio.charset.StandardCharsets
 import java.sql.Connection
+import com.openlattice.chronicle.util.SqlFailures
 import java.sql.SQLException
 import java.time.Clock
 import java.time.OffsetDateTime
@@ -453,7 +454,7 @@ public open class DataDeletionOrchestrator(
                     } catch (failure: SQLException) {
                         // The claim enqueued the erasure. Its required backup can still be pending.
                         if (failure.sqlState == "CB017") throw ConsentCopyPending()
-                        throw failure
+                        throw SqlFailures.sanitize(failure)
                     }
                     connection.commit()
                 }
