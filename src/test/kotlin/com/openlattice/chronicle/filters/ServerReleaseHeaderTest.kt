@@ -45,7 +45,7 @@ class ServerReleaseHeaderTest : ChronicleServerTests() {
             (AndroidCollectionSource.BATTERY to AndroidSourceSetting.defaultFor(AndroidCollectionSource.BATTERY).withEnabled(true)))))
         val participant = TestDataFactory.participant(ParticipationStatus.ENROLLED)
         clientUser1.studyApi.registerParticipant(studyId, participant)
-        return beginUsageEnrollmentFixture(studyId, participant.participantId, TestDataFactory.androidDevice())
+        return beginUsageEnrollmentFixture(studyId, participant.participantId)
             .also(::acknowledgeUsageFixture)
     }
 

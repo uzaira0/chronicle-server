@@ -1,6 +1,8 @@
 package com.openlattice.chronicle.controllers
 
 import com.fasterxml.jackson.databind.JsonMappingException
+import com.openlattice.chronicle.services.studies.ParticipantWithdrawnException
+import com.openlattice.chronicle.services.upload.BatteryRequestRejected
 import com.openlattice.chronicle.auditing.AuditingManager
 import com.openlattice.chronicle.configuration.ErrorSanitizationConfig
 import com.openlattice.chronicle.constants.CustomMediaType.FILE_TYPE_PARAMETER
@@ -39,6 +41,30 @@ import org.springframework.web.server.ResponseStatusException
 class ChronicleServerExceptionHandlerTest : ChronicleServerExceptionHandlerTestSupport() {
 
     @Test
+    fun phoneWithdrawalHasAStableConflictCode() {
+        val response = handler.handleResponseStatusException(MockHttpServletRequest(), ParticipantWithdrawnException())
+        assertEquals(HttpStatus.CONFLICT, response.statusCode)
+        assertEquals("PARTICIPANT_WITHDRAWN", response.body?.code)
+    }
+
+    @Test
+    fun batteryProblemsOnlyIdentifyRejectedRowsForRowDefects() {
+        val row = mapOf("index" to 2, "field" to "record_id", "reason" to "INVALID_FIELD")
+        for (code in listOf("UPLOAD_EVIDENCE_MISSING", "REQUEST_FIELD_REJECTED", "UPLOAD_ROW_REJECTED")) {
+            val rejected = row.takeIf { code == "UPLOAD_ROW_REJECTED" }
+            val result = handler.batteryRequestRejected(BatteryRequestRejected(code, rejected))
+            assertEquals(400, result.statusCode.value())
+            assertEquals("application/problem+json", result.headers.contentType.toString())
+            val body = requireNotNull(result.body)
+            assertEquals(code, body["code"])
+            assertEquals("tag:chronicle.internal,2026:$code", body["type"])
+            assertEquals(rejected?.let { listOf(it) }, body["rejectedRows"])
+            UUID.fromString(body["instance"].toString().removePrefix("urn:uuid:"))
+        }
+    }
+
+
+    @Test
     fun invalidEnumQueryParametersReturnSanitized400AcrossControllers() {
         val mapper = com.openlattice.chronicle.configuration.JacksonSecurityConfig().secureObjectMapper()
         val pod = com.openlattice.chronicle.pods.servlet.ChronicleServerMvcPod(mapper)
@@ -61,7 +87,9 @@ class ChronicleServerExceptionHandlerTest : ChronicleServerExceptionHandlerTestS
         for ((path, parameters, status) in listOf(
             Triple(questionnaireData, mapOf("type" to invalidValue, FILE_TYPE_PARAMETER to invalidValue), badRequest),
             Triple("/chronicle/v3/authorizations", mapOf("objectType" to invalidValue, "permission" to "READ"), badRequest),
-            Triple(questionnaireData, mapOf(FILE_TYPE_PARAMETER to "csv"), HttpStatus.NOT_ACCEPTABLE.value()),
+            // CSV is supported, but the route also requires the type parameter.
+            Triple(questionnaireData, mapOf(FILE_TYPE_PARAMETER to "csv"), badRequest),
+            Triple(questionnaireData, mapOf(FILE_TYPE_PARAMETER to "parquet"), HttpStatus.NOT_ACCEPTABLE.value()),
         )) {
             val request = get(path).contextPath("/chronicle")
             parameters.forEach { (name, value) -> request.param(name, value) }
@@ -74,6 +102,39 @@ class ChronicleServerExceptionHandlerTest : ChronicleServerExceptionHandlerTestS
             for (internal in listOf(invalidValue, "com.openlattice", "org.springframework", id.toString())) {
                 assertFalse(response.contentAsString, response.contentAsString.contains(internal))
             }
+        }
+    }
+
+    @RestController
+    class MissingDecisionFixture {
+        @PostMapping("/missing-authority")
+        fun acknowledge(): Unit = throw com.openlattice.chronicle.services.studies.ReceiptAuthorityUnavailable()
+
+        @PostMapping("/incomplete-history")
+        fun gap(): Unit = throw com.openlattice.chronicle.services.studies.CollectionHistoryIncomplete()
+
+        @PostMapping("/missing-decision")
+        fun upload(): Unit = throw com.openlattice.chronicle.services.studies.CollectionDecisionPendingException()
+    }
+
+    @Test
+    fun missingDecisionIsDistinctFromPendingConsentCopy() {
+        val mapper = com.openlattice.chronicle.configuration.JacksonSecurityConfig().secureObjectMapper()
+        val mvc = MockMvcBuilders.standaloneSetup(MissingDecisionFixture()).setControllerAdvice(handler)
+            .setMessageConverters(org.springframework.http.converter.json.MappingJackson2HttpMessageConverter(mapper))
+            .build()
+        val result = mvc.perform(post("/missing-decision")).andReturn().response
+        assertEquals(400, result.status)
+        val body = mapper.readTree(result.contentAsByteArray)
+        assertEquals(400, body.path("status").intValue())
+        assertEquals("tag:chronicle.internal,2026:DECISION_UNKNOWN", body.path("type").asText())
+        for (route in listOf("/missing-authority", "/incomplete-history")) {
+            val pending = mvc.perform(post(route)).andReturn().response
+            assertEquals(503, pending.status)
+            assertEquals("5", pending.getHeader("Retry-After"))
+            val retry = mapper.readTree(pending.contentAsByteArray)
+            assertEquals(503, retry.path("status").intValue())
+            assertEquals("SERVICE_UNAVAILABLE", retry.path("type").asText())
         }
     }
 
@@ -433,10 +494,12 @@ abstract class ChronicleServerExceptionHandlerTestSupport {
 class ChronicleServerSqlExceptionHandlerTest : ChronicleServerExceptionHandlerTestSupport() {
     @Test
     fun databaseCauseClassificationReturnsClientAndRetryableStatusesWithoutPayload() {
+        val mapper = com.openlattice.chronicle.configuration.JacksonSecurityConfig().secureObjectMapper()
         val cases = listOf(
             SQLException("uniquePayloadSentinel", "22021") to 400,
             SQLException("uniquePayloadSentinel", "22P05") to 400,
             SQLException("uniquePayloadSentinel", "42501") to 403,
+            SQLException("uniquePayloadSentinel", "42P01") to 500,
             SQLException("uniquePayloadSentinel", "53100") to 503,
             SQLTransientConnectionException("uniquePayloadSentinel") to 503,
         )
@@ -446,7 +509,16 @@ class ChronicleServerSqlExceptionHandlerTest : ChronicleServerExceptionHandlerTe
                     else handler.handleSqlException(mockRequest(), error)
                 assertEquals(status, result.statusCode.value())
                 assertFalse(result.body.toString().contains("uniquePayloadSentinel"))
-                if (status == 503) assertEquals("5", result.headers.getFirst("Retry-After"))
+                val body = mapper.readTree(mapper.writeValueAsBytes(result.body))
+                if (status == 503) {
+                    assertEquals("5", result.headers.getFirst("Retry-After"))
+                    assertEquals("SERVICE_UNAVAILABLE", body.path("type").asText())
+                    assertEquals(5, body.path("retryAfter").intValue())
+                } else {
+                    assertNull(result.headers.getFirst("Retry-After"))
+                    assertFalse(body.has("type"))
+                    assertFalse(body.has("retryAfter"))
+                }
             }
         }
     }

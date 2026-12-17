@@ -17,11 +17,14 @@ import com.openlattice.chronicle.mapstores.stats.TransactionOnlyParticipantStats
 import com.openlattice.chronicle.observability.ChronicleMetrics
 import com.openlattice.chronicle.services.apikeys.ApiKeyService
 import com.openlattice.chronicle.storage.DeletionStudyFence
+import com.openlattice.chronicle.storage.ConsentCopyPending
+import com.openlattice.chronicle.storage.ConsentRecovery
 import com.openlattice.chronicle.storage.StorageResolver
 import com.openlattice.chronicle.storage.rls.RLSRequestContext
 import com.openlattice.chronicle.util.LogSanitizer
 import java.nio.charset.StandardCharsets
 import java.sql.Connection
+import java.sql.SQLException
 import java.time.Clock
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
@@ -442,14 +445,26 @@ public open class DataDeletionOrchestrator(
         var outcome = "completed"
         try {
             storageResolver.requireDeletionStorageColocated(operation.studyId)
+            storageResolver.getPlatformStorage().connection.use { connection ->
+                connection.withTransaction {
+                    DeletionStudyFence.exclusive(connection, operation.studyId)
+                    try {
+                        ConsentRecovery.eraseStorage(connection, operation.operationId, claim.leaseToken)
+                    } catch (failure: SQLException) {
+                        // The claim enqueued the erasure. Its required backup can still be pending.
+                        if (failure.sqlState == "CB017") throw ConsentCopyPending()
+                        throw failure
+                    }
+                    connection.commit()
+                }
+            }
             if (operation.mode == DataDeletionMode.STUDY_ERASURE) {
                 erasureOperations.eraseStudy(claim)
                 erasureOperations.completeOperation(claim, null)
                 return
             }
             val participantId = requireNotNull(operation.participantId)
-            erasureOperations.reconcileParticipantSteps(claim, participantId)
-            ChronicleDataAssetRegistry.assetsFor(operation.mode).forEach { asset ->
+            erasureOperations.reconcileParticipantSteps(claim, participantId).forEach { asset ->
                 erasureOperations.eraseAsset(claim, participantId, asset)
             }
             erasureOperations.completeOperation(claim, participantId)

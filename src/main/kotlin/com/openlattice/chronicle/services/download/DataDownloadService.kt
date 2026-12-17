@@ -12,8 +12,10 @@ import com.openlattice.chronicle.storage.studyReadScope
 import com.openlattice.chronicle.storage.zoneOrOffset
 import com.openlattice.chronicle.constants.OutputConstants
 import com.openlattice.chronicle.converters.PostgresDownloadWrapper
+import com.openlattice.chronicle.data.FileType
 import com.openlattice.chronicle.generated.ResearchExportContracts
 import com.openlattice.chronicle.generated.ResearchExportField
+import com.openlattice.chronicle.generated.ResearchExportProjection
 import com.openlattice.chronicle.generated.ResearchFieldType
 import com.openlattice.chronicle.services.surveys.SurveysService
 import com.openlattice.chronicle.services.upload.UploadDiagnosticsUploadService
@@ -52,6 +54,7 @@ import com.openlattice.chronicle.storage.ScreenTimeUsageCaptures
 import com.openlattice.chronicle.storage.StorageResolver
 import com.openlattice.chronicle.storage.IosSourceTables
 import com.openlattice.chronicle.study.ParticipantDataType as StudyParticipantDataType
+import java.io.OutputStream
 import java.sql.PreparedStatement
 import java.sql.ResultSet
 import java.time.OffsetDateTime
@@ -69,8 +72,10 @@ public open class DataDownloadService(
     internal companion object {
         internal class CollectionExportDefinition(
             val table: PostgresTableDefinition,
-            val rows: (where: String, columns: String) -> String =
-                { where, columns -> "SELECT $columns FROM ${table.name} WHERE $where" },
+            val rows: (where: String, columns: String, modern: Boolean) -> String = { where, columns, modern ->
+                val source = if (modern) exportSource(table) else table.name
+                "SELECT $columns FROM $source WHERE $where"
+            },
         )
 
         /** Every export read from one dedicated table: the Android module tables and every iOS source table. */
@@ -128,18 +133,27 @@ public open class DataDownloadService(
         internal fun diagnosticsExclusiveEndDay(endDateTime: OffsetDateTime, studyZone: ZoneId = endDateTime.offset): LocalDate =
             dayStartingAtOrAfter(endDateTime, studyZone)
 
-        internal fun collectionDataSql(dataType: StudyParticipantDataType, filterParticipants: Boolean): String {
+        internal fun collectionDataSql(
+            dataType: StudyParticipantDataType, filterParticipants: Boolean, modern: Boolean = false, typed: Boolean = false,
+        ): String {
             val definition = COLLECTION_EXPORTS[dataType]
                 ?: throw IllegalArgumentException("Participant data type $dataType is not a collection-table export")
             val projection = ResearchExportContracts.projection(dataType)
             val range = projection.rangeField
+            val bounds = if (modern && dataType == StudyParticipantDataType.IosScreenTime) {
+                ScreenTimeUsageCaptures.STARTS_IN_RANGE
+            } else "$range >= ? AND $range < ?"
             val where = """
                 ${PostgresColumns.STUDY_ID.name} = ?
                 ${participantFilterSql(filterParticipants)}
-                AND $range >= ?
-                AND $range < ?
+                AND $bounds
             """.trimIndent()
-            return "${definition.rows(where, projection.fields.joinToString(",") { it.name })}\n${exportOrder(projection.fields, range)}"
+            val columns = projection.fieldsFor(typed && modern).joinToString(",") { it.exportColumn(typed) }
+            val rows = definition.rows(where, columns, modern)
+            val query = if (typed && !modern && dataType == StudyParticipantDataType.IosScreenTime) {
+                "SELECT captures.*, 'unknown'::text AS timezone_provenance FROM ($rows) captures"
+            } else rows
+            return "$query\n${exportOrder(projection.fields, range)}"
         }
 
         internal const val FETCH_SIZE = 1_000
@@ -212,16 +226,19 @@ public open class DataDownloadService(
 
         val hds = storageResolver.getPlatformReadStorage()
         val filterParticipants = participantIds.isNotEmpty()
+        val startDay = firstSurveyDayFrom(startDateTime, studyZone)
+        val endDay = firstSurveyDayFrom(endDateTime, studyZone)
         val iterable = BasePostgresIterable<Map<String, Any>>(
             StreamingReadTransaction(
                 hds,
-                appUsageSurveySql(filterParticipants),
+                appUsageSurveySql(filterParticipants, startDay != null, endDay != null, typed),
                 FETCH_SIZE,
+                modernSql = appUsageSurveySql(filterParticipants, startDay != null, endDay != null, typed, modern = true),
                 studyScope = storageResolver.studyReadScope(studyId),
             ) { ps ->
                 var index = bindDownloadScope(ps, studyId, participantIds)
-                ps.setObject(++index, firstSurveyDayFrom(startDateTime, studyZone))
-                ps.setObject(++index, firstSurveyDayFrom(endDateTime, studyZone))
+                if (startDay != null) ps.setObject(++index, startDay)
+                if (endDay != null) ps.setObject(++index, endDay)
             }
         ) { rs ->
             if (typed) typedRow(rs, APP_USAGE_SURVEY_FIELDS, rowZone(rs, APP_USAGE_SURVEY.columns)) else mapOf(
@@ -249,7 +266,7 @@ public open class DataDownloadService(
         typed: Boolean,
     ): Iterable<Map<String, Any>> {
         val projection = ResearchExportContracts.projection(StudyParticipantDataType.AndroidUsageEvents)
-        val fields = if (typed) projection.fields + projection.typedOnlyFields else projection.fields
+        val fields = projection.fieldsFor(typed)
         val columns = storageColumns(projection.fields, CHRONICLE_USAGE_EVENTS)
         val hds = storageResolver.resolveAndGetFlavor(studyId).dataSource
         val filterParticipants = participantIds.isNotEmpty()
@@ -258,6 +275,7 @@ public open class DataDownloadService(
                 hds,
                 usageEventSql(filterParticipants, fields),
                 FETCH_SIZE,
+                modernSql = usageEventSql(filterParticipants, fields, modern = true),
                 studyScope = storageResolver.studyReadScope(studyId),
             ) { ps ->
                 var index = bindDownloadScope(ps, studyId, participantIds, eventStorage = true)
@@ -279,23 +297,10 @@ public open class DataDownloadService(
         typed: Boolean,
     ): Iterable<Map<String, Any>> {
         val columns = storageColumns(ANDROID_SENSOR_FIELDS, ANDROID_SENSOR_DATA)
-        val hds = storageResolver.getPlatformStorage()
-        val filterParticipants = participantIds.isNotEmpty()
         val iterable = BasePostgresIterable<Map<String, Any>>(
-            StreamingReadTransaction(
-                hds,
-                androidSensorDataSql(filterParticipants, !sensorTypes.isNullOrEmpty()),
-                FETCH_SIZE,
-                studyScope = storageResolver.studyReadScope(studyId),
-            ) { ps ->
-                var index = bindDownloadScope(ps, studyId, participantIds)
-                ps.setObject(++index, startDateTime)
-                ps.setObject(++index, endDateTime)
-                if (!sensorTypes.isNullOrEmpty()) {
-                    ps.setArray(++index, PostgresArrays.createTextArray(ps.connection, sensorTypes))
-                }
-            }
+            sensorQuery(studyId, participantIds, startDateTime, endDateTime, sensorTypes),
         ) { rs ->
+            rs.sensorReading()?.let { return@BasePostgresIterable it.row(typed) }
             val zone = rowZone(rs, columns)
             if (typed) typedRow(rs, ANDROID_SENSOR_FIELDS, zone) else columns.associate { col ->
                 when (col.datatype) {
@@ -318,6 +323,40 @@ public open class DataDownloadService(
         return PostgresDownloadWrapper(iterable).withColumnAdvice(ANDROID_SENSOR_FIELDS.map { it.name })
     }
 
+    internal fun downloadSensorParquet(
+        studyId: UUID, participantIds: Set<String>, start: OffsetDateTime, end: OffsetDateTime,
+        sensorTypes: Set<String>?, open: () -> OutputStream,
+    ) {
+        val query = sensorQuery(studyId, participantIds, start, end, sensorTypes, requireBursts = true)
+        BasePostgresIterable(query) { checkNotNull(it.sensorReading()) }.iterator().use { rows ->
+            writeSensorParquet(rows, open())
+        }
+    }
+
+    private fun sensorQuery(
+        studyId: UUID, participantIds: Set<String>, start: OffsetDateTime, end: OffsetDateTime,
+        sensorTypes: Set<String>?, requireBursts: Boolean = false,
+    ): StreamingReadTransaction {
+        val bursts = SensorBurstExport(studyId, participantIds, start, end, sensorTypes)
+        return StreamingReadTransaction(
+            storageResolver.getPlatformStorage(),
+            androidSensorDataSql(participantIds.isNotEmpty(), !sensorTypes.isNullOrEmpty()),
+            FETCH_SIZE,
+            modernSql = bursts.sql,
+            modernBind = bursts::bind,
+            modernRows = { SensorReadingCursor(it, bursts) },
+            studyScope = storageResolver.studyReadScope(studyId),
+        ) { ps ->
+            if (requireBursts) throw SensorParquetUnavailable()
+            var index = bindDownloadScope(ps, studyId, participantIds)
+            ps.setObject(++index, start)
+            ps.setObject(++index, end)
+            if (!sensorTypes.isNullOrEmpty()) {
+                ps.setArray(++index, PostgresArrays.createTextArray(ps.connection, sensorTypes))
+            }
+        }
+    }
+
     override fun getParticipantsCollectionData(
         studyId: UUID,
         participantIds: Set<String>,
@@ -326,23 +365,35 @@ public open class DataDownloadService(
         endDateTime: OffsetDateTime,
         typed: Boolean,
     ): Iterable<Map<String, Any>> {
-        val definition = COLLECTION_EXPORTS[dataType]
-            ?: throw IllegalArgumentException("Participant data type $dataType is not a collection-table export")
-        val fields = ResearchExportContracts.projection(dataType).fields
-        val columns = storageColumns(fields, definition.table)
         val filterParticipants = participantIds.isNotEmpty()
-        val iterable = BasePostgresIterable<Map<String, Any>>(
+        return collectionDownload(dataType, typed,
             StreamingReadTransaction(
                 storageResolver.getPlatformReadStorage(),
-                collectionDataSql(dataType, filterParticipants),
+                collectionDataSql(dataType, filterParticipants, typed = typed),
                 FETCH_SIZE,
+                modernSql = collectionDataSql(dataType, filterParticipants, modern = true, typed = typed),
+                modernBind = if (dataType == StudyParticipantDataType.IosScreenTime) { statement ->
+                    val first = bindDownloadScope(statement, studyId, participantIds) + 1
+                    ScreenTimeUsageCaptures.bindModernRange(statement, first, startDateTime, endDateTime)
+                } else null,
                 studyScope = storageResolver.studyReadScope(studyId),
             ) { statement ->
                 var index = bindDownloadScope(statement, studyId, participantIds)
                 statement.setObject(++index, startDateTime)
                 statement.setObject(++index, endDateTime)
             },
-        ) { resultSet ->
+        )
+    }
+
+    internal fun collectionDownload(
+        dataType: StudyParticipantDataType, typed: Boolean, query: StreamingReadTransaction,
+    ): PostgresDownloadWrapper {
+        val definition = COLLECTION_EXPORTS[dataType]
+            ?: throw IllegalArgumentException("Participant data type $dataType is not a collection-table export")
+        val projection = ResearchExportContracts.projection(dataType)
+        val fields = projection.fieldsFor(typed)
+        val columns = storageColumns(projection.fields, definition.table)
+        val iterable = BasePostgresIterable<Map<String, Any>>(query) { resultSet ->
             val zone = rowZone(resultSet, columns)
             if (typed) typedRow(resultSet, fields, zone) else columns.associate { column ->
                 val value: Any = when (column.datatype) {
@@ -377,6 +428,7 @@ public open class DataDownloadService(
             storageResolver.getPlatformReadStorage(),
             retainedDiagnosticsSql(participantIds.isNotEmpty(), filterStart, filterEnd),
             FETCH_SIZE,
+            modernSql = retainedDiagnosticsSql(participantIds.isNotEmpty(), filterStart, filterEnd, modern = true),
             studyScope = storageResolver.studyReadScope(studyId),
         ) { statement ->
             var index = bindDownloadScope(statement, studyId, participantIds)
@@ -431,18 +483,20 @@ public open class DataDownloadService(
 
     override fun getQuestionnaireResponses(
         studyId: UUID,
-        questionnaireId: UUID
+        questionnaireId: UUID,
+        v2Format: FileType?,
     ): Iterable<Map<String, Any>> {
-        val cols = listOf(
-            PostgresColumns.PARTICIPANT_ID,
-            PostgresColumns.COMPLETED_AT,
-            PostgresColumns.QUESTION_TITLE,
-            PostgresColumns.RESPONSES
-        )
+        val cols = buildList {
+            add(PostgresColumns.PARTICIPANT_ID)
+            add(PostgresColumns.COMPLETED_AT)
+            add(PostgresColumns.QUESTION_TITLE)
+            add(PostgresColumns.RESPONSES)
+            if (v2Format != null) add(PostgresColumns.SUBMISSION_ID)
+        }
         val iterable = BasePostgresIterable<Map<String, Any>>(
             StreamingReadTransaction(
                 hds = storageResolver.getPlatformStorage(),
-                SurveysService.GET_QUESTIONNAIRE_SUBMISSIONS_SQL,
+                SurveysService.questionnaireSubmissionsSql(v2Format != null),
                 FETCH_SIZE,
                 studyScope = storageResolver.studyReadScope(studyId),
             ) { ps ->
@@ -450,12 +504,20 @@ public open class DataDownloadService(
                 ps.setObject(2, questionnaireId)
             }
         ) { rs ->
-            mapOf(
+            val row = linkedMapOf<String, Any>(
                 associateString(rs, PostgresColumns.PARTICIPANT_ID),
                 associateObject(rs, PostgresColumns.COMPLETED_AT, OffsetDateTime::class.java),
                 associateString(rs, PostgresColumns.QUESTION_TITLE),
-                associateString(rs, PostgresColumns.RESPONSES)
             )
+            if (v2Format == null) {
+                row += associateString(rs, PostgresColumns.RESPONSES)
+            } else {
+                // One JSON value per CSV cell keeps null, [], embedded delimiters and null elements distinct.
+                val answers = rs.getString(PostgresColumns.RESPONSES.name) ?: "null"
+                row[PostgresColumns.RESPONSES.name] = if (v2Format == FileType.csv) answers else jsonMapper.readTree(answers)
+                row += associateString(rs, PostgresColumns.SUBMISSION_ID)
+            }
+            row
         }
 
         return PostgresDownloadWrapper(iterable).withColumnAdvice(cols.map { it.name })
@@ -486,12 +548,14 @@ private fun typedRow(
     name to (value ?: NullNode.instance)
 }
 
+private fun ResearchExportProjection.fieldsFor(typed: Boolean) = if (typed) fields + typedOnlyFields else fields
+
 private fun storageColumns(fields: List<ResearchExportField>, table: PostgresTableDefinition) =
     fields.map { field -> table.columns.single { it.name == field.name } }
 
-private fun usageEventSql(filterParticipants: Boolean, fields: List<ResearchExportField>): String {
+private fun usageEventSql(filterParticipants: Boolean, fields: List<ResearchExportField>, modern: Boolean = false): String {
     val expressions = fields.joinToString(",") { field ->
-        if (field.name == "timezone_provenance") {
+        if (!modern && field.name == "timezone_provenance") {
             "CASE WHEN usage_identity_version = 2 AND timezone IS NOT NULL AND timezone <> '' " +
                 "THEN 'reported_at_read' ELSE 'unknown' END AS timezone_provenance"
         } else {
@@ -500,7 +564,7 @@ private fun usageEventSql(filterParticipants: Boolean, fields: List<ResearchExpo
     }
     return """
         SELECT $expressions
-        FROM ${CHRONICLE_USAGE_EVENTS.name}
+        FROM ${if (modern) exportSource(CHRONICLE_USAGE_EVENTS) else CHRONICLE_USAGE_EVENTS.name}
         WHERE ${STUDY_ID.name} = ?
         ${participantFilterSql(filterParticipants)}
         AND ${TIMESTAMP.name} >= ?
@@ -517,25 +581,40 @@ private val USAGE_EVENT_FIELDS = ResearchExportContracts.projection(StudyPartici
  */
 internal fun exportOrder(fields: List<ResearchExportField>, vararg leading: String): String =
     (leading.map { "\"$it\" ASC" } + fields.filter { it.name !in leading }.map { field ->
-        if (field.type == ResearchFieldType.JSON) "\"${field.name}\"::text" else "\"${field.name}\""
+        when (field.type) {
+            ResearchFieldType.JSON -> "\"${field.name}\"::text"
+            ResearchFieldType.ARRAY -> "\"${field.name}\"::text[]" // Sort the source array, not its display string.
+            else -> "\"${field.name}\""
+        }
     }).joinToString(", ", prefix = "ORDER BY ")
 
 private val APP_USAGE_SURVEY_FIELDS = ResearchExportContracts.projection(StudyParticipantDataType.AppUsageSurvey).fields
-private val APP_USAGE_SURVEY_COLS = APP_USAGE_SURVEY_FIELDS.filter { it.name != ANSWER_LAG_SECONDS }.joinToString { it.name }
+private val APP_USAGE_SURVEY_COLS = APP_USAGE_SURVEY_FIELDS.filter { it.name != ANSWER_LAG_SECONDS }
+
+// PostgreSQL renders legacy arrays consistently even when JDBC switches to binary transfer on repeated reads.
+private fun ResearchExportField.exportColumn(typed: Boolean): String =
+    if (!typed && type == ResearchFieldType.ARRAY) "$name::text AS $name" else name
 
 /** Seconds from the end of the answered survey day to the answer; null on rows without a survey day. */
 private const val ANSWER_LAG_SECONDS = "answer_lag_seconds"
 
-private fun appUsageSurveySql(filterParticipants: Boolean): String = """
-     SELECT $APP_USAGE_SURVEY_COLS,
+/** Undated legacy answers belong in a full export. A day filter requires an actual survey date. */
+private fun appUsageSurveySql(
+    filterParticipants: Boolean,
+    filterStart: Boolean,
+    filterEnd: Boolean,
+    typed: Boolean,
+    modern: Boolean = false,
+): String = """
+     SELECT ${APP_USAGE_SURVEY_COLS.joinToString { it.exportColumn(typed) }},
          EXTRACT(EPOCH FROM ${SUBMISSION_DATE.name} - (((${SURVEY_DATE.name} + 1)::timestamp) AT TIME ZONE ${TIMEZONE.name}))::bigint
              AS $ANSWER_LAG_SECONDS
-     FROM ${APP_USAGE_SURVEY.name}
+     FROM ${if (modern) exportSource(APP_USAGE_SURVEY) else APP_USAGE_SURVEY.name}
      WHERE ${STUDY_ID.name} = ?
      ${participantFilterSql(filterParticipants)}
-     AND ${SURVEY_DATE.name} >= COALESCE(?::date, '-infinity'::date)
-     AND ${SURVEY_DATE.name} < COALESCE(?::date, 'infinity'::date)
-     ${exportOrder(APP_USAGE_SURVEY_FIELDS.filter { it.name != ANSWER_LAG_SECONDS }, SURVEY_DATE.name)}
+     ${if (filterStart) "AND ${SURVEY_DATE.name} >= ?::date" else ""}
+     ${if (filterEnd) "AND ${SURVEY_DATE.name} < ?::date" else ""}
+     ${exportOrder(APP_USAGE_SURVEY_COLS, SURVEY_DATE.name)}
 """.trimIndent()
 
 /**
@@ -574,9 +653,10 @@ private fun retainedDiagnosticsSql(
     filterParticipants: Boolean,
     filterStart: Boolean,
     filterEnd: Boolean,
+    modern: Boolean = false,
 ): String = """
     SELECT ${DIAGNOSTIC_FIELDS.joinToString(",") { it.name }}
-    FROM upload_diagnostics
+    FROM ${if (modern) "public.export_upload_diagnostics" else "upload_diagnostics"}
     WHERE study_id = ?
       ${participantFilterSql(filterParticipants)}
       ${if (filterStart) "AND diagnostic_day >= ?::date" else ""}
@@ -589,3 +669,17 @@ private fun associateObject(rs: ResultSet, pcd: PostgresColumnDefinition, clazz:
 
 private fun participantFilterSql(enabled: Boolean): String =
     if (enabled) "AND ${PARTICIPANT_ID.name} = ANY(?)" else ""
+
+/** The same study-visible relation drives discovery and the download itself. */
+internal fun exportSource(table: PostgresTableDefinition): String = when (table.name) {
+    ANDROID_SENSOR_DATA.name -> "(SELECT study_id FROM public.android_sensor_bursts JOIN public.streams USING (stream_id, study_key)) AS readings"
+    ANDROID_DEVICE_SENSOR_AVAILABILITY.name -> "public.android_device_capabilities"
+    APP_USAGE_SURVEY.name -> """(SELECT study_id, participant_id, submitted_at AS submission_date,
+        application_label, app_package_name, event_at AS event_timestamp, time_zone AS timezone,
+        device_user_names AS users, survey_date FROM public.app_usage_survey_answers) AS answers"""
+    CHRONICLE_USAGE_EVENTS.name, UploadDiagnosticsUploadService.TABLE -> "public.export_${table.name}"
+    else -> if (DataDownloadService.COLLECTION_EXPORTS.values.any { it.table.name == table.name })
+        "public.export_${table.name}" else table.name
+}
+
+internal class SensorParquetUnavailable : IllegalStateException()

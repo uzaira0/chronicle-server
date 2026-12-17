@@ -24,6 +24,7 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import com.openlattice.chronicle.services.studies.ParticipationStatusNotWritable
 import org.mockito.Mockito
 import com.openlattice.chronicle.controllers.kEq
 import com.openlattice.chronicle.controllers.kAnyString
@@ -71,6 +72,7 @@ class EnrollmentServiceTest {
     }
 
     private fun allowReuse(connection: Connection) {
+        com.openlattice.chronicle.services.upload.stubLegacyDatabase(connection)
         val fence = Mockito.mock(PreparedStatement::class.java)
         val rows = Mockito.mock(ResultSet::class.java)
         `when`(rows.next()).thenReturn(true)
@@ -107,17 +109,14 @@ class EnrollmentServiceTest {
     }
 
     @Test
-    fun testRegisterParticipantWithUnknownStatus() {
-        val studyId = UUID.randomUUID()
-        val participantId = "participant-2"
-        val candidateId = UUID.randomUUID()
-        `when`(mockPs.executeUpdate()).thenReturn(1)
-
-        service.registerParticipant(
-            mockConnection, studyId, participantId, candidateId, ParticipationStatus.UNKNOWN
-        )
-
-        verify(mockPs).setString(4, ParticipationStatus.UNKNOWN.name)
+    fun testRegistrationRejectsReadOnlyStatusBeforeUsingTheDatabase() {
+        Mockito.clearInvocations(mockConnection, mockPs)
+        for (status in listOf(ParticipationStatus.UNKNOWN, ParticipationStatus.ERASED)) {
+            assertThrows(ParticipationStatusNotWritable::class.java) {
+                service.registerParticipant(mockConnection, UUID.randomUUID(), "participant-2", UUID.randomUUID(), status)
+            }
+        }
+        Mockito.verifyNoInteractions(mockConnection, mockPs)
     }
 
     @Test
@@ -309,7 +308,7 @@ class EnrollmentServiceTest {
         `when`(mockRs.next()).thenReturn(true)
         `when`(mockRs.getLong("count")).thenReturn(0L)
 
-        val device = AndroidDevice("dev", "model", "code", "brand", "11", "30", "product", "did-1", fcmRegistrationToken = "tok")
+        val device = AndroidDevice("dev", "model", "code", "brand", "11", "30", "product", fcmRegistrationToken = "tok")
         assertThrows(AccessDeniedException::class.java) {
             service.registerDevice(UUID.randomUUID(), "unknown-p", UUID.randomUUID(), device)
         }
@@ -354,7 +353,7 @@ class EnrollmentServiceTest {
             .thenReturn(insertPs)
         allowReuse(mockConnection)
 
-        val device = AndroidDevice("dev", "model", "code", "brand", "11", "30", "product", "did-1", fcmRegistrationToken = "fcm-token-123")
+        val device = AndroidDevice("dev", "model", "code", "brand", "11", "30", "product", fcmRegistrationToken = "fcm-token-123")
 
         val result = service.registerDevice(UUID.randomUUID(), "p1", UUID.randomUUID(), device)
 
@@ -386,7 +385,7 @@ class EnrollmentServiceTest {
             .thenReturn(insertPs)
         allowReuse(mockConnection)
 
-        val device = IOSDevice("iPhone", "iOS", "iPhone13,2", "iPhone", "15.0", "dev-id-1", apnDeviceToken = "apn-token-456")
+        val device = IOSDevice("iOS", "iPhone13,2", "iPhone", "15.0", apnDeviceToken = "apn-token-456")
 
         val result = service.registerDevice(UUID.randomUUID(), "p1", UUID.randomUUID(), device)
 
@@ -510,8 +509,9 @@ class EnrollmentServiceTest {
         val serverTime = java.time.OffsetDateTime.parse("2026-10-28T12:00:00.123Z")
         `when`(mockRs.getObject("server_time", java.time.OffsetDateTime::class.java)).thenReturn(serverTime)
         assertEquals(ParticipationStatus.ERASED, service.getDeviceParticipationStatus(UUID.randomUUID(), "erased-subject"))
-        val collection = service.getDeviceCollectionStatus(UUID.randomUUID(), "erased-subject")
+        val collection = service.getDeviceCollectionStatus(UUID.randomUUID(), "erased-subject", UUID.randomUUID())
         assertEquals(ParticipationStatus.ERASED, collection.participationStatus)
+        assertEquals(null, collection.purgeCutoff)
         assertEquals("the phone measures its clock against the database's", serverTime, collection.serverTime)
         assertEquals("an erased subject has no windows to apply", emptyList<Any>(), collection.captureWindows)
     }

@@ -4,6 +4,7 @@ import com.fasterxml.jackson.module.kotlin.readValue
 import com.geekbeast.mappers.mappers.ObjectMappers
 import com.openlattice.chronicle.collection.CollectionPlatform
 import com.openlattice.chronicle.collection.CollectionSource
+import com.openlattice.chronicle.collection.CollectionSettings
 import com.openlattice.chronicle.collection.IssuedCollectionDecision
 import com.openlattice.chronicle.collection.IssuedCollectionDecisionState
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.SETTINGS_VERSION
@@ -30,15 +31,44 @@ internal data class RecordedCollectionDecision(
 internal data class CollectionDecisionHistory(
     val platform: CollectionPlatform?,
     val decisions: List<RecordedCollectionDecision>,
+    /** Exact acknowledgments, including those that name no sources. */
+    val acknowledgedVersions: Map<Long, Int>,
 ) {
+    val acknowledgedSequences: Set<Long> get() = acknowledgedVersions.keys
+
     /** The platforms whose required sources can halt this device: its own, once it has decided anything. */
     val platforms: Set<CollectionPlatform> get() = setOfNotNull(platform)
 
     fun isEmpty(): Boolean = decisions.isEmpty()
 
-    /** Each source's decision in force at [seq] (every decision when null): the last at or below it wins. */
-    fun current(seq: Long? = null): Map<CollectionSource, IssuedCollectionDecision> =
-        decisions.filter { seq == null || it.seq <= seq }.associate { it.source to it.decision }
+    private val latest = acknowledgedSequences.maxOrNull() ?: 0L
+
+    private fun lastGap(seq: Long?): Long {
+        if (latest == acknowledgedSequences.size.toLong()) return 0L
+        var missing = seq ?: latest
+        while (missing > 0 && missing in acknowledgedSequences) missing--
+        return missing
+    }
+
+    /** A rejected acknowledgment can leave a permanent gap. Only explicit choices after it are reliable. */
+    fun hasUnresolvedGap(settings: CollectionSettings, seq: Long? = null, sources: Set<CollectionSource> = emptySet()): Boolean {
+        val device = platform ?: return false
+        val missing = lastGap(seq)
+        if (missing == 0L) return false
+        val resolved = decisions.filter { it.seq > missing && (seq == null || it.seq <= seq) }.mapTo(mutableSetOf()) { it.source }
+        return settings.effectiveSources(device).any { (source, policy) ->
+            source.consentGated && policy.enabled && (policy.required || source in sources) && source !in resolved
+        }
+    }
+
+    /** Keep prior declines, but never display or apply an acceptance across a missing decision. */
+    fun current(seq: Long? = null): Map<CollectionSource, IssuedCollectionDecision> {
+        val gap = lastGap(seq)
+        if (gap == 0L) return decisions.filter { seq == null || it.seq <= seq }.associate { it.source to it.decision }
+        return decisions.filter { seq == null || it.seq <= seq }.associateBy { it.source }
+            .filterValues { it.seq > gap || it.decision.state == IssuedCollectionDecisionState.DECLINED }
+            .mapValues { it.value.decision }
+    }
 }
 
 /**
@@ -66,7 +96,8 @@ internal class CollectionDecisionRepository(private val connection: Connection) 
 
     fun history(studyId: UUID, participantId: String, device: UUID? = null): CollectionDecisionHistory {
         var platform: CollectionPlatform? = null
-        val decisions = connection.prepareStatement(SQL).use { statement ->
+        val acknowledgedVersions = mutableMapOf<Long, Int>()
+        val decisions = connection.prepareCredentialStatement(SQL).use { statement ->
             statement.setObject(1, studyId)
             statement.setString(2, participantId)
             statement.setObject(3, device)
@@ -86,6 +117,7 @@ internal class CollectionDecisionRepository(private val connection: Connection) 
                         "Collection acknowledgment contains contradictory source decisions"
                     }
                     val seq = rows.getLong(DECISION_SEQ.name)
+                    if (!rows.wasNull()) check(acknowledgedVersions.put(seq, version) == null) { "Duplicate decision sequence" }
                     val decisions = accepted.associateWith { IssuedCollectionDecisionState.ACCEPTED } +
                         declined.associateWith { IssuedCollectionDecisionState.DECLINED } +
                         unavailable.associateWith { IssuedCollectionDecisionState.UNAVAILABLE }
@@ -95,7 +127,7 @@ internal class CollectionDecisionRepository(private val connection: Connection) 
                 }
             } }
         }
-        return CollectionDecisionHistory(platform, decisions)
+        return CollectionDecisionHistory(platform, decisions, acknowledgedVersions)
     }
 }
 

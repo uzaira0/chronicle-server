@@ -116,7 +116,7 @@ class RootPrincipalTest {
 
     /** A user's stored membership walks user -> role -> a parentless root role and ends there. */
     @Test fun storedMembershipTraversalEndsAtAParentlessRoot() {
-        com.openlattice.chronicle.contract.ChronicleContractTestSchema.prodPostgresContainer("root_principal").use { pg ->
+        com.openlattice.chronicle.contract.ChronicleContractTestSchema.legacyPostgresContainer("root_principal").use { pg ->
             pg.start()
             com.openlattice.chronicle.contract.ChronicleContractTestSchema.waitForQueryReady(pg)
             com.openlattice.chronicle.contract.ChronicleContractTestSchema.applyFrameworkSchemaAndMigrations(pg)

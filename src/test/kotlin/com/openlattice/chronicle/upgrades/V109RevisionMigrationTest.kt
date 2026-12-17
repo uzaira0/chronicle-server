@@ -9,7 +9,7 @@ import java.util.UUID
 
 class V109RevisionMigrationTest {
     private fun withMigratedDatabase(test: (PostgreSQLContainer<*>) -> Unit) {
-        ChronicleContractTestSchema.prodPostgresContainer("revision_upgrade").use { pg ->
+        ChronicleContractTestSchema.legacyPostgresContainer("revision_upgrade").use { pg ->
             pg.start(); ChronicleContractTestSchema.waitForQueryReady(pg)
             ChronicleContractTestSchema.applyFrameworkSchemaAndMigrations(pg)
             test(pg)

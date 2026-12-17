@@ -5,6 +5,7 @@ import com.openlattice.chronicle.storage.DeletionStudyFence
 import com.openlattice.chronicle.util.LogSanitizer
 import java.nio.charset.StandardCharsets
 import java.sql.Connection
+import com.openlattice.chronicle.storage.StorageLayout
 import java.time.OffsetDateTime
 import java.util.UUID
 
@@ -115,7 +116,7 @@ internal class DeletionOperationQueries(
             revokeStudyFormAccess(connection, operation.operationId, operation.studyId, now())
         } else {
             val participantId = requireNotNull(operation.participantId)
-            ChronicleDataAssetRegistry.assetsFor(operation.mode).forEachIndexed { ordinal, asset ->
+            ChronicleDataAssetRegistry.assetsFor(operation.mode, connection).forEachIndexed { ordinal, asset ->
                 insertStep(
                     connection,
                     operation.operationId,
@@ -262,7 +263,7 @@ internal class DeletionOperationQueries(
             )
         }
 
-        ChronicleDataAssetRegistry.assetsFor(request.mode).forEachIndexed { ordinal, asset ->
+        ChronicleDataAssetRegistry.assetsFor(request.mode, connection).forEachIndexed { ordinal, asset ->
             insertStep(
                 connection,
                 operationId,
@@ -564,19 +565,41 @@ internal class DeletionOperationQueries(
                 AuditEventType.START_DATA_DELETION, actor, "Owner started physical erasure", emptyMap())
         }
         if (operation.mode == DataDeletionMode.COLLECTED_DATA_PURGE) {
-            connection.prepareStatement(
-                """
-                INSERT INTO participant_purge_cutoffs (study_id, participant_block_token, cutoff)
-                SELECT study_id, chronicle_participant_block_token(study_id, participant_id), started_at
-                FROM data_deletion_operations WHERE operation_id = ?
-                ON CONFLICT (study_id, participant_block_token) DO UPDATE
-                SET cutoff = GREATEST(participant_purge_cutoffs.cutoff, EXCLUDED.cutoff)
-                """.trimIndent(),
-            ).use { statement ->
-                statement.setObject(1, operation.operationId)
-                check(statement.executeUpdate() == 1)
-            }
+            recordPurgeCutoff(connection, operation.operationId)
         }
         return leaseToken
+    }
+}
+
+/** A lease retry or an older replay must never replace the operation paired with the high-water mark. */
+internal fun recordPurgeCutoff(connection: Connection, operationId: UUID) {
+    val sql = if (StorageLayout.isModern(connection)) {
+        """
+        INSERT INTO participant_purge_cutoffs AS current_cutoff
+            (study_id, participant_block_token, cutoff_at, erasure_operation_id)
+        SELECT study_id, chronicle_participant_block_token(study_id, participant_id), started_at, operation_id
+        FROM data_deletion_operations WHERE operation_id = ?
+        ON CONFLICT (study_id, participant_block_token) DO UPDATE
+        SET cutoff_at = GREATEST(current_cutoff.cutoff_at, EXCLUDED.cutoff_at),
+            erasure_operation_id = CASE
+                WHEN current_cutoff.cutoff_at < EXCLUDED.cutoff_at THEN EXCLUDED.erasure_operation_id
+                WHEN current_cutoff.cutoff_at > EXCLUDED.cutoff_at THEN current_cutoff.erasure_operation_id
+                ELSE COALESCE(current_cutoff.erasure_operation_id, EXCLUDED.erasure_operation_id)
+            END
+        WHERE current_cutoff.cutoff_at <> EXCLUDED.cutoff_at OR current_cutoff.erasure_operation_id IS NULL
+           OR current_cutoff.erasure_operation_id = EXCLUDED.erasure_operation_id
+        """
+    } else {
+        """
+        INSERT INTO participant_purge_cutoffs (study_id, participant_block_token, cutoff)
+        SELECT study_id, chronicle_participant_block_token(study_id, participant_id), started_at
+        FROM data_deletion_operations WHERE operation_id = ?
+        ON CONFLICT (study_id, participant_block_token) DO UPDATE
+        SET cutoff = GREATEST(participant_purge_cutoffs.cutoff, EXCLUDED.cutoff)
+        """
+    }
+    connection.prepareStatement(sql.trimIndent()).use { statement ->
+        statement.setObject(1, operationId)
+        check(statement.executeUpdate() == 1) { "Missing or conflicting purge operation for the same cutoff" }
     }
 }

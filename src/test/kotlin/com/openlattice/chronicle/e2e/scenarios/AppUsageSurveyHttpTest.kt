@@ -58,7 +58,7 @@ class AppUsageSurveyHttpTest : ChronicleServerTests() {
             UsageEnrollmentFixtures.prepareUsageFixture(clientUser1, study)
             clientUser1.studyApi.updateStudySettings(study, StudySettingType.TimeUseDiary, TimeUseDiarySettings(timeZone = studyZone.id))
             clientUser1.studyApi.registerParticipant(study, participant)
-            UsageEnrollmentFixtures.enrollUsageFixture(study, participant.participantId, TestDataFactory.androidDevice())
+            UsageEnrollmentFixtures.enrollUsageFixture(study, participant.participantId)
         }.participantId
         private val base = "http://localhost:$testHttpPort${SurveyApi.BASE}/$study${SurveyApi.PARTICIPANT_PATH}/$id"
 

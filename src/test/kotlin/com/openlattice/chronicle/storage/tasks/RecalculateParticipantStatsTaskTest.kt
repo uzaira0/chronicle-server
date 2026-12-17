@@ -28,8 +28,8 @@ class RecalculateParticipantStatsTaskTest : ChronicleServerTests() {
         prepareUsageFixture(clientUser1, studyId)
         val participant = TestDataFactory.participant(ParticipationStatus.ENROLLED)
         clientUser1.studyApi.registerParticipant(studyId, participant)
-        val enrollment = enrollUsageFixture(studyId, participant.participantId, TestDataFactory.androidDevice())
-        val template = TestDataFactory.chronicleUsageEvents(studyId, participant.participantId, count = 1)
+        val enrollment = enrollUsageFixture(studyId, participant.participantId)
+        val template = TestDataFactory.chronicleUsageEvents(count = 1)
             .single() as ChronicleUsageEvent
         val events = rows.map { (timestamp, zone) ->
             template.copy(timestamp = timestamp, timezone = zone, clientEventId = UUID.randomUUID())

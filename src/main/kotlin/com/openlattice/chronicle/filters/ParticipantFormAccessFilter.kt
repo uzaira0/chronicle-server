@@ -162,6 +162,11 @@ public class ParticipantFormAccessFilter(
         val rawSession = sessionCookie(request)
         val scope = try {
             rawSession?.let { participantFormAccessService.resolveSession(it, request.getHeader(CSRF_HEADER), requireCsrf) }
+        } catch (_: com.openlattice.chronicle.services.studies.CollectionHistoryIncomplete) {
+            response.setHeader("Retry-After", "5")
+            writeFilterError(response, HttpStatus.SERVICE_UNAVAILABLE.value(),
+                Messages.get("error.enrollment.collectionHalted", request), retryAfterSeconds = 5)
+            return null
         } catch (blocked: ParticipantProcessingBlockedException) {
             writeFilterError(response, blocked.statusCode.value(), checkNotNull(blocked.reason),
                 ParticipantProcessingContracts.PARTICIPANT_PROCESSING_BLOCKED_CODE)

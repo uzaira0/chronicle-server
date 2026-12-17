@@ -13,7 +13,6 @@ import com.openlattice.chronicle.study.Study
 import com.openlattice.chronicle.storage.rls.RLSRequestContext
 import com.openlattice.chronicle.util.tests.TestDataFactory
 import org.springframework.context.ApplicationContext
-import java.util.UUID
 
 class ProvidersBundle(
     val auth: AuthProvider,
@@ -54,8 +53,8 @@ class DefaultTestDataProvider : TestDataProvider {
     override fun participant(): Participant = TestDataFactory.participant()
     override fun androidDevice(): AndroidDevice = TestDataFactory.androidDevice()
     // Upload stats persist through JDBC; PostgreSQL timestamps have microsecond precision.
-    override fun usageEvents(studyId: UUID, participantId: String, count: Int): ChronicleData =
-        ChronicleData(TestDataFactory.chronicleUsageEvents(studyId, participantId, count)
+    override fun usageEvents(count: Int): ChronicleData =
+        ChronicleData(TestDataFactory.chronicleUsageEvents(count)
             .filterIsInstance<com.openlattice.chronicle.android.ChronicleUsageEvent>()
             .map { it.copy(timestamp = it.timestamp.truncatedTo(java.time.temporal.ChronoUnit.MICROS)) })
 }

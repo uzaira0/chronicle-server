@@ -1,0 +1,16 @@
+{
+  "_comment": "Generated from chronicle-web/src/modern/test/golden/backend-ios-study-devices.json by the root contract generator.",
+  "device-participant": [
+    {
+      "randomDeviceId": "22222222-2222-4222-8222-222222222222",
+      "deviceType": "Ios",
+      "sourceDevice": {
+        "@class": "com.openlattice.chronicle.sources.IOSDevice",
+        "systemName": "iOS",
+        "model": "iPhone",
+        "localizedModel": "unknown",
+        "version": "unknown"
+      }
+    }
+  ]
+}

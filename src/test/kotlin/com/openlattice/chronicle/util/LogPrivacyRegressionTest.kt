@@ -44,6 +44,7 @@ class LogPrivacyRegressionTest {
         val connection = mock<Connection>()
         val prepared = mock<PreparedStatement>()
         val statement = mock<Statement>()
+        com.openlattice.chronicle.services.upload.stubLegacyDatabase(connection)
         val permitted = mock<ResultSet>()
         whenever(pool.connection).thenReturn(connection)
         whenever(connection.prepareStatement(any())).thenReturn(prepared)

@@ -5,6 +5,7 @@ import com.openlattice.chronicle.storage.encodeCollectionSources
 import com.openlattice.chronicle.participantaccess.ParticipantFormKind
 import com.openlattice.chronicle.storage.rls.RLSConnectionCustomizer
 import java.sql.Connection
+import com.openlattice.chronicle.storage.prepareCredentialStatement
 import java.sql.ResultSet
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
@@ -125,7 +126,7 @@ internal class EnrollmentAttemptRepository(private val connection: Connection) {
         }
         if (cancellable.isEmpty()) return AttemptCancellation(cancellable = 0, newlyCancelled = 0)
         val newlyCancelled = RLSConnectionCustomizer.withRestoredAdminTransactionContext(connection) {
-            connection.prepareStatement(
+            connection.prepareCredentialStatement(
                 "UPDATE api_keys SET revoked = true WHERE study_id = ? AND participant_id = ? AND key_hash = ANY(?)",
             ).use { statement ->
                 statement.setObject(1, studyId)
@@ -259,8 +260,8 @@ internal class EnrollmentAttemptRepository(private val connection: Connection) {
                         enrollmentRequiredSources = resultSet.getString("enrollment_required_modules")
                             ?.let { decodeCollectionSources(it) },
                     ),
-                    checkNotNull(resultSet.getObject("enrollment_replay_expires_at", OffsetDateTime::class.java))
-                        .withOffsetSameInstant(ZoneOffset.UTC),
+                    // PostgreSQL infinity maps to OffsetDateTime.MAX, which overflows if shifted to UTC.
+                    checkNotNull(resultSet.getObject("enrollment_replay_expires_at", OffsetDateTime::class.java)),
                 )
             }
             StoredEnrollmentAttempt(

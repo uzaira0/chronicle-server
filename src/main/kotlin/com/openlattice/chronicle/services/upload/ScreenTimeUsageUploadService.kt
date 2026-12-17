@@ -119,13 +119,7 @@ public class ScreenTimeUsageUploadService(private val storageResolver: StorageRe
      * @return the number of records submitted, whether this upload stored them, completed them or found them stored.
      */
     public fun upload(studyId: UUID, participantId: String, randomDeviceId: UUID, envelope: ScreenTimeUsageEnvelope): Int {
-        requireUploadBatchSize(envelope.records.size)
-        envelope.records.forEach {
-            it.requireLabelsMatchRowKind()
-            it.requireDeviceHourValues()
-            it.requireFitsSchema(envelope.schemaVersion)
-            it.requireValidCaptureSequence()
-        }
+        validate(envelope)
         ParticipantPurgeCutoff.withFullyPermittedBatch(
             storageResolver.getPlatformStorage(), studyId, participantId, envelope.records,
             { ScreenTimeUsageCaptures.firstCoveredInstant(it.capturedAt, it.observationStart) }, "ios_screen_time",
@@ -141,6 +135,31 @@ public class ScreenTimeUsageUploadService(private val storageResolver: StorageRe
         }
         ChronicleMetrics.uploadTotal.labels("ios_screen_time").inc()
         return envelope.records.size
+    }
+
+    private fun validate(envelope: ScreenTimeUsageEnvelope) {
+        requireUploadBatchSize(envelope.records.size)
+        envelope.records.forEach {
+            it.requireLabelsMatchRowKind()
+            it.requireDeviceHourValues()
+            it.requireFitsSchema(envelope.schemaVersion)
+            it.requireValidCaptureSequence()
+        }
+    }
+
+    internal fun uploadModern(ingest: StorageIngest, envelope: ScreenTimeUsageEnvelope): Int {
+        validate(envelope)
+        val count = ingest.screenTime(envelope)
+        if (count > 0) {
+            val days = envelope.records.mapNotNullTo(mutableSetOf()) { record ->
+                record.knownZone()?.let { record.capturedAt.atZoneSameInstant(it).toLocalDate() }
+            }
+            ParticipantStatsMapstore(storageResolver.getPlatformStorage()).recordIosUploadUsing(
+                ingest.db, ingest.request.studyId, ingest.request.participantId, envelope.records.map { it.capturedAt }, days,
+            )
+        }
+        ChronicleMetrics.uploadTotal.labels("ios_screen_time").inc()
+        return count
     }
 
     private fun store(connection: Connection, rows: List<Row>) {

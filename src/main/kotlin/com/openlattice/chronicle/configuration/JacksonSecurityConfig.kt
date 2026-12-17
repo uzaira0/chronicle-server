@@ -31,6 +31,7 @@ import com.fasterxml.jackson.module.blackbird.BlackbirdModule
 import com.fasterxml.jackson.module.kotlin.KotlinModule
 import com.geekbeast.mappers.mappers.ObjectMappers
 import com.openlattice.chronicle.serializers.FullQualifiedNameJacksonSerializer.registerWithMapper
+import com.openlattice.chronicle.android.ChronicleUsageEvent
 import com.openlattice.chronicle.serializers.StudyJacksonMixin
 import com.openlattice.chronicle.study.Study
 import com.openlattice.chronicle.generated.UploadLimits
@@ -142,8 +143,13 @@ public open class JacksonSecurityConfig {
         // Register Chronicle-specific serializers
         registerWithMapper(mapper)
         mapper.addMixIn(Study::class.java, StudyJacksonMixin::class.java)
+        mapper.addMixIn(ChronicleUsageEvent::class.java, UsageRouteIdentity::class.java)
 
         logger.info("Security-hardened ObjectMapper initialized as primary bean")
         return mapper
     }
 }
+
+// Signed APK 102 repeats the route identity. Only the validated route supplies it to storage.
+@com.fasterxml.jackson.annotation.JsonIgnoreProperties("studyId", "participantId")
+private interface UsageRouteIdentity

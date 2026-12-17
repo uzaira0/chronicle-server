@@ -14,7 +14,7 @@ import java.util.UUID
 
 class V112RuntimeAuditPrivilegeMigrationTest {
     @Test fun requestRoleKeepsAppendAndPublishButLosesReadAndDelete() {
-        ChronicleContractTestSchema.prodPostgresContainer("runtime_audit_privileges").use { pg ->
+        ChronicleContractTestSchema.legacyPostgresContainer("runtime_audit_privileges").use { pg ->
             pg.start(); ChronicleContractTestSchema.waitForQueryReady(pg)
             ChronicleContractTestSchema.applyFrameworkSchemaAndMigrations(pg)
 

@@ -3,6 +3,7 @@ package com.openlattice.chronicle.services.delete
 import com.openlattice.chronicle.storage.withTransaction
 import com.openlattice.chronicle.storage.DeletionStudyFence
 import com.openlattice.chronicle.storage.PinnedPlatformConnection
+import com.openlattice.chronicle.storage.StorageLayout
 import com.openlattice.chronicle.storage.StorageResolver
 import com.openlattice.chronicle.storage.rls.RLSConnectionCustomizer.clearContext
 import com.openlattice.chronicle.storage.rls.RLSConnectionCustomizer.setDeletionWorkerContext
@@ -41,6 +42,7 @@ public open class RestoreContinuityReconciler(
 ) {
     internal companion object {
         private val logger = LoggerFactory.getLogger(RestoreContinuityReconciler::class.java)
+        internal const val LEGACY_CONTRACT_VERSION = 8
         internal val CONTRACT_VERSION = restoreResource("restore-continuity.version").trim().toInt()
         private const val COORDINATION_LOCK_SQL =
             "SELECT pg_advisory_lock(hashtextextended('chronicle-restore-continuity', 0))"
@@ -165,12 +167,15 @@ public open class RestoreContinuityReconciler(
     internal fun withRestoredSubject(operation: RestoredDeletionOperation): RestoredDeletionOperation {
         if (operation.mode == DataDeletionMode.STUDY_ERASURE || operation.status != "COMPLETED") return operation
         val token = requireNotNull(operation.participantBlockToken)
-        val sources = buildList<Pair<String, UUID>> {
+        fun sources(connection: Connection) = buildList<Pair<String, UUID>> {
+            val assets = ChronicleDataAssetRegistry.assetsFor(operation.mode, connection)
+            val controls = if (StorageLayout.isModern(connection)) listOf("study_participants", "api_keys", "streams")
+                else listOf("study_participants", "api_keys")
             add(
                 "SELECT participant_id FROM data_deletion_operations " +
                     "WHERE operation_id = ? AND participant_block_token = ?" to operation.operationId,
             )
-            (listOf("study_participants", "api_keys") + ChronicleDataAssetRegistry.assetsFor(operation.mode)
+            (controls + assets
                 .filter { it.participantScope != ParticipantScope.TEXT_ARRAY_COLUMN &&
                     it.participantScope != ParticipantScope.BLOCK_TOKEN_COLUMN }
                 .map(ParticipantDataAsset::tableName))
@@ -181,8 +186,7 @@ public open class RestoreContinuityReconciler(
                             "AND chronicle_participant_block_token(study_id::uuid, participant_id) = ? LIMIT 2" to operation.studyId,
                     )
                 }
-            ChronicleDataAssetRegistry.assetsFor(operation.mode)
-                .filter { it.participantScope == ParticipantScope.TEXT_ARRAY_COLUMN }
+            assets.filter { it.participantScope == ParticipantScope.TEXT_ARRAY_COLUMN }
                 .forEach { asset ->
                     require(asset.tableName.matches(Regex("^[a-z_]+$")))
                     add(
@@ -196,7 +200,7 @@ public open class RestoreContinuityReconciler(
             connection.withTransaction(rollbackOnSuccess = true) {
                 setDeletionWorkerContext(connection, transactionLocal = true)
                 buildSet {
-                    for ((sql, scope) in sources) {
+                    for ((sql, scope) in sources(connection)) {
                         connection.prepareStatement(sql).use { statement ->
                             statement.setObject(1, scope)
                             statement.setString(2, token)
@@ -270,7 +274,7 @@ public open class RestoreContinuityReconciler(
                         statement.executeUpdate()
                     }
                 }
-                ChronicleDataAssetRegistry.assetsFor(operation.mode)
+                ChronicleDataAssetRegistry.assetsFor(operation.mode, connection)
                     .filter { it.participantScope == ParticipantScope.BLOCK_TOKEN_COLUMN }
                     .forEach { asset ->
                         require(asset.tableName.matches(Regex("^[a-z_]+$")))
@@ -292,22 +296,20 @@ public open class RestoreContinuityReconciler(
             withTransaction(connection) {
                 setDeletionWorkerContext(connection, transactionLocal = true)
                 connection.createStatement().use { statement ->
-                    statement.executeUpdate("""
-                        INSERT INTO participant_purge_cutoffs (study_id, participant_block_token, cutoff)
-                        SELECT study_id, participant_block_token, cutoff
-                        FROM chronicle_restore_continuity.participant_purge_cutoffs
-                        ON CONFLICT (study_id, participant_block_token) DO UPDATE
-                        SET cutoff = GREATEST(participant_purge_cutoffs.cutoff, EXCLUDED.cutoff)
-                    """.trimIndent())
+                    val modern = StorageLayout.isModern(connection)
+                    val recorded = if (modern) "received_at" else "recorded_at"
+                    val decisions = acknowledgmentAuthority(moduleEra, modern)
+                    val applied = statement.executeLargeUpdate(purgeReplaySql(checkpoint, modern))
+                    check(applied == checkpoint.purgeCutoffCount) { "Conflicting purge operation for the same cutoff" }
                     statement.executeUpdate("""
                         INSERT INTO participant_collection_acknowledgment
                         SELECT (jsonb_populate_record(NULL::participant_collection_acknowledgment, to_jsonb(source))).*
-                        FROM ${collectionAuthority("participant_collection_acknowledgment", moduleEra)} source
-                        ORDER BY source.settings_version, source.recorded_at, source.id
+                        FROM $decisions source
+                        ORDER BY source.settings_version, source.$recorded, source.id
                         ON CONFLICT (id) DO NOTHING
                     """.trimIndent())
                     statement.executeQuery("""
-                        SELECT count(*) FROM ${collectionAuthority("participant_collection_acknowledgment", moduleEra)} source
+                        SELECT count(*) FROM $decisions source
                         LEFT JOIN participant_collection_acknowledgment target USING (id)
                         WHERE to_jsonb(source) IS DISTINCT FROM to_jsonb(target)
                     """.trimIndent()).use { rows ->
@@ -374,7 +376,8 @@ public open class RestoreContinuityReconciler(
                          JOIN data_collection_settings_revisions target
                            ON target.study_id = source.study_id
                           AND target.settings_version = source.settings_version
-                         WHERE target.setting <> source.setting OR target.study_modules <> source.study_modules) +
+                         WHERE target.setting <> source.setting OR target.study_modules <> source.study_modules
+                            OR NOT (${revisionEvidenceMatches(checkpoint)})) +
                         (SELECT count(*)
                          FROM ${collectionAuthority("published_data_collection_settings", moduleEra)} source
                          JOIN studies target ON target.study_id = source.study_id
@@ -535,7 +538,7 @@ public open class RestoreContinuityReconciler(
                     statement.setObject(1, checkpoint.createdAt)
                     statement.executeUpdate()
                 }
-                verifyRestoredAuthorities(connection, moduleEra)
+                verifyRestoredAuthorities(connection, checkpoint)
             }
         }
     }
@@ -549,7 +552,7 @@ public open class RestoreContinuityReconciler(
                         """
                         INSERT INTO mobile_withdrawal_requests (
                             request_id, api_key_id, study_id, participant_id, random_device_id,
-                            already_withdrawn, created_at
+                            ${withdrawalColumn(connection)}, created_at
                         )
                         SELECT request_id, api_key_id, study_id, participant_id, random_device_id,
                                already_withdrawn, created_at
@@ -581,7 +584,6 @@ public open class RestoreContinuityReconciler(
                 insertReceipt(connection, checkpoint, alreadyProtectedDeletionCount, completedDeletionCount, skippedAuthorities)
                 verifyReceipt(
                     connection,
-                    checkpointRepository,
                     checkpoint,
                     alreadyProtectedDeletionCount,
                     completedDeletionCount,
@@ -619,6 +621,27 @@ private val AUTHORITY_SUBJECTS = run {
 private fun applicableAuthority(table: String): String =
     "(SELECT source.* FROM chronicle_restore_continuity.$table source WHERE ${AUTHORITY_SUBJECTS.getValue(table)})"
 
+private fun withdrawalColumn(connection: Connection): String =
+    if (StorageLayout.isModern(connection)) "is_already_withdrawn" else "already_withdrawn"
+
+private fun acknowledgmentAuthority(moduleEra: Boolean, modern: Boolean): String {
+    val source = applicableAuthority("participant_collection_acknowledgment")
+    if (!moduleEra && !modern) return source
+    val decision = if (moduleEra) " || to_jsonb(decided)" else ""
+    val translation = if (!moduleEra) "" else """
+        CROSS JOIN LATERAL public.chronicle_collection_decision_v3(source.study_id, source.participant_id,
+            source.evidence_api_key_id, source.acknowledged_modules, source.declined_modules,
+            source.unavailable_modules) decided
+    """.trimIndent()
+    // Only pre-PG19 receipts lack provenance. Never replace a captured signature with an inferred one.
+    val defaults = if (modern) "jsonb_build_object('receipt_provenance', 1, 'received_at', source.recorded_at) || " else ""
+    return """
+        (SELECT (jsonb_populate_record(NULL::public.participant_collection_acknowledgment,
+            ${defaults}to_jsonb(source)$decision)).*
+         FROM $source source $translation)
+    """.trimIndent()
+}
+
 /**
  * The applicable rows of a collection table of the checkpoint, as this schema stores them. A checkpoint captured
  * from a database before V11 ([moduleEra]) holds module-era rows: its acknowledgments, published settings and
@@ -633,15 +656,6 @@ private fun collectionAuthority(table: String, moduleEra: Boolean): String {
     val checkpoint = "chronicle_restore_continuity.$table"
     val subjects = AUTHORITY_SUBJECTS.getValue(table)
     return when (table) {
-        "participant_collection_acknowledgment" -> """
-            (SELECT (jsonb_populate_record(NULL::public.participant_collection_acknowledgment,
-                        to_jsonb(source) || to_jsonb(decided))).*
-             FROM $checkpoint source
-             CROSS JOIN LATERAL public.chronicle_collection_decision_v3(source.study_id, source.participant_id,
-                 source.evidence_api_key_id, source.acknowledged_modules, source.declined_modules,
-                 source.unavailable_modules) decided
-             WHERE $subjects)
-        """.trimIndent()
         "published_data_collection_settings" -> """
             (SELECT (jsonb_populate_record(NULL::$checkpoint, to_jsonb(source)
                         || jsonb_build_object('setting', public.chronicle_collection_settings_v3(source.setting)))).*
@@ -771,7 +785,7 @@ private fun validatePublicConflicts(storageResolver: StorageResolver, operations
                    OR target.study_id <> source.study_id
                    OR target.participant_id <> source.participant_id
                    OR target.random_device_id <> source.random_device_id
-                   OR target.already_withdrawn <> source.already_withdrawn
+                   OR target.${withdrawalColumn(connection)} <> source.already_withdrawn
                    OR target.created_at <> source.created_at
                 """.trimIndent(),
             ).use { resultSet ->
@@ -812,7 +826,40 @@ private fun validatePublicConflicts(storageResolver: StorageResolver, operations
     }
 }
 
-private fun verifyRestoredAuthorities(connection: Connection, moduleEra: Boolean) {
+private fun purgeReplaySql(checkpoint: RestoreContinuityCheckpoint, modern: Boolean): String {
+    if (!modern) return """
+        INSERT INTO participant_purge_cutoffs (study_id, participant_block_token, cutoff)
+        SELECT study_id, participant_block_token, cutoff FROM chronicle_restore_continuity.participant_purge_cutoffs
+        ON CONFLICT (study_id, participant_block_token) DO UPDATE
+        SET cutoff = GREATEST(participant_purge_cutoffs.cutoff, EXCLUDED.cutoff)
+    """.trimIndent()
+    val operation = if (checkpoint.contractVersion == RestoreContinuityReconciler.LEGACY_CONTRACT_VERSION)
+        "NULL::uuid" else "erasure_operation_id"
+    // The link belongs to the winning cutoff. A tie with two different links must abort replay.
+    return """
+        INSERT INTO participant_purge_cutoffs AS target
+            (study_id, participant_block_token, cutoff_at, erasure_operation_id)
+        SELECT study_id, participant_block_token, cutoff, $operation
+        FROM chronicle_restore_continuity.participant_purge_cutoffs
+        ON CONFLICT (study_id, participant_block_token) DO UPDATE
+        SET cutoff_at = GREATEST(target.cutoff_at, EXCLUDED.cutoff_at),
+            erasure_operation_id = CASE
+                WHEN target.cutoff_at < EXCLUDED.cutoff_at THEN EXCLUDED.erasure_operation_id
+                WHEN target.cutoff_at > EXCLUDED.cutoff_at THEN target.erasure_operation_id
+                ELSE COALESCE(target.erasure_operation_id, EXCLUDED.erasure_operation_id)
+            END
+        WHERE target.cutoff_at <> EXCLUDED.cutoff_at OR target.erasure_operation_id IS NULL
+           OR EXCLUDED.erasure_operation_id IS NULL OR target.erasure_operation_id = EXCLUDED.erasure_operation_id
+    """.trimIndent()
+}
+
+private fun revisionEvidenceMatches(checkpoint: RestoreContinuityCheckpoint): String =
+    if (checkpoint.contractVersion == RestoreContinuityReconciler.LEGACY_CONTRACT_VERSION) "true"
+    else """(target.issued_at, target.receipt_provenance, target.signing_key_id) IS NOT DISTINCT FROM
+            (source.issued_at, source.receipt_provenance, source.signing_key_id)"""
+
+private fun verifyRestoredAuthorities(connection: Connection, checkpoint: RestoreContinuityCheckpoint) {
+    val moduleEra = checkpoint.capturedBeforeSourceIds
     val violations = connection.createStatement().use { statement ->
         statement.executeQuery(
             """
@@ -824,6 +871,7 @@ private fun verifyRestoredAuthorities(connection: Connection, moduleEra: Boolean
                   AND target.settings_version = source.settings_version
                   AND target.setting = source.setting
                   AND target.study_modules = source.study_modules
+                  AND ${revisionEvidenceMatches(checkpoint)}
                  WHERE target.study_id IS NULL) +
                 (SELECT count(*)
                  FROM ${collectionAuthority("published_data_collection_settings", moduleEra)} source
@@ -913,7 +961,7 @@ private fun verifyWithdrawalReceipts(connection: Connection) {
              AND target.study_id = source.study_id
              AND target.participant_id = source.participant_id
              AND target.random_device_id = source.random_device_id
-             AND target.already_withdrawn = source.already_withdrawn
+             AND target.${withdrawalColumn(connection)} = source.already_withdrawn
              AND target.created_at = source.created_at
             WHERE target.request_id IS NULL
             """.trimIndent(),
@@ -947,7 +995,7 @@ private fun insertReceipt(
         """.trimIndent(),
     ).use { statement ->
         statement.setObject(1, checkpoint.checkpointId)
-        statement.setInt(2, RestoreContinuityReconciler.CONTRACT_VERSION)
+        statement.setInt(2, checkpoint.contractVersion)
         statement.setString(3, checkpoint.sourceSchemaVersion)
         statement.setString(4, checkpoint.checkpointSha256)
         statement.setLong(5, checkpoint.withdrawalReceiptCount)
@@ -992,7 +1040,6 @@ private fun dropRestoredContinuitySchema(connection: Connection) {
 
 private fun verifyReceipt(
     connection: Connection,
-    checkpointRepository: RestoreCheckpointRepository,
     checkpoint: RestoreContinuityCheckpoint,
     alreadyProtectedDeletionCount: Long,
     completedDeletionCount: Long,
@@ -1015,7 +1062,7 @@ private fun verifyReceipt(
         statement.setString(2, skippedAuthorities)
         statement.executeQuery().use { resultSet ->
             check(resultSet.next()) { "Restore continuity receipt was not persisted" }
-            checkpointRepository.requireCurrentContract(resultSet.getInt("contract_version"))
+            check(resultSet.getInt("contract_version") == checkpoint.contractVersion)
             check(resultSet.getString("source_schema_version") == checkpoint.sourceSchemaVersion)
             check(resultSet.getString("checkpoint_sha256") == checkpoint.checkpointSha256)
             check(resultSet.getLong("withdrawal_receipt_count") == checkpoint.withdrawalReceiptCount)

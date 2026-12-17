@@ -34,14 +34,14 @@ class EnrollmentE2ETest : ChronicleServerTests() {
                 val policy = client.studyApi.getStudySetting(studyId, StudySettingType.ParticipantPolicy)
                 participant {
                     device {
-                        upload(providers.data.usageEvents(studyId, participantId, count = 1)) {
+                        upload(providers.data.usageEvents(count = 1)) {
                             assertEquals(1, rowsWritten)
                         }
                     }
                     val first = client.apiKeyApi.listApiKeys(studyId).single { it.participantId == participantId }
                     client.apiKeyApi.revokeApiKey(studyId, first.keyId)
                     device {
-                        upload(providers.data.usageEvents(studyId, participantId, count = 1)) {
+                        upload(providers.data.usageEvents(count = 1)) {
                             assertEquals(1, rowsWritten)
                         }
                     }

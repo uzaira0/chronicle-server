@@ -114,7 +114,7 @@ class ServletPrefixControllerMappingTest {
             RuntimeRoute(RequestMethod.HEAD, it, "ConcurrentEditFilter.revision", "READ_STUDY",
                 declared["HEAD $it"] ?: "UNDECLARED")
         })
-            .distinct().sortedWith(compareBy({ it.path }, { it.method.name }))
+            .distinct().sortedWith(compareBy({ it.path }, { it.method.name }, { it.operation }))
     }
 
     @Test

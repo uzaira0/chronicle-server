@@ -92,8 +92,8 @@ public open class MobileReminderController(
             validateParticipantId(participantId)
             return MobileParticipationStatus(ParticipationStatus.ERASED, OffsetDateTime.now(ZoneOffset.UTC))
         }
-        boundDevice(studyId, participantId, authentication)
-        val status = enrollmentManager.getDeviceCollectionStatus(studyId, participantId)
+        val device = boundDevice(studyId, participantId, authentication)
+        val status = enrollmentManager.getDeviceCollectionStatus(studyId, participantId, device.keyId)
         response.setHeader(ScreenTimeUsageEnvelope.CAPTURE_SEQUENCE_HEADER, "1")
         return status
     }

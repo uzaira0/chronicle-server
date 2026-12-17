@@ -65,6 +65,7 @@ class StudyServiceCachePublicationTest {
 
     @Before
     fun setUp() {
+        com.openlattice.chronicle.services.upload.stubLegacyDatabase(connection)
         TestSecurityUtils.setupSecurityContext()
         whenever(hazelcast.getMap<UUID, Study>(HazelcastMap.STUDIES.name)).thenReturn(studies)
         whenever(storageResolver.getDefaultPlatformStorage())

@@ -1,5 +1,8 @@
 package com.openlattice.chronicle.controllers
 
+import com.openlattice.chronicle.configuration.MobileApiRequestFilter.Companion.WIRE_BYTES
+import com.openlattice.chronicle.services.upload.SensorReceipt
+import org.springframework.mock.web.MockHttpServletRequest
 import com.openlattice.chronicle.collection.CollectionPlatform
 import com.openlattice.chronicle.android.AndroidDeviceSensorAvailability
 import com.openlattice.chronicle.android.AndroidSensorSample
@@ -8,6 +11,7 @@ import com.openlattice.chronicle.android.ChronicleData
 import com.openlattice.chronicle.collection.AndroidCollectionAcknowledgment
 import com.openlattice.chronicle.collection.BatterySample
 import com.openlattice.chronicle.collection.IosCollectionAcknowledgment
+import com.openlattice.chronicle.collection.AndroidReleaseDiagnostics
 import com.openlattice.chronicle.collection.AndroidUploadDiagnosticEvent
 import com.openlattice.chronicle.sources.SourceDevice
 import com.openlattice.chronicle.study.EnrollmentPreviewResponse
@@ -28,6 +32,10 @@ import org.mockito.Mockito.verify
 import org.mockito.Mockito.verifyNoMoreInteractions
 import org.springframework.context.annotation.AnnotationConfigApplicationContext
 import org.springframework.web.bind.annotation.PostMapping
+import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post
+import org.springframework.test.web.servlet.setup.MockMvcBuilders
+import org.springframework.http.converter.json.MappingJackson2HttpMessageConverter
+import com.openlattice.chronicle.configuration.JacksonSecurityConfig
 import java.util.UUID
 
 /**
@@ -70,11 +78,77 @@ class StudyV4ControllerTest {
     
 
     @Test
+    fun decisionRecoveryRequiresExplicitOptInOnBothPlatforms() {
+        val android = Mockito.mock(AndroidCollectionAcknowledgment::class.java)
+        val ios = Mockito.mock(IosCollectionAcknowledgment::class.java)
+        val old = DecisionReply("recorded")
+        val signed = DecisionReply("recorded", 3, 7L, "v1.example")
+        for (body in listOf(android, ios)) {
+            Mockito.`when`(studyController.recordCollectionAcknowledgment(studyId, participantId, randomDeviceId, body, false))
+                .thenReturn(old)
+            Mockito.`when`(studyController.recordCollectionAcknowledgment(studyId, participantId, randomDeviceId, body, true))
+                .thenReturn(signed)
+        }
+        assertSame(old, controller.reportCollectionAcknowledgmentV4(studyId, participantId, randomDeviceId, android))
+        assertSame(old, controller.reportCollectionAcknowledgmentIosV4(studyId, participantId, randomDeviceId, ios, "other"))
+        assertSame(signed, controller.reportCollectionAcknowledgmentV4(studyId, participantId, randomDeviceId, android, "v1"))
+        assertSame(signed, controller.reportCollectionAcknowledgmentIosV4(studyId, participantId, randomDeviceId, ios, "v1"))
+        val mapper = com.fasterxml.jackson.databind.ObjectMapper()
+        assertEquals("""{"msg":"recorded"}""", mapper.writeValueAsString(old))
+        assertEquals("v1.example", mapper.valueToTree<com.fasterxml.jackson.databind.JsonNode>(signed).get("receipt").asText())
+    }
+
+    @Test
+    fun restoreHeaderDispatchesOnlyToTheOriginalPlatformsRecoveryHandler() {
+        val mapper = JacksonSecurityConfig().secureObjectMapper()
+        val mvc = MockMvcBuilders.standaloneSetup(controller)
+            .setMessageConverters(MappingJackson2HttpMessageConverter(mapper)).build()
+        val token = "v1." + "A".repeat(40)
+        val seq = Long.MAX_VALUE
+        val msg = "Restored collection acknowledgment ${UUID.randomUUID()}"
+        for (platform in listOf(CollectionPlatform.android, CollectionPlatform.ios)) {
+            Mockito.`when`(studyController.restoreCollectionDecision(
+                kEq(studyId), kEq(participantId), kEq(randomDeviceId), kEq(platform), kAny(),
+            )).thenAnswer {
+                val proof = it.getArgument<DecisionRestore>(4)
+                assertEquals(7, proof.settingsVersion)
+                assertEquals(seq, proof.decisionSeq)
+                assertEquals(token, proof.receipt)
+                DecisionReply(msg, 7, seq)
+            }
+            fun request() = post("/v4/study/$studyId/participant/$participantId/${platform.name}/collection-ack")
+                .header("X-Chronicle-Random-Device-Id", randomDeviceId)
+                .contentType("application/json")
+                .content("""{"settingsVersion":7,"decisionSeq":$seq,"receipt":"$token"}""")
+            val response = mvc.perform(request().header("X-Chronicle-Decision-Receipt", "restore-v1"))
+                .andReturn().response
+            assertEquals(200, response.status)
+            val body = mapper.readTree(response.contentAsByteArray)
+            assertEquals(3, body.size())
+            assertEquals(msg, body.required("msg").asText())
+            assertEquals(7, body.required("settingsVersion").asInt())
+            assertEquals(seq, body.required("decisionSeq").asLong())
+            assertEquals(400, mvc.perform(request()).andReturn().response.status)
+            for (bad in listOf("0", "7.5", "\"7\"", "9223372036854775808")) {
+                val invalid = request().header("X-Chronicle-Decision-Receipt", "restore-v1")
+                    .content("""{"settingsVersion":7,"decisionSeq":$bad,"receipt":"$token"}""")
+                assertEquals(400, mvc.perform(invalid).andReturn().response.status)
+            }
+            verify(studyController).restoreCollectionDecision(
+                kEq(studyId), kEq(participantId), kEq(randomDeviceId), kEq(platform), kAny(),
+            )
+        }
+        verifyNoMoreInteractions(studyController)
+    }
+
+    @Test
     fun eachPlatformsCollectionAcknowledgmentHasItsOwnHandlerAndBody() {
         val participantPath = STUDY_ID_PATH + PARTICIPANT_PATH + PARTICIPANT_ID_PATH
         val expected = mapOf(
             "reportCollectionAcknowledgmentV4" to (ANDROID_PATH to AndroidCollectionAcknowledgment::class.java),
             "reportCollectionAcknowledgmentIosV4" to (IOS_PATH to IosCollectionAcknowledgment::class.java),
+            "restoreAndroidDecisionV4" to (ANDROID_PATH to DecisionRestore::class.java),
+            "restoreIosDecisionV4" to (IOS_PATH to DecisionRestore::class.java),
         )
         val handlers = StudyV4Controller::class.java.methods
             .filter { it.getAnnotation(PostMapping::class.java)?.path?.any { path -> path.endsWith(COLLECTION_ACK_PATH) } == true }
@@ -87,6 +161,43 @@ class StudyV4ControllerTest {
     }
 
     @Test
+    fun iosBatteryProtobufSharesJsonPathAndForwardsEvidence() {
+        val handlers = StudyV4Controller::class.java.methods.associateBy { it.name }
+        fun mapping(name: String) = handlers.getValue(name).getAnnotation(PostMapping::class.java)
+        val json = mapping("uploadIosBatteryV4")
+        val protobuf = mapping("uploadIosBatteryProtobufV4")
+        assertEquals(json.path.toList(), protobuf.path.toList())
+        assertEquals("application/json", json.consumes.single())
+        assertEquals("application/x-protobuf", protobuf.consumes.single())
+        val body = byteArrayOf(10, 0)
+        val receipt = UploadReceipt(setOf(UUID.randomUUID()), emptySet(), 4)
+        Mockito.`when`(studyController.uploadIosBatteryProtobufV4(studyId, participantId, randomDeviceId, body, 4, 7L))
+            .thenReturn(receipt)
+        assertSame(receipt, controller.uploadIosBatteryProtobufV4(studyId, participantId, randomDeviceId, body, 4, 7L))
+        verify(studyController).uploadIosBatteryProtobufV4(studyId, participantId, randomDeviceId, body, 4, 7L)
+        verifyNoMoreInteractions(studyController)
+    }
+
+    @Test
+    fun sensorProtobufKeepsTheJsonPathAndForwardsWireSize() {
+        val handlers = StudyV4Controller::class.java.methods.associateBy { it.name }
+        fun mapping(name: String) = handlers.getValue(name).getAnnotation(PostMapping::class.java)
+        val json = mapping("uploadAndroidSensorDataReceiptV4")
+        val protobuf = mapping("uploadAndroidSensorBurstsV4")
+        assertEquals(json.path.toList(), protobuf.path.toList())
+        assertEquals("application/json", json.consumes.single())
+        assertEquals("application/x-protobuf", protobuf.consumes.single())
+        val body = byteArrayOf(10, 0)
+        val request = MockHttpServletRequest().apply { setAttribute(WIRE_BYTES, 12) }
+        val receipt = SensorReceipt(emptyList(), emptyList(), 4)
+        Mockito.`when`(studyController.uploadAndroidSensorBurstsV4(studyId, participantId, randomDeviceId, body, 4, 7L, 12))
+            .thenReturn(receipt)
+        assertSame(receipt, controller.uploadAndroidSensorBurstsV4(studyId, participantId, randomDeviceId, body, 4, 7L, request))
+        verify(studyController).uploadAndroidSensorBurstsV4(studyId, participantId, randomDeviceId, body, 4, 7L, 12)
+        verifyNoMoreInteractions(studyController)
+    }
+
+    @Test
     fun sensorReceiptForwardsSettingsEvidenceAndReturnsTheReceipt() {
         val samples = listOf(Mockito.mock(AndroidSensorSample::class.java))
         val receipt = UploadReceipt(setOf(UUID.randomUUID()), emptySet(), 4)
@@ -95,6 +206,49 @@ class StudyV4ControllerTest {
 
         assertSame(receipt, controller.uploadAndroidSensorDataReceiptV4(studyId, participantId, randomDeviceId, samples, 4, 7L))
         verify(studyController).uploadAndroidSensorDataReceiptV4(studyId, participantId, randomDeviceId, samples, 4, 7L)
+        verifyNoMoreInteractions(studyController)
+    }
+
+    @Test
+    fun iosDiagnosticsForwardTheBoundDeviceAndExactReceipt() {
+        val mapper = JacksonSecurityConfig().secureObjectMapper()
+        val mvc = MockMvcBuilders.standaloneSetup(controller)
+            .setMessageConverters(MappingJackson2HttpMessageConverter(mapper)).build()
+        val json = java.io.File("../chronicle-models/fixtures/payloads/ios-upload-diagnostics/valid.json").readText()
+        val diagnostics = mapper.readValue(json, com.openlattice.chronicle.collection.IosUploadDiagnostics::class.java)
+        val receipt = UploadReceipt(setOf(diagnostics.events.single().id), emptySet(), 0)
+        Mockito.`when`(studyController.uploadIosDiagnostics(studyId, participantId, randomDeviceId, diagnostics)).thenReturn(receipt)
+        fun send(body: String) = mvc.perform(post("/v4/study/$studyId/participant/$participantId/ios/upload-diagnostics")
+            .header("X-Chronicle-Random-Device-Id", randomDeviceId)
+            .contentType("application/json").content(body)).andReturn().response
+        val response = send(json)
+        assertEquals(200, response.status)
+        assertEquals(receipt, mapper.readValue(response.contentAsByteArray, UploadReceipt::class.java))
+        assertEquals(400, send(json.replace("\"id\":", "\"stackTrace\":\"redacted\",\"id\":")).status)
+        verify(studyController).uploadIosDiagnostics(studyId, participantId, randomDeviceId, diagnostics)
+        verifyNoMoreInteractions(studyController)
+    }
+
+    @Test
+    fun androidReleaseDiagnosticsAcceptOnlyAndroidCountersAndSpans() {
+        val mapper = JacksonSecurityConfig().secureObjectMapper()
+        val mvc = MockMvcBuilders.standaloneSetup(controller)
+            .setMessageConverters(MappingJackson2HttpMessageConverter(mapper)).build()
+        val json = java.io.File("../chronicle-models/fixtures/payloads/android-release-diagnostics/valid.json").readText()
+        val batch = mapper.readValue(json, AndroidReleaseDiagnostics::class.java)
+        val receipt = UploadReceipt(setOf(batch.releaseSpans.single().id), emptySet(), 0)
+        Mockito.`when`(studyController.uploadAndroidReleaseDiagnostics(studyId, participantId, randomDeviceId, batch))
+            .thenReturn(receipt)
+        fun send(body: String) = mvc.perform(post("/v4/study/$studyId/participant/$participantId/android/release-diagnostics")
+            .header("X-Chronicle-Random-Device-Id", randomDeviceId)
+            .contentType("application/json").content(body)).andReturn().response
+        val response = send(json)
+        assertEquals(200, response.status)
+        assertEquals(receipt, mapper.readValue(response.contentAsByteArray, UploadReceipt::class.java))
+        assertEquals(400, send(json.replace("android_usage_events", "ios_screen_time")).status)
+        assertEquals(400, send(json.replaceFirst("{", """{"events":[],""")).status)
+        assertEquals(400, send("[]").status)
+        verify(studyController).uploadAndroidReleaseDiagnostics(studyId, participantId, randomDeviceId, batch)
         verifyNoMoreInteractions(studyController)
     }
 

@@ -87,17 +87,19 @@ class StudyRouteBoundsTest : ChronicleServerTests() {
         val latest = client.newCall(filteredRequest(path, "GET")).execute().use { checkNotNull(it.header("ETag")) }
         assertEquals(normalizeEntityTag(latest), cachedStudyRevision(study.toString()))
         client.newCall(filteredRequest(path, "DELETE")).execute().use { assertEquals(200, it.code) }
-        assertEquals(normalizeEntityTag(latest).toLong() + 1, cachedStudyRevision(study.toString()).toLong())
+        assertEquals(checkNotNull(normalizeEntityTag(latest)).toLong() + 1, cachedStudyRevision(study.toString()).toLong())
     }
 
     private fun cachedStudyRevision(studyId: String): String = OkHttpClient().newCall(
         filteredRequest("/chronicle/v3/study/$studyId", "GET"),
     ).execute().use { response ->
         assertEquals(200, response.code)
-        normalizeEntityTag(checkNotNull(response.header("ETag")))
+        checkNotNull(normalizeEntityTag(checkNotNull(response.header("ETag"))))
     }
 
     private fun filteredRequest(path: String, method: String, revision: String? = null): Request = Request.Builder()
+        // The shipped backend leaves response compression to Caddy. Request its origin revision here.
+        .header("Accept-Encoding", "identity")
         .url("http://localhost:$testHttpPort$path")
         .header("Authorization", "Bearer ${activeFixtureToken(testUser1)}")
         .apply {

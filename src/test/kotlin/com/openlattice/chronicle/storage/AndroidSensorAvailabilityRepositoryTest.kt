@@ -3,6 +3,7 @@ package com.openlattice.chronicle.storage
 import com.openlattice.chronicle.android.AndroidDeviceSensorAvailability
 import com.openlattice.chronicle.android.AndroidSensorType
 import com.openlattice.chronicle.android.InteractionPointerCaptureCapability
+import com.openlattice.chronicle.android.StudySensorAvailability
 import com.openlattice.chronicle.UsageEnrollmentFixtures.databaseNow
 import com.openlattice.chronicle.contract.ChronicleContractTestSchema
 import org.junit.AfterClass
@@ -19,7 +20,7 @@ class AndroidSensorAvailabilityRepositoryTest {
     companion object {
         @ClassRule
         @JvmField
-        val postgres = ChronicleContractTestSchema.prodPostgresContainer("sensor_availability")
+        val postgres = ChronicleContractTestSchema.legacyPostgresContainer("sensor_availability")
 
         @BeforeClass
         @JvmStatic
@@ -61,7 +62,7 @@ class AndroidSensorAvailabilityRepositoryTest {
             val reportedAt = rows.single().reportedAt!!.toInstant()
             assertTrue("$reportedAt outside [$beforeLatest, $afterLatest]",
                 reportedAt in beforeLatest..afterLatest)
-            assertEquals(latest.copy(participantId = "participant", randomDeviceId = randomDeviceId.toString()),
+            assertEquals(StudySensorAvailability("participant", randomDeviceId.toString(), latest),
                 rows.single().copy(reportedAt = null))
         }
     }

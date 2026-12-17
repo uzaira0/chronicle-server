@@ -18,7 +18,7 @@ class AuditTrailImmutabilityRlsTest {
     companion object {
         @ClassRule
         @JvmField
-        val postgres = ChronicleContractTestSchema.prodPostgresContainer("chronicle_test")
+        val postgres = ChronicleContractTestSchema.legacyPostgresContainer("chronicle_test")
 
         private val STUDY_A = UUID.randomUUID()
         private val STUDY_B = UUID.randomUUID()

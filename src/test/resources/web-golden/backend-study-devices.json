@@ -3,9 +3,19 @@
   "device-participant": [
     {
       "randomDeviceId": "11111111-1111-4111-8111-111111111111",
-      "deviceType": "ANDROID",
+      "deviceType": "Android",
       "sourceDevice": {
-        "model": "fixture-device"
+        "@class": "com.openlattice.chronicle.sources.AndroidDevice",
+        "device": "fixture",
+        "model": "fixture-device",
+        "codename": "test",
+        "brand": "fixture",
+        "osVersion": "14",
+        "sdkVersion": "34",
+        "product": "fixture",
+        "additionalInfo": {
+          "variant": "sample"
+        }
       }
     }
   ]

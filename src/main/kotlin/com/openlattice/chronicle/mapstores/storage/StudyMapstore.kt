@@ -1,9 +1,9 @@
 package com.openlattice.chronicle.mapstores.storage
 
+import com.openlattice.chronicle.storage.MODERN_STUDY_COLUMNS
 import com.openlattice.chronicle.storage.StreamingReadTransaction
 import com.geekbeast.postgres.PostgresArrays
 import com.geekbeast.postgres.streams.BasePostgresIterable
-import com.geekbeast.postgres.streams.PreparedStatementHolderSupplier
 import com.geekbeast.rhizome.mapstores.TestableSelfRegisteringMapStore
 import com.hazelcast.config.IndexConfig
 import com.hazelcast.config.IndexType
@@ -63,7 +63,10 @@ public open class StudyMapstore(public val hds: HikariDataSource) : TestableSelf
     }
 
     override fun loadAll(keys: Collection<UUID>): Map<UUID, Study> {
-        return BasePostgresIterable(PreparedStatementHolderSupplier(hds, GET_STUDIES_SQL) { ps ->
+        return BasePostgresIterable(StreamingReadTransaction(
+            hds, GET_STUDIES_SQL, 256,
+            modernSql = GET_STUDIES_SQL.replaceFirst("SELECT *", "SELECT $MODERN_STUDY_COLUMNS, org_studies.organization_ids"),
+        ) { ps ->
             ps.setArray(1, PostgresArrays.createUuidArray(ps.connection, keys))
         }) { mapKey(it) to mapValue(it) }.toMap()
     }

@@ -156,6 +156,7 @@ class ApiKeyAuthenticationFilterTest {
         val (response, chain) = runFilter(
             ApiKeyAuthenticationFilter.CURRENT_ENROLLMENT_PATH,
             method = "DELETE",
+            withdrawalRequestIdHeader = withdrawalRequestId.toString().uppercase(),
         )
 
         assertEquals(200, response.status)
@@ -197,7 +198,7 @@ class ApiKeyAuthenticationFilterTest {
         val (response, chain) = runFilter(
             ApiKeyAuthenticationFilter.CURRENT_ENROLLMENT_PATH,
             method = "DELETE",
-            withdrawalRequestIdHeader = withdrawalRequestId.toString().uppercase(),
+            withdrawalRequestIdHeader = "1-2-3-4-5",
         )
 
         assertEquals(401, response.status)

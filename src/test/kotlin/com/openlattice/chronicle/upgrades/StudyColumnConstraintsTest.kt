@@ -19,7 +19,7 @@ class StudyColumnConstraintsTest {
 
         @ClassRule
         @JvmField
-        val postgres = ChronicleContractTestSchema.prodPostgresContainer("study_column_constraints")
+        val postgres = ChronicleContractTestSchema.legacyPostgresContainer("study_column_constraints")
 
         @BeforeClass
         @JvmStatic

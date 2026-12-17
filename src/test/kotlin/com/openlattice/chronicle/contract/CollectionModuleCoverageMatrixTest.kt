@@ -35,7 +35,7 @@ import org.springframework.core.type.filter.AnnotationTypeFilter
 //       SurveyController source.
 //   Test C (CollectionModuleCoverageMatrixDbTest) — DB reality, Testcontainers:
 //       framework tables + the full db/migration corpus are applied to a real
-//       Percona PG 17.5 (prod image) and each row's table, scoping columns, timestamp columns,
+//       Percona PG 18 (V17 predecessor) and each row's table, scoping columns, timestamp columns,
 //       idempotency constraint (pg_constraint) and RLS state (pg_class /
 //       pg_policies) are asserted.
 //   Test D (CollectionModuleCoverageMatrixTest)   — export eligibility:

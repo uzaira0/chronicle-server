@@ -31,13 +31,13 @@ class ScreenTimeUsageUploadServiceTest : ServerSweepTestFixture() {
         durationSeconds = 120,
     )
 
-    private fun envelope(study: UUID, vararg records: ScreenTimeUsageRecord) = ScreenTimeUsageEnvelope(
-        randomDeviceId = "device-1", studyId = study.toString(), participantId = PARTICIPANT, generatedAt = end,
+    private fun envelope(vararg records: ScreenTimeUsageRecord) = ScreenTimeUsageEnvelope(
+        generatedAt = end,
         records = records.toList(),
     )
 
-    private fun envelopeV2(study: UUID, vararg records: ScreenTimeUsageRecord) =
-        envelope(study, *records).copy(schemaVersion = ScreenTimeUsageEnvelope.MAX_SCHEMA_VERSION)
+    private fun envelopeV2(vararg records: ScreenTimeUsageRecord) =
+        envelope(*records).copy(schemaVersion = ScreenTimeUsageEnvelope.MAX_SCHEMA_VERSION)
 
     /** The whole phone's hour (ActivitySegment totals), as record schema 2 sends it. */
     private fun deviceHour() = ScreenTimeUsageRecord(
@@ -110,7 +110,7 @@ class ScreenTimeUsageUploadServiceTest : ServerSweepTestFixture() {
 
     @Test fun everyRecordFieldIsStoredAsSent() = withStudy { study, service ->
         val record = app("Chronicle for Research").copy(notificationCount = 3, pickupCount = 4)
-        assertEquals(1, service.upload(study, PARTICIPANT, device, envelope(study, record)))
+        assertEquals(1, service.upload(study, PARTICIPANT, device, envelope(record)))
         postgres.createConnection("").use { connection ->
             connection.prepareStatement("SELECT * FROM ios_screen_time_usage WHERE study_id = ?").use {
                 it.setObject(1, study)
@@ -149,19 +149,19 @@ class ScreenTimeUsageUploadServiceTest : ServerSweepTestFixture() {
             web.copy(bundleIdentifier = "com.apple.mobilesafari"),
         ).forEach { invalid ->
             assertThrows(invalid.toString(), UploadRowRejectedException::class.java) {
-                service.upload(study, PARTICIPANT, device, envelope(study, app("Instagram", "com.burbn.instagram"), invalid))
+                service.upload(study, PARTICIPANT, device, envelope(app("Instagram", "com.burbn.instagram"), invalid))
             }
         }
         assertEquals("a refused batch stores none of its rows", emptyList<String>(), storedApps(study))
         assertEquals(3, service.upload(study, PARTICIPANT, device,
-            envelope(study, app("Instagram"), app(null, "com.burbn.instagram"), web)))
+            envelope(app("Instagram"), app(null, "com.burbn.instagram"), web)))
     }
 
     @Test fun deviceAndCategoryHoursStoreEverySchemaTwoColumn() = withStudy { study, service ->
         val device = deviceHour()
         val category = categoryHour()
         val app = app("Maps", "com.apple.Maps").copy(screenTimeUpdatedAt = end.plusMinutes(4), deviceModel = "iPhone")
-        assertEquals(3, service.upload(study, PARTICIPANT, this.device, envelopeV2(study, device, category, app)))
+        assertEquals(3, service.upload(study, PARTICIPANT, this.device, envelopeV2(device, category, app)))
         val stored = storedRows(study)
         fun instant(row: String, column: String) = (stored.getValue(row)[column] as? java.sql.Timestamp)?.toInstant()
 
@@ -189,7 +189,7 @@ class ScreenTimeUsageUploadServiceTest : ServerSweepTestFixture() {
 
         // A retried capture of the hour totals conflicts on the capture key and writes nothing.
         assertEquals(3, service.upload(study, PARTICIPANT, this.device,
-            envelopeV2(study, device.copy(id = UUID.randomUUID()), category.copy(id = UUID.randomUUID()), app)))
+            envelopeV2(device.copy(id = UUID.randomUUID()), category.copy(id = UUID.randomUUID()), app)))
         assertEquals(3, storedCount(study))
     }
 
@@ -217,12 +217,12 @@ class ScreenTimeUsageUploadServiceTest : ServerSweepTestFixture() {
             device.copy(longestActivityStart = null),
         ).forEach { invalid ->
             assertThrows(invalid.toString(), UploadRowRejectedException::class.java) {
-                service.upload(study, PARTICIPANT, this.device, envelopeV2(study, valid, invalid))
+                service.upload(study, PARTICIPANT, this.device, envelopeV2(valid, invalid))
             }
         }
         assertEquals("a refused batch stores none of its rows", emptyList<String>(), storedApps(study))
         assertEquals(2, service.upload(study, PARTICIPANT, this.device,
-            envelopeV2(study, device.copy(longestActivityStart = null, longestActivityEnd = null, firstPickupAt = null), valid)))
+            envelopeV2(device.copy(longestActivityStart = null, longestActivityEnd = null, firstPickupAt = null), valid)))
     }
 
     /** Record schema 2 shapes need an envelope that declares schema 2; a schema-1 envelope keeps today's shape. */
@@ -234,7 +234,7 @@ class ScreenTimeUsageUploadServiceTest : ServerSweepTestFixture() {
             app("Maps").copy(screenTimeUpdatedAt = end),
         ).forEach { record ->
             assertThrows(record.toString(), UploadRowRejectedException::class.java) {
-                service.upload(study, PARTICIPANT, device, envelope(study, record))
+                service.upload(study, PARTICIPANT, device, envelope(record))
             }
         }
         assertEquals(emptyList<String>(), storedApps(study))
@@ -243,7 +243,7 @@ class ScreenTimeUsageUploadServiceTest : ServerSweepTestFixture() {
     /** A schema-1 envelope from an app that predates the hour totals is stored exactly as before. */
     @Test fun aSchemaOneEnvelopeIsStoredUnchanged() = withStudy { study, service ->
         val record = app("Maps", "com.apple.Maps").copy(notificationCount = 1, pickupCount = 0, durationSeconds = 0)
-        assertEquals(1, service.upload(study, PARTICIPANT, device, envelope(study, record)))
+        assertEquals(1, service.upload(study, PARTICIPANT, device, envelope(record)))
         val row = storedRows(study).getValue("application")
         assertEquals(0, row["duration_seconds"])
         assertEquals(1, row["notification_count"])
@@ -256,7 +256,7 @@ class ScreenTimeUsageUploadServiceTest : ServerSweepTestFixture() {
     @Test fun appleLabelsWithMissingBundleIdsAndEmptyDomainsAreStored() = withStudy { study, service ->
         val application = app("Application")
         val web = app(null).copy(rowKind = ScreenTimeUsageRowKind.webDomain, webDomain = "")
-        assertEquals(2, service.upload(study, PARTICIPANT, device, envelope(study, application, web)))
+        assertEquals(2, service.upload(study, PARTICIPANT, device, envelope(application, web)))
         assertEquals(setOf("Application", ""), storedApps(study).toSet())
     }
 
@@ -307,18 +307,18 @@ class ScreenTimeUsageUploadServiceTest : ServerSweepTestFixture() {
     @Test fun aSchemaTwoOriginalCompletesItsReducedRowWithoutAddingOne() = listOf(null, 1L).forEach { sequence ->
         withStudy { study, service ->
             val original = original("Maps", sequence)
-            assertEquals(1, service.upload(study, PARTICIPANT, device, envelope(study, original.reduced())))
+            assertEquals(1, service.upload(study, PARTICIPANT, device, envelope(original.reduced())))
             val reduced = storedVersions(study).single()
             schemaTwoColumns.forEach { assertEquals("the reduced row has no $it", null, reduced[it]) }
 
-            assertEquals(1, service.upload(study, PARTICIPANT, device, envelopeV2(study, original)))
+            assertEquals(1, service.upload(study, PARTICIPANT, device, envelopeV2(original)))
             val completed = storedVersions(study).single()
             assertEquals("iPhone", completed["device_model"])
             assertEquals(original.screenTimeUpdatedAt!!.toInstant(), instant(completed, "screen_time_updated_at"))
             assertEquals("identity, times, zone, counts and uploaded_at stay as stored",
                 reduced - schemaTwoColumns - "row_version", completed - schemaTwoColumns - "row_version")
 
-            assertEquals(1, service.upload(study, PARTICIPANT, device, envelopeV2(study, original)))
+            assertEquals(1, service.upload(study, PARTICIPANT, device, envelopeV2(original)))
             assertEquals("a repeated original rewrites nothing", listOf(completed), storedVersions(study))
         }
     }
@@ -326,20 +326,20 @@ class ScreenTimeUsageUploadServiceTest : ServerSweepTestFixture() {
     /** A stored value stays when a later copy of the capture carries another; only empty values are filled. */
     @Test fun aResentOriginalNeverReplacesAStoredValue() = withStudy { study, service ->
         val original = original("Maps", 1L)
-        assertEquals(1, service.upload(study, PARTICIPANT, device, envelope(study, original.reduced())))
-        assertEquals(1, service.upload(study, PARTICIPANT, device, envelopeV2(study, original.copy(screenTimeUpdatedAt = null))))
+        assertEquals(1, service.upload(study, PARTICIPANT, device, envelope(original.reduced())))
+        assertEquals(1, service.upload(study, PARTICIPANT, device, envelopeV2(original.copy(screenTimeUpdatedAt = null))))
         val partial = storedVersions(study).single()
         assertEquals("iPhone", partial["device_model"])
         assertEquals(null, partial["screen_time_updated_at"])
 
         val differing = original.copy(deviceModel = "iPad", screenTimeUpdatedAt = end.plusMinutes(9))
-        assertEquals(1, service.upload(study, PARTICIPANT, device, envelopeV2(study, differing)))
+        assertEquals(1, service.upload(study, PARTICIPANT, device, envelopeV2(differing)))
         val filled = storedVersions(study).single()
         assertEquals("the stored device model stays", "iPhone", filled["device_model"])
         assertEquals("the empty value is filled", differing.screenTimeUpdatedAt!!.toInstant(),
             instant(filled, "screen_time_updated_at"))
 
-        assertEquals(1, service.upload(study, PARTICIPANT, device, envelopeV2(study, original)))
+        assertEquals(1, service.upload(study, PARTICIPANT, device, envelopeV2(original)))
         assertEquals("a complete row is not rewritten", listOf(filled), storedVersions(study))
     }
 
@@ -353,8 +353,8 @@ class ScreenTimeUsageUploadServiceTest : ServerSweepTestFixture() {
         withStudy { study, service ->
             val original = original(null, sequence)
             assertEquals("com.apple.Maps", original.reduced().appName)
-            assertEquals(1, service.upload(study, PARTICIPANT, device, envelope(study, original.reduced())))
-            assertEquals(1, service.upload(study, PARTICIPANT, device, envelopeV2(study, original)))
+            assertEquals(1, service.upload(study, PARTICIPANT, device, envelope(original.reduced())))
+            assertEquals(1, service.upload(study, PARTICIPANT, device, envelopeV2(original)))
             val stored = storedVersions(study).single()
             assertEquals("com.apple.Maps", stored["app_name"])
             assertEquals("com.apple.Maps", stored["bundle_identifier"])
@@ -369,11 +369,11 @@ class ScreenTimeUsageUploadServiceTest : ServerSweepTestFixture() {
      */
     @Test fun onlyTheSameCaptureOfTheSameDeviceCompletesARow() = withStudy { study, service ->
         val original = original("Maps", 1L)
-        assertEquals(1, service.upload(study, PARTICIPANT, device, envelope(study, original.reduced())))
+        assertEquals(1, service.upload(study, PARTICIPANT, device, envelope(original.reduced())))
         val reduced = storedVersions(study).single()
-        assertEquals(1, service.upload(study, PARTICIPANT, UUID.randomUUID(), envelopeV2(study, original)))
+        assertEquals(1, service.upload(study, PARTICIPANT, UUID.randomUUID(), envelopeV2(original)))
         assertEquals(1, service.upload(study, PARTICIPANT, device,
-            envelopeV2(study, original.copy(id = UUID.randomUUID(), captureSequence = 2))))
+            envelopeV2(original.copy(id = UUID.randomUUID(), captureSequence = 2))))
         val rows = storedVersions(study)
         assertEquals(3, rows.size)
         assertEquals(reduced, rows.first())
@@ -422,7 +422,7 @@ class ScreenTimeUsageUploadServiceTest : ServerSweepTestFixture() {
         // A region name newer than this JVM's tzdb. The device's UTC instant and unrecognized name are preserved.
         val name = "America/Chronicle_Future"
         val futureZone = app("Maps").copy(timezoneIdentifier = name)
-        assertEquals(2, service.upload(study, PARTICIPANT, device, envelope(study, futureZone, app("Calendar"))))
+        assertEquals(2, service.upload(study, PARTICIPANT, device, envelope(futureZone, app("Calendar"))))
         assertEquals(setOf("Maps", "Calendar"), storedApps(study).toSet())
         postgres.createConnection("").use { connection ->
             connection.prepareStatement("SELECT timezone, captured_at FROM ios_screen_time_usage WHERE study_id = ? AND record_id = ?").use {
@@ -439,16 +439,16 @@ class ScreenTimeUsageUploadServiceTest : ServerSweepTestFixture() {
 
     @Test fun malformedTimezoneStillRejectsTheRow() = withStudy { study, service ->
         assertThrows(UploadRowRejectedException::class.java) {
-            service.upload(study, PARTICIPANT, device, envelope(study, app("Maps").copy(timezoneIdentifier = "Bad zone!")))
+            service.upload(study, PARTICIPANT, device, envelope(app("Maps").copy(timezoneIdentifier = "Bad zone!")))
         }
         assertEquals(emptyList<String>(), storedApps(study))
     }
 
     @Test fun captureLabelHashesPreserveFieldBoundariesAndMissingValues() = withStudy { study, service ->
         val records = arrayOf(app("a", "bc"), app("ab", "c"), app("same"), app("same", ""))
-        assertEquals(4, service.upload(study, PARTICIPANT, device, envelope(study, *records)))
+        assertEquals(4, service.upload(study, PARTICIPANT, device, envelope(*records)))
         assertEquals(4, service.upload(study, PARTICIPANT, device,
-            envelope(study, *records.map { it.copy(id = UUID.randomUUID()) }.toTypedArray())))
+            envelope(*records.map { it.copy(id = UUID.randomUUID()) }.toTypedArray())))
         assertEquals(4, storedApps(study).size)
     }
 

@@ -1,0 +1,823 @@
+current_table	current_column	current_type	proposed_table	proposed_column	proposed_type	action	expected_finding
+notifications	notification_id	uuid	notifications	notification_id	uuid	keep	outside fixture
+notifications	study_id	uuid	notifications	study_id	uuid	keep	outside fixture
+notifications	participant_id	text	notifications	participant_id	text	keep	outside fixture
+notifications	created_at	timestamptz	notifications	created_at	timestamptz	keep	outside fixture
+notifications	updated_at	timestamptz	notifications	updated_at	timestamptz	keep	outside fixture
+notifications	message_id	text	notifications	message_id	text	keep	outside fixture
+notifications	status	text	notifications	status	text	keep	outside fixture
+notifications	notification_type	text	notifications	notification_type	text	keep	outside fixture
+notifications	delivery_type	text	notifications	delivery_type	text	keep	outside fixture
+notifications	subject	text	notifications	subject	text	keep	outside fixture
+notifications	body	text	notifications	body	text	keep	outside fixture
+notifications	destination	text	notifications	destination	text	keep	outside fixture
+notifications	is_html	boolean	notifications	is_html	boolean	keep	outside fixture
+organizations	organization_id	uuid	organizations	organization_id	uuid	keep	outside fixture
+organizations	title	text	organizations	title	text	keep	outside fixture
+organizations	description	text	organizations	description	text	keep	outside fixture
+studies	study_id	uuid	studies	study_id	uuid	keep	control fixture
+studies	title	text	studies	title	text	keep	control fixture
+studies	description	text	studies	description	text	keep	control fixture
+studies	created_at	timestamptz	studies	created_at	timestamptz	keep	control fixture
+studies	updated_at	timestamptz	studies	updated_at	timestamptz	keep	control fixture
+studies	started_at	timestamptz	studies	started_at	timestamptz	keep	control fixture
+studies	ended_at	timestamptz	studies	ended_at	timestamptz	keep	control fixture
+studies	lat	double precision	studies	latitude	double precision	rename	control fixture
+studies	lon	double precision	studies	longitude	double precision	rename	control fixture
+studies	study_group	text	studies	study_group	text	keep	control fixture
+studies	study_version	text	studies	study_version	text	keep	control fixture
+studies	contact	text	studies	contact	text	keep	control fixture
+studies	storage	text	studies	storage	text	keep	control fixture
+studies	settings	jsonb	studies	settings	jsonb	keep	control fixture
+studies	modules	jsonb	studies	modules	jsonb	keep	control fixture
+studies	study_phone_number	text	studies	study_phone_number	text	keep	control fixture
+studies	lifecycle_status	text	studies	lifecycle_status	text	keep	control fixture
+studies	settings_revision	bigint	studies	settings_revision	bigint	keep	control fixture
+studies	disclosure_generation	uuid	studies	disclosure_generation	uuid	keep	control fixture
+studies	collection_closed_at	timestamptz	studies	collection_closed_at	timestamptz	keep	control fixture
+studies	closed_capture_windows	tstzmultirange	studies	closed_capture_windows	tstzmultirange	keep	control fixture
+study_lifecycle_events	event_id	uuid	study_lifecycle_events	event_id	uuid	keep	outside fixture
+study_lifecycle_events	study_id	uuid	study_lifecycle_events	study_id	uuid	keep	outside fixture
+study_lifecycle_events	previous_status	text	study_lifecycle_events	previous_status	text	keep	outside fixture
+study_lifecycle_events	new_status	text	study_lifecycle_events	new_status	text	keep	outside fixture
+study_lifecycle_events	changed_by	text	study_lifecycle_events	changed_by	text	keep	outside fixture
+study_lifecycle_events	reason	text	study_lifecycle_events	reason	text	keep	outside fixture
+study_lifecycle_events	created_at	timestamptz	study_lifecycle_events	created_at	timestamptz	keep	outside fixture
+study_deletion_schedule	study_id	uuid	study_deletion_schedules	study_id	uuid	keep	outside fixture
+study_deletion_schedule	scheduled_by	text	study_deletion_schedules	scheduled_by	text	keep	outside fixture
+study_deletion_schedule	delete_after	timestamptz	study_deletion_schedules	delete_after_at	timestamptz	rename	outside fixture
+study_deletion_schedule	operation_id	uuid	study_deletion_schedules	operation_id	uuid	keep	outside fixture
+study_deletion_schedule	previous_status	text	study_deletion_schedules	previous_status	text	keep	outside fixture
+study_deletion_schedule	created_at	timestamptz	study_deletion_schedules	created_at	timestamptz	keep	outside fixture
+study_settings_audit	id	uuid	study_settings_audit	id	uuid	keep	outside fixture
+study_settings_audit	study_id	uuid	study_settings_audit	study_id	uuid	keep	outside fixture
+study_settings_audit	changed_by	text	study_settings_audit	changed_by	text	keep	outside fixture
+study_settings_audit	changed_at	timestamptz	study_settings_audit	changed_at	timestamptz	keep	outside fixture
+study_settings_audit	source_ip	text	study_settings_audit	source_ip	text	keep	outside fixture
+study_settings_audit	setting_key	text	study_settings_audit	setting_key	text	keep	outside fixture
+study_settings_audit	before_value	jsonb	study_settings_audit	before_value	jsonb	keep	outside fixture
+study_settings_audit	after_value	jsonb	study_settings_audit	after_value	jsonb	keep	outside fixture
+study_settings_audit	change_summary	text	study_settings_audit	change_summary	text	keep	outside fixture
+participant_collection_acknowledgment	id	uuid	participant_collection_acknowledgment	id	uuid	keep	outside fixture
+participant_collection_acknowledgment	study_id	uuid	participant_collection_acknowledgment	study_id	uuid	keep	outside fixture
+participant_collection_acknowledgment	participant_id	text	participant_collection_acknowledgment	participant_id	text	keep	outside fixture
+participant_collection_acknowledgment	source_random_device_id	text	participant_collection_acknowledgment	source_random_device_id	text	keep	outside fixture
+participant_collection_acknowledgment	acknowledged_modules	jsonb	participant_collection_acknowledgment	acknowledged_modules	jsonb	keep	outside fixture
+participant_collection_acknowledgment	acknowledged_at	timestamptz	participant_collection_acknowledgment	acknowledged_at	timestamptz	keep	outside fixture
+participant_collection_acknowledgment	recorded_at	timestamptz	participant_collection_acknowledgment	received_at	timestamptz	rename	outside fixture
+participant_collection_acknowledgment	app_version	text	participant_collection_acknowledgment	app_version	text	keep	outside fixture
+participant_collection_acknowledgment	settings_version	integer	participant_collection_acknowledgment	settings_version	integer	keep	outside fixture
+participant_collection_acknowledgment	disclosure_version	text	participant_collection_acknowledgment	disclosure_version	text	keep	outside fixture
+participant_collection_acknowledgment	manifest_digest	text	participant_collection_acknowledgment	manifest_digest	text	keep	outside fixture
+participant_collection_acknowledgment	declined_modules	jsonb	participant_collection_acknowledgment	declined_modules	jsonb	keep	outside fixture
+participant_collection_acknowledgment	unavailable_modules	jsonb	participant_collection_acknowledgment	unavailable_modules	jsonb	keep	outside fixture
+participant_collection_acknowledgment	evidence_access_code_id	uuid	participant_collection_acknowledgment	evidence_access_code_id	uuid	keep	outside fixture
+participant_collection_acknowledgment	evidence_api_key_id	uuid	participant_collection_acknowledgment	evidence_api_key_id	uuid	keep	outside fixture
+participant_collection_acknowledgment	collection_trigger	text	participant_collection_acknowledgment	collection_trigger	text	keep	outside fixture
+participant_collection_acknowledgment	decision_seq	bigint	participant_collection_acknowledgment	decision_seq	bigint	keep	outside fixture
+participant_collection_acknowledgment	platform	text	participant_collection_acknowledgment	platform	text	keep	outside fixture
+participant_collection_acknowledgment	build	text	participant_collection_acknowledgment	build	text	keep	outside fixture
+api_keys	key_id	uuid	api_keys	key_id	uuid	keep	outside fixture
+api_keys	study_id	uuid	api_keys	study_id	uuid	keep	outside fixture
+api_keys	key_hash	text	api_keys	key_hash	text	keep	outside fixture
+api_keys	key_prefix	text	api_keys	key_prefix	text	keep	outside fixture
+api_keys	name	text	api_keys	name	text	keep	outside fixture
+api_keys	scope	text	api_keys	scope	text	keep	outside fixture
+api_keys	created_by	text	api_keys	created_by	text	keep	outside fixture
+api_keys	created_at	timestamptz	api_keys	created_at	timestamptz	keep	outside fixture
+api_keys	expires_at	timestamptz	api_keys	expires_at	timestamptz	keep	outside fixture
+api_keys	last_used_at	timestamptz	api_keys	last_used_at	timestamptz	keep	outside fixture
+api_keys	usage_count	bigint	api_keys	usage_count	bigint	keep	outside fixture
+api_keys	revoked	boolean	api_keys	is_revoked	boolean	rename	outside fixture
+api_keys	participant_id	text	api_keys	participant_id	text	keep	outside fixture
+api_keys	random_device_id	uuid	api_keys	random_device_id	uuid	keep	outside fixture
+organization_studies	organization_id	uuid	organization_studies	organization_id	uuid	keep	outside fixture
+organization_studies	study_id	uuid	organization_studies	study_id	uuid	keep	outside fixture
+organization_studies	user_id	text	organization_studies	user_id	text	keep	outside fixture
+organization_studies	created_at	timestamptz	organization_studies	created_at	timestamptz	keep	outside fixture
+organization_studies	settings	jsonb	organization_studies	settings	jsonb	keep	outside fixture
+study_participants	study_id	uuid	study_participants	study_id	uuid	keep	control fixture
+study_participants	participant_id	text	study_participants	participant_id	text	keep	control fixture
+study_participants	candidate_id	uuid	study_participants	candidate_id	uuid	keep	control fixture
+study_participants	participation_status	text	study_participants	participation_status	text	keep	control fixture
+study_participants	participant_notes	text	study_participants	participant_notes	text	keep	control fixture
+study_participants	participant_tags	text[]	study_participants	participant_tags	text[]	keep	control fixture
+study_participants	updated_at	timestamptz	study_participants	updated_at	timestamptz	keep	control fixture
+study_participants	capture_cutoff	timestamptz	study_participants	capture_cutoff_at	timestamptz	rename	control fixture
+study_participants	closed_capture_windows	tstzmultirange	study_participants	closed_capture_windows	tstzmultirange	keep	control fixture
+study_participants	status_revision	bigint	study_participants	status_revision	bigint	keep	control fixture
+study_participants	hard_stop_generation	bigint	study_participants	hard_stop_generation	bigint	keep	control fixture
+study_participants	hard_stopped_at	timestamptz	study_participants	hard_stopped_at	timestamptz	keep	control fixture
+study_participants	processing_blocked_at	timestamptz	study_participants	processing_blocked_at	timestamptz	keep	control fixture
+study_participants	processing_block_reason	text	study_participants	processing_block_reason	text	keep	control fixture
+study_participants	processing_blocked_by	text	study_participants	processing_blocked_by	text	keep	control fixture
+study_limits	study_id	uuid	study_limits	study_id	uuid	keep	outside fixture
+study_limits	study_duration	jsonb	study_limits	study_duration	jsonb	keep	outside fixture
+study_limits	data_retention	jsonb	study_limits	data_retention	jsonb	keep	outside fixture
+study_limits	study_ends	timestamptz	study_limits	study_ends_at	timestamptz	rename	outside fixture
+study_limits	data_expires	timestamptz	study_limits	data_expires_at	timestamptz	rename	outside fixture
+candidates	candidate_id	uuid	candidates	candidate_id	uuid	keep	outside fixture
+candidates	expiration_date	timestamptz	candidates	expires_at	timestamptz	rename	outside fixture
+devices	study_id	uuid	devices	study_id	uuid	keep	control fixture
+devices	random_device_id	uuid	devices	random_device_id	uuid	keep	control fixture
+devices	participant_id	text	devices	participant_id	text	keep	control fixture
+devices	device_type	text	devices	device_type	text	keep	control fixture
+devices	source_device	jsonb	devices	source_device	jsonb	keep	control fixture
+devices	device_token	text	devices	device_token	text	keep	control fixture
+time_use_diary_submissions	submission_id	uuid	time_use_diary_submissions	submission_id	uuid	keep	outside fixture
+time_use_diary_submissions	study_id	uuid	time_use_diary_submissions	study_id	uuid	keep	outside fixture
+time_use_diary_submissions	participant_id	text	time_use_diary_submissions	participant_id	text	keep	outside fixture
+time_use_diary_submissions	submission_date	timestamptz	time_use_diary_submissions	submitted_at	timestamptz	rename	outside fixture
+time_use_diary_submissions	submission	jsonb	time_use_diary_submissions	submission	jsonb	keep	outside fixture
+base_long_ids	scope	text	(retired)			retire-empty	retirement gate
+base_long_ids	base	bigint	(retired)			retire-empty	retirement gate
+app_usage_survey	study_id	uuid	app_usage_survey_answers	study_id	uuid	keep	outside fixture
+app_usage_survey	participant_id	text	app_usage_survey_answers	participant_id	text	keep	outside fixture
+app_usage_survey	submission_date	timestamptz	app_usage_survey_answers	submitted_at	timestamptz	rename	outside fixture
+app_usage_survey	application_label	text	app_usage_survey_answers	application_label	text	keep	outside fixture
+app_usage_survey	app_package_name	text	app_usage_survey_answers	app_package_name	text	keep	outside fixture
+app_usage_survey	event_timestamp	timestamptz	app_usage_survey_answers	event_at	timestamptz	rename	outside fixture
+app_usage_survey	timezone	text	app_usage_survey_answers	time_zone	text	rename	outside fixture
+app_usage_survey	users	text[]	app_usage_survey_answers	device_user_names	text[]	rename	outside fixture
+app_usage_survey	survey_date	date	app_usage_survey_answers	survey_date	date	keep	outside fixture
+questionnaires	study_id	uuid	questionnaires	study_id	uuid	keep	outside fixture
+questionnaires	questionnaire_id	uuid	questionnaires	questionnaire_id	uuid	keep	outside fixture
+questionnaires	title	text	questionnaires	title	text	keep	outside fixture
+questionnaires	description	text	questionnaires	description	text	keep	outside fixture
+questionnaires	questions	jsonb	questionnaires	questions	jsonb	keep	outside fixture
+questionnaires	active	boolean	questionnaires	is_active	boolean	rename	outside fixture
+questionnaires	created_at	timestamptz	questionnaires	created_at	timestamptz	keep	outside fixture
+questionnaires	recurrence_rule	text	questionnaires	recurrence_rule	text	keep	outside fixture
+questionnaire_submissions	submission_id	uuid	questionnaire_submissions	submission_id	uuid	keep	outside fixture
+questionnaire_submissions	study_id	uuid	questionnaire_submissions	study_id	uuid	keep	outside fixture
+questionnaire_submissions	participant_id	text	questionnaire_submissions	participant_id	text	keep	outside fixture
+questionnaire_submissions	questionnaire_id	uuid	questionnaire_submissions	questionnaire_id	uuid	keep	outside fixture
+questionnaire_submissions	completed_at	timestamptz	questionnaire_submissions	completed_at	timestamptz	keep	outside fixture
+questionnaire_submissions	question_title	text	questionnaire_submissions	question_title	text	keep	outside fixture
+questionnaire_submissions	response	text[]	questionnaire_submissions	response	text[]	keep	outside fixture
+participant_stats	study_id	uuid	participant_stats	study_id	uuid	keep	outside fixture
+participant_stats	participant_id	text	participant_stats	participant_id	text	keep	outside fixture
+participant_stats	android_last_ping	timestamptz	participant_stats	android_last_ping	timestamptz	keep	outside fixture
+participant_stats	android_first_date	timestamptz	participant_stats	android_first_date	timestamptz	keep	outside fixture
+participant_stats	android_last_date	timestamptz	participant_stats	android_last_date	timestamptz	keep	outside fixture
+participant_stats	android_unique_dates	date[]	participant_stats	android_unique_dates	date[]	keep	outside fixture
+participant_stats	ios_last_ping	timestamptz	participant_stats	ios_last_ping	timestamptz	keep	outside fixture
+participant_stats	ios_first_date	timestamptz	participant_stats	ios_first_date	timestamptz	keep	outside fixture
+participant_stats	ios_last_date	timestamptz	participant_stats	ios_last_date	timestamptz	keep	outside fixture
+participant_stats	ios_unique_dates	date[]	participant_stats	ios_unique_dates	date[]	keep	outside fixture
+participant_stats	tud_first_date	timestamptz	participant_stats	tud_first_date	timestamptz	keep	outside fixture
+participant_stats	tud_last_date	timestamptz	participant_stats	tud_last_date	timestamptz	keep	outside fixture
+participant_stats	tud_unique_dates	date[]	participant_stats	tud_unique_dates	date[]	keep	outside fixture
+time_use_diary_summarized	study_id	uuid	time_use_diary_summarized	study_id	uuid	keep	outside fixture
+time_use_diary_summarized	participant_id	text	time_use_diary_summarized	participant_id	text	keep	outside fixture
+time_use_diary_summarized	submission_id	uuid	time_use_diary_summarized	submission_id	uuid	keep	outside fixture
+time_use_diary_summarized	submission_date	timestamptz	time_use_diary_summarized	submission_date	timestamptz	keep	outside fixture
+time_use_diary_summarized	summary_data	jsonb	time_use_diary_summarized	summary_data	jsonb	keep	outside fixture
+filtered_apps	study_id	uuid	filtered_apps	study_id	uuid	keep	outside fixture
+filtered_apps	app_package_name	text	filtered_apps	app_package_name	text	keep	outside fixture
+default_filtered_apps	app_package_name	text	default_filtered_apps	app_package_name	text	keep	outside fixture
+principals	acl_key	uuid[]	principals	acl_key	uuid[]	keep	outside fixture
+principals	principal_type	text	principals	principal_type	text	keep	outside fixture
+principals	principal_id	text	principals	principal_id	text	keep	outside fixture
+principals	title	text	principals	title	text	keep	outside fixture
+principals	description	text	principals	description	text	keep	outside fixture
+principal_trees	acl_key	uuid[]	principal_trees	acl_key	uuid[]	keep	outside fixture
+principal_trees	principal_of_acl_key	uuid[]	principal_trees	principal_of_acl_key	uuid[]	keep	outside fixture
+id_gen	partition_index	bigint	(retired)			retire-seeds	retirement gate
+id_gen	msb	bigint	(retired)			retire-seeds	retirement gate
+id_gen	lsb	bigint	(retired)			retire-seeds	retirement gate
+permissions	acl_key	uuid[]	permissions	acl_key	uuid[]	keep	outside fixture
+permissions	principal_type	text	permissions	principal_type	text	keep	outside fixture
+permissions	principal_id	text	permissions	principal_id	text	keep	outside fixture
+permissions	permissions	text[]	permissions	permissions	text[]	keep	outside fixture
+permissions	expiration_date	timestamptz	permissions	expires_at	timestamptz	rename	outside fixture
+securable_objects	acl_key	uuid[]	securable_objects	acl_key	uuid[]	keep	outside fixture
+securable_objects	securable_object_type	text	securable_objects	securable_object_type	text	keep	outside fixture
+securable_objects	id	uuid	securable_objects	id	uuid	keep	outside fixture
+securable_objects	name	text	securable_objects	name	text	keep	outside fixture
+securable_objects	acl_owner_fence	bigint	securable_objects	acl_owner_fence	bigint	keep	outside fixture
+users	user_id	text	users	user_id	text	keep	outside fixture
+users	user_data	jsonb	users	user_data	jsonb	keep	outside fixture
+users	expiration	bigint	users	profile_written_at_ms	bigint	rename	outside fixture
+jobs	job_id	uuid	jobs	job_id	uuid	keep	outside fixture
+jobs	securable_principal_id	uuid	jobs	securable_principal_id	uuid	keep	outside fixture
+jobs	principal_type	text	jobs	principal_type	text	keep	outside fixture
+jobs	principal_id	text	jobs	principal_id	text	keep	outside fixture
+jobs	created_at	timestamptz	jobs	created_at	timestamptz	keep	outside fixture
+jobs	updated_at	timestamptz	jobs	updated_at	timestamptz	keep	outside fixture
+jobs	completed_at	timestamptz	jobs	completed_at	timestamptz	keep	outside fixture
+jobs	status	text	jobs	status	text	keep	outside fixture
+jobs	contact	text	jobs	contact	text	keep	outside fixture
+jobs	definition	jsonb	jobs	definition	jsonb	keep	outside fixture
+jobs	message	text	jobs	message	text	keep	outside fixture
+jobs	deleted_rows	bigint	jobs	deleted_rows	bigint	keep	outside fixture
+jobs	lease_token	uuid	jobs	lease_token	uuid	keep	outside fixture
+jobs	lease_expires_at	timestamptz	jobs	lease_expires_at	timestamptz	keep	outside fixture
+jobs	study_id	uuid	jobs	study_id	uuid	keep	outside fixture
+jobs	participant_ids	text[]	jobs	participant_ids	text[]	keep	outside fixture
+android_sensor_data	study_id	uuid	android_sensor_bursts			move	join inputs
+android_sensor_data	participant_id	text	android_sensor_bursts			move	join inputs
+android_sensor_data	sample_id	uuid	android_sensor_bursts			preserve-id	identity bridge
+android_sensor_data	sensor_type	text	android_sensor_bursts	source_id	smallint	move	join inputs
+android_sensor_data	sample_timestamp	timestamptz	android_sensor_bursts	burst_start / payload	timestamptz + int64 µs offsets	move	projection inputs
+android_sensor_data	timezone	text	android_sensor_bursts	zone_id, offset_seconds	integer, integer	intern	projection inputs
+android_sensor_data	random_device_id	uuid	android_sensor_bursts			move	join inputs
+android_sensor_data	x	real	android_sensor_bursts	payload	float32 bits, planar	move	projection inputs
+android_sensor_data	y	real	android_sensor_bursts	payload	float32 bits, planar	move	projection inputs
+android_sensor_data	z	real	android_sensor_bursts	payload	float32 bits, planar	move	projection inputs
+android_sensor_data	w	real	android_sensor_bursts	payload	float32 bits, planar	move	projection inputs
+android_sensor_data	values	jsonb	android_sensor_bursts	payload	bytea	encode	projection inputs
+android_sensor_data	accuracy	integer	android_sensor_bursts	payload	run-length int8	move	projection inputs
+android_sensor_data	uploaded_at	timestamptz	android_sensor_bursts	upload_id, received_at	bigint, timestamptz	move	projection inputs
+android_device_sensor_availability	study_id	uuid	android_device_capabilities	study_id	uuid	keep	outside fixture
+android_device_sensor_availability	participant_id	text	android_device_capabilities	participant_id	text	keep	outside fixture
+android_device_sensor_availability	random_device_id	uuid	android_device_capabilities	random_device_id	uuid	keep	outside fixture
+android_device_sensor_availability	available_sensors	text[]	android_device_capabilities	available_sensors	text[]	keep	outside fixture
+android_device_sensor_availability	screen_width_pixels	integer	android_device_capabilities	screen_width_pixels	integer	keep	outside fixture
+android_device_sensor_availability	screen_height_pixels	integer	android_device_capabilities	screen_height_pixels	integer	keep	outside fixture
+android_device_sensor_availability	screen_density_dpi	integer	android_device_capabilities	screen_density_dpi	integer	keep	outside fixture
+android_device_sensor_availability	display_rotation	integer	android_device_capabilities	display_rotation	integer	keep	outside fixture
+android_device_sensor_availability	screen_xdpi	real	android_device_capabilities	screen_xdpi	real	keep	outside fixture
+android_device_sensor_availability	screen_ydpi	real	android_device_capabilities	screen_ydpi	real	keep	outside fixture
+android_device_sensor_availability	interaction_pointer_capture_capability	text	android_device_capabilities	interaction_pointer_capture_capability	text	keep	outside fixture
+android_device_sensor_availability	reported_at	timestamptz	android_device_capabilities	reported_at	timestamptz	keep	outside fixture
+battery_telemetry	study_id	uuid	android_battery_readings			move	join inputs
+battery_telemetry	participant_id	text	android_battery_readings			move	join inputs
+battery_telemetry	sample_id	text	android_battery_readings	record_id	uuid	preserve-id	identity bridge
+battery_telemetry	sample_timestamp	timestamptz	android_battery_readings	recorded_at	timestamptz	rename	name and type match
+battery_telemetry	timezone	text	android_battery_readings	zone_id, offset_seconds	integer, integer	intern	projection inputs
+battery_telemetry	level_percent	integer	android_battery_readings	battery_level, battery_scale	integer, integer	rename+retype	projection inputs
+battery_telemetry	charging_state	text	android_battery_readings	charging_state	smallint	retype	name and type match
+battery_telemetry	plug_type	text	android_battery_readings	plug_type	smallint	retype	name and type match
+battery_telemetry	health	text	android_battery_readings	health	smallint	retype	name and type match
+battery_telemetry	temperature_deci_c	integer	android_battery_readings	temperature_deci_c	integer	keep	name and type match
+battery_telemetry	voltage_millivolts	integer	android_battery_readings	voltage_millivolts	integer	keep	name and type match
+battery_telemetry	uploaded_at	timestamptz	android_battery_readings	upload_id	bigint	move	name and type match
+battery_telemetry	low_power_mode	boolean	android_battery_readings	is_low_power_mode	boolean	rename	name and type match
+battery_telemetry	random_device_id	uuid	android_battery_readings			preserve-id	identity bridge
+battery_telemetry	device_type	text	android_battery_readings			preserve-id	identity bridge
+battery_telemetry	producer_version	text	android_battery_readings	build_id	integer	preserve-id	identity bridge
+ios_screen_time_usage	study_id	uuid	ios_screen_time_captures			move	join inputs
+ios_screen_time_usage	participant_id	text	ios_screen_time_captures			move	join inputs
+ios_screen_time_usage	random_device_id	uuid	ios_screen_time_captures			preserve-id	identity bridge
+ios_screen_time_usage	record_id	uuid	ios_screen_time_captures	record_id	uuid	preserve-id	identity bridge
+ios_screen_time_usage	row_kind	text	ios_screen_time_captures	screen_time_item_id	integer	intern	projection inputs
+ios_screen_time_usage	captured_at	timestamptz	ios_screen_time_captures	recorded_at	timestamptz	rename	name and type match
+ios_screen_time_usage	observation_start	timestamptz	ios_screen_time_captures	observation_start_at	timestamptz	rename	name and type match
+ios_screen_time_usage	observation_end	timestamptz	ios_screen_time_captures	observation_end_at	timestamptz	rename	name and type match
+ios_screen_time_usage	timezone	text	ios_screen_time_captures	zone_id, offset_seconds	integer, integer	intern	projection inputs
+ios_screen_time_usage	app_name	text	ios_screen_time_captures	screen_time_item_id	integer	intern	projection inputs
+ios_screen_time_usage	bundle_identifier	text	ios_screen_time_captures	screen_time_item_id	integer	intern	projection inputs
+ios_screen_time_usage	web_domain	text	ios_screen_time_captures	screen_time_item_id	integer	intern	projection inputs
+ios_screen_time_usage	category_name	text	ios_screen_time_captures	screen_time_item_id	integer	intern	projection inputs
+ios_screen_time_usage	duration_seconds	integer	ios_screen_time_captures	duration_seconds	integer	keep	name and type match
+ios_screen_time_usage	notification_count	integer	ios_screen_time_captures	notification_count	integer	keep	name and type match
+ios_screen_time_usage	pickup_count	integer	ios_screen_time_captures	pickup_count	integer	keep	name and type match
+ios_screen_time_usage	first_pickup_at	timestamptz	ios_screen_time_captures	first_pickup_at	timestamptz	keep	name and type match
+ios_screen_time_usage	longest_activity_start	timestamptz	ios_screen_time_captures	longest_activity_start_at	timestamptz	rename	name and type match
+ios_screen_time_usage	longest_activity_end	timestamptz	ios_screen_time_captures	longest_activity_end_at	timestamptz	rename	name and type match
+ios_screen_time_usage	pickups_without_app_count	integer	ios_screen_time_captures	pickups_without_app_count	integer	keep	name and type match
+ios_screen_time_usage	screen_time_updated_at	timestamptz	ios_screen_time_captures	screen_time_updated_at	timestamptz	keep	name and type match
+ios_screen_time_usage	device_model	text	ios_screen_time_captures	device_model	text	keep	name and type match
+ios_screen_time_usage	uploaded_at	timestamptz	ios_screen_time_captures	upload_id	bigint	move	name and type match
+ios_screen_time_usage	capture_labels_hash	bytea	ios_screen_time_captures	screen_time_item_id	integer	intern	projection inputs
+ios_screen_time_usage	capture_order	bigint	ios_screen_time_captures	capture_order	bigint	keep	name and type match
+ios_screen_time_usage	capture_sequence_generation	uuid	ios_screen_time_captures	capture_sequence_generation	uuid	keep	name and type match
+ios_screen_time_usage	capture_sequence	bigint	ios_screen_time_captures	capture_sequence	bigint	keep	name and type match
+interaction_events	study_id	uuid	android_interaction_events			move	join inputs
+interaction_events	participant_id	text	android_interaction_events			move	join inputs
+interaction_events	event_id	text	android_interaction_events	record_id	uuid	preserve-id	identity bridge
+interaction_events	sample_timestamp	timestamptz	android_interaction_events	recorded_at	timestamptz	rename	name and type match
+interaction_events	timezone	text	android_interaction_events	zone_id, offset_seconds	integer, integer	intern	projection inputs
+interaction_events	event_type	text	android_interaction_events	event_type	smallint	retype	name and type match
+interaction_events	grid_rows	integer	android_interaction_events	grid_rows	integer	keep	name and type match
+interaction_events	grid_cols	integer	android_interaction_events	grid_cols	integer	keep	name and type match
+interaction_events	grid_row	integer	android_interaction_events	grid_row	integer	keep	name and type match
+interaction_events	grid_col	integer	android_interaction_events	grid_col	integer	keep	name and type match
+interaction_events	element_role	text	android_interaction_events	element_role	text	keep	name and type match
+interaction_events	foreground_package	text	android_interaction_events	foreground_package	text	keep	name and type match
+interaction_events	position_source	text	android_interaction_events	position_source	smallint	retype	name and type match
+interaction_events	node_bounds_left	integer	android_interaction_events	node_bounds_left_pixels	integer	rename	name and type match
+interaction_events	node_bounds_top	integer	android_interaction_events	node_bounds_top_pixels	integer	rename	name and type match
+interaction_events	node_bounds_right	integer	android_interaction_events	node_bounds_right_pixels	integer	rename	name and type match
+interaction_events	node_bounds_bottom	integer	android_interaction_events	node_bounds_bottom_pixels	integer	rename	name and type match
+interaction_events	display_id	integer	android_interaction_events	display_id	integer	keep	name and type match
+interaction_events	raw_x	integer	android_interaction_events	raw_x_pixels	integer	rename	name and type match
+interaction_events	raw_y	integer	android_interaction_events	raw_y_pixels	integer	rename	name and type match
+interaction_events	screen_width	integer	android_interaction_events	screen_width_pixels	integer	rename	name and type match
+interaction_events	screen_height	integer	android_interaction_events	screen_height_pixels	integer	rename	name and type match
+interaction_events	normalized_x	double precision	android_interaction_events	normalized_x	double precision	keep	name and type match
+interaction_events	normalized_y	double precision	android_interaction_events	normalized_y	double precision	keep	name and type match
+interaction_events	scroll_delta_x	integer	android_interaction_events	scroll_delta_x_pixels	integer	rename	name and type match
+interaction_events	scroll_delta_y	integer	android_interaction_events	scroll_delta_y_pixels	integer	rename	name and type match
+interaction_events	event_time_millis	bigint	android_interaction_events	event_uptime_millis	bigint	rename	name and type match
+interaction_events	episode_id	text	android_interaction_events	episode_id	text	keep	name and type match
+interaction_events	dwell_millis_since_prev	bigint	android_interaction_events	dwell_since_previous_millis	bigint	rename	name and type match
+interaction_events	orientation	integer	android_interaction_events	orientation	integer	keep	name and type match
+interaction_events	screen_density_dpi	integer	android_interaction_events	screen_density_dpi	integer	keep	name and type match
+interaction_events	scroll_velocity_x	double precision	android_interaction_events	scroll_velocity_x_pixels_per_second	double precision	rename	name and type match
+interaction_events	scroll_velocity_y	double precision	android_interaction_events	scroll_velocity_y_pixels_per_second	double precision	rename	name and type match
+interaction_events	scroll_reversed	boolean	android_interaction_events	is_scroll_reversed	boolean	rename	name and type match
+interaction_events	uploaded_at	timestamptz	android_interaction_events	upload_id	bigint	move	name and type match
+app_audio_activity	study_id	uuid	android_audio_events			move	join inputs
+app_audio_activity	participant_id	text	android_audio_events			move	join inputs
+app_audio_activity	event_id	text	android_audio_events	record_id	uuid	preserve-id	identity bridge
+app_audio_activity	sample_timestamp	timestamptz	android_audio_events	recorded_at	timestamptz	rename	name and type match
+app_audio_activity	timezone	text	android_audio_events	zone_id, offset_seconds	integer, integer	intern	projection inputs
+app_audio_activity	event_type	text	android_audio_events	event_type	smallint	retype	name and type match
+app_audio_activity	audio_active	boolean	android_audio_events	is_audio_active	boolean	rename	name and type match
+app_audio_activity	audio_package	text	android_audio_events	audio_package	text	keep	name and type match
+app_audio_activity	content_type	text	android_audio_events	content_type	smallint	retype	name and type match
+app_audio_activity	playback_state	text	android_audio_events	playback_state	smallint	retype	name and type match
+app_audio_activity	output_route	text	android_audio_events	output_route	text	keep	name and type match
+app_audio_activity	route_connected	boolean	android_audio_events	is_route_connected	boolean	rename	name and type match
+app_audio_activity	media_volume	integer	android_audio_events	media_volume	integer	keep	name and type match
+app_audio_activity	max_media_volume	integer	android_audio_events	media_volume_max	integer	rename	name and type match
+app_audio_activity	ringer_mode	text	android_audio_events	ringer_mode	smallint	retype	name and type match
+app_audio_activity	dnd_active	boolean	android_audio_events	is_dnd_active	boolean	rename	name and type match
+app_audio_activity	call_active	boolean	android_audio_events	is_call_active	boolean	rename	name and type match
+app_audio_activity	uploaded_at	timestamptz	android_audio_events	upload_id	bigint	move	name and type match
+app_audio_content	study_id	uuid	android_audio_content_events			move	join inputs
+app_audio_content	participant_id	text	android_audio_content_events			move	join inputs
+app_audio_content	event_id	text	android_audio_content_events	record_id	uuid	preserve-id	identity bridge
+app_audio_content	sample_timestamp	timestamptz	android_audio_content_events	recorded_at	timestamptz	rename	name and type match
+app_audio_content	timezone	text	android_audio_content_events	zone_id, offset_seconds	integer, integer	intern	projection inputs
+app_audio_content	audio_package	text	android_audio_content_events	audio_package	text	keep	name and type match
+app_audio_content	title	text	android_audio_content_events	title	text	keep	name and type match
+app_audio_content	artist	text	android_audio_content_events	artist	text	keep	name and type match
+app_audio_content	album	text	android_audio_content_events	album	text	keep	name and type match
+app_audio_content	duration_millis	bigint	android_audio_content_events	duration_millis	bigint	keep	name and type match
+app_audio_content	position_millis	bigint	android_audio_content_events	position_millis	bigint	keep	name and type match
+app_audio_content	uploaded_at	timestamptz	android_audio_content_events	upload_id	bigint	move	name and type match
+notification_activity	study_id	uuid	android_notification_events			move	join inputs
+notification_activity	participant_id	text	android_notification_events			move	join inputs
+notification_activity	event_id	text	android_notification_events	record_id	uuid	preserve-id	identity bridge
+notification_activity	sample_timestamp	timestamptz	android_notification_events	recorded_at	timestamptz	rename	name and type match
+notification_activity	timezone	text	android_notification_events	zone_id, offset_seconds	integer, integer	intern	projection inputs
+notification_activity	event_type	text	android_notification_events	event_type	smallint	retype	name and type match
+notification_activity	package_name	text	android_notification_events	package_name	text	keep	name and type match
+notification_activity	category	text	android_notification_events	category	text	keep	name and type match
+notification_activity	ongoing	boolean	android_notification_events	is_ongoing	boolean	rename	name and type match
+notification_activity	importance	integer	android_notification_events	importance	integer	keep	name and type match
+notification_activity	uploaded_at	timestamptz	android_notification_events	upload_id	bigint	move	name and type match
+sleep_events	study_id	uuid	android_sleep_events			move	join inputs
+sleep_events	participant_id	text	android_sleep_events			move	join inputs
+sleep_events	event_id	text	android_sleep_events	record_id	uuid	preserve-id	identity bridge
+sleep_events	sample_timestamp	timestamptz	android_sleep_events	recorded_at	timestamptz	rename	name and type match
+sleep_events	timezone	text	android_sleep_events	zone_id, offset_seconds	integer, integer	intern	projection inputs
+sleep_events	event_type	text	android_sleep_events	event_type	smallint	retype	name and type match
+sleep_events	segment_start_millis	bigint	android_sleep_events	segment_start_at	timestamptz	rename+retype	name and type match
+sleep_events	segment_end_millis	bigint	android_sleep_events	segment_end_at	timestamptz	rename+retype	name and type match
+sleep_events	segment_status	text	android_sleep_events	segment_status	smallint	retype	name and type match
+sleep_events	confidence	integer	android_sleep_events	confidence_percent	integer	rename	name and type match
+sleep_events	light	integer	android_sleep_events	light_level	integer	rename	name and type match
+sleep_events	motion	integer	android_sleep_events	motion_level	integer	rename	name and type match
+sleep_events	uploaded_at	timestamptz	android_sleep_events	upload_id	bigint	move	name and type match
+activity_recognition_events	study_id	uuid	android_activity_recognition_events			move	join inputs
+activity_recognition_events	participant_id	text	android_activity_recognition_events			move	join inputs
+activity_recognition_events	event_id	text	android_activity_recognition_events	record_id	uuid	preserve-id	identity bridge
+activity_recognition_events	sample_timestamp	timestamptz	android_activity_recognition_events	recorded_at	timestamptz	rename	name and type match
+activity_recognition_events	timezone	text	android_activity_recognition_events	zone_id, offset_seconds	integer, integer	intern	projection inputs
+activity_recognition_events	activity_type	text	android_activity_recognition_events	activity_type	smallint	retype	name and type match
+activity_recognition_events	confidence	integer	android_activity_recognition_events	confidence_percent	integer	rename	name and type match
+activity_recognition_events	transition_type	text	android_activity_recognition_events	transition_type	smallint	retype	name and type match
+activity_recognition_events	uploaded_at	timestamptz	android_activity_recognition_events	upload_id	bigint	move	name and type match
+health_metrics	study_id	uuid	android_health_metrics			move	join inputs
+health_metrics	participant_id	text	android_health_metrics			move	join inputs
+health_metrics	event_id	text	android_health_metrics	record_id	uuid	preserve-id	identity bridge
+health_metrics	sample_timestamp	timestamptz	android_health_metrics	recorded_at	timestamptz	rename	name and type match
+health_metrics	timezone	text	android_health_metrics	zone_id, offset_seconds	integer, integer	intern	projection inputs
+health_metrics	metric_type	text	android_health_metrics	metric_type	smallint	retype	name and type match
+health_metrics	metric_value	double precision	android_health_metrics	metric_value	double precision	keep	name and type match
+health_metrics	unit	text	android_health_metrics	unit	text	keep	name and type match
+health_metrics	start_millis	bigint	android_health_metrics	period_start_at	timestamptz	rename+retype	name and type match
+health_metrics	end_millis	bigint	android_health_metrics	period_end_at	timestamptz	rename+retype	name and type match
+health_metrics	source_package	text	android_health_metrics	source_package	text	keep	name and type match
+health_metrics	uploaded_at	timestamptz	android_health_metrics	upload_id	bigint	move	name and type match
+connectivity_state_events	study_id	uuid	android_connectivity_events			move	join inputs
+connectivity_state_events	participant_id	text	android_connectivity_events			move	join inputs
+connectivity_state_events	event_id	text	android_connectivity_events	record_id	uuid	preserve-id	identity bridge
+connectivity_state_events	sample_timestamp	timestamptz	android_connectivity_events	recorded_at	timestamptz	rename	name and type match
+connectivity_state_events	timezone	text	android_connectivity_events	zone_id, offset_seconds	integer, integer	intern	projection inputs
+connectivity_state_events	event_type	text	android_connectivity_events	event_type	smallint	retype	name and type match
+connectivity_state_events	transport	text	android_connectivity_events	transport	smallint	retype	name and type match
+connectivity_state_events	connected	boolean	android_connectivity_events	is_connected	boolean	rename	name and type match
+connectivity_state_events	metered	boolean	android_connectivity_events	is_metered	boolean	rename	name and type match
+connectivity_state_events	validated	boolean	android_connectivity_events	is_validated	boolean	rename	name and type match
+connectivity_state_events	uploaded_at	timestamptz	android_connectivity_events	upload_id	bigint	move	name and type match
+app_network_usage	study_id	uuid	android_network_usage_buckets			move	join inputs
+app_network_usage	participant_id	text	android_network_usage_buckets			move	join inputs
+app_network_usage	event_id	text	android_network_usage_buckets	record_id	uuid	preserve-id	identity bridge
+app_network_usage	sample_timestamp	timestamptz	android_network_usage_buckets	recorded_at	timestamptz	rename	name and type match
+app_network_usage	timezone	text	android_network_usage_buckets	zone_id, offset_seconds	integer, integer	intern	projection inputs
+app_network_usage	package_name	text	android_network_usage_buckets	package_name	text	keep	name and type match
+app_network_usage	network_type	text	android_network_usage_buckets	network_type	smallint	retype	name and type match
+app_network_usage	rx_bytes	bigint	android_network_usage_buckets	rx_bytes	bigint	keep	name and type match
+app_network_usage	tx_bytes	bigint	android_network_usage_buckets	tx_bytes	bigint	keep	name and type match
+app_network_usage	bucket_start_millis	bigint	android_network_usage_buckets	bucket_start_at	timestamptz	rename+retype	name and type match
+app_network_usage	bucket_end_millis	bigint	android_network_usage_buckets	bucket_end_at	timestamptz	rename+retype	name and type match
+app_network_usage	uploaded_at	timestamptz	android_network_usage_buckets	upload_id	bigint	move	name and type match
+device_settings	study_id	uuid	android_settings_snapshots			move	join inputs
+device_settings	participant_id	text	android_settings_snapshots			move	join inputs
+device_settings	event_id	text	android_settings_snapshots	record_id	uuid	preserve-id	identity bridge
+device_settings	sample_timestamp	timestamptz	android_settings_snapshots	recorded_at	timestamptz	rename	name and type match
+device_settings	timezone	text	android_settings_snapshots	zone_id, offset_seconds	integer, integer	intern	projection inputs
+device_settings	dark_mode	boolean	android_settings_snapshots	is_dark_mode	boolean	rename	name and type match
+device_settings	font_scale	double precision	android_settings_snapshots	font_scale	double precision	keep	name and type match
+device_settings	accessibility_enabled	boolean	android_settings_snapshots	is_accessibility_enabled	boolean	rename	name and type match
+device_settings	dnd_active	boolean	android_settings_snapshots	is_dnd_active	boolean	rename	name and type match
+device_settings	battery_saver	boolean	android_settings_snapshots	is_battery_saver	boolean	rename	name and type match
+device_settings	thermal_status	text	android_settings_snapshots	thermal_status	smallint	retype	name and type match
+device_settings	auto_rotate	boolean	android_settings_snapshots	is_auto_rotate	boolean	rename	name and type match
+device_settings	location_services_enabled	boolean	android_settings_snapshots	is_location_enabled	boolean	rename	name and type match
+device_settings	storage_free_bytes	bigint	android_settings_snapshots	storage_free_bytes	bigint	keep	name and type match
+device_settings	storage_total_bytes	bigint	android_settings_snapshots	storage_total_bytes	bigint	keep	name and type match
+device_settings	screen_brightness	integer	android_settings_snapshots	screen_brightness	integer	keep	name and type match
+device_settings	screen_brightness_auto	boolean	android_settings_snapshots	is_screen_brightness_auto	boolean	rename	name and type match
+device_settings	media_volume	integer	android_settings_snapshots	media_volume	integer	keep	name and type match
+device_settings	media_volume_max	integer	android_settings_snapshots	media_volume_max	integer	keep	name and type match
+device_settings	ring_volume	integer	android_settings_snapshots	ring_volume	integer	keep	name and type match
+device_settings	ring_volume_max	integer	android_settings_snapshots	ring_volume_max	integer	keep	name and type match
+device_settings	notification_volume	integer	android_settings_snapshots	notification_volume	integer	keep	name and type match
+device_settings	notification_volume_max	integer	android_settings_snapshots	notification_volume_max	integer	keep	name and type match
+device_settings	alarm_volume	integer	android_settings_snapshots	alarm_volume	integer	keep	name and type match
+device_settings	alarm_volume_max	integer	android_settings_snapshots	alarm_volume_max	integer	keep	name and type match
+device_settings	ringer_mode	text	android_settings_snapshots	ringer_mode	smallint	retype	name and type match
+device_settings	uploaded_at	timestamptz	android_settings_snapshots	upload_id	bigint	move	name and type match
+upload_buffer	study_id	uuid	(retired)			drain	retirement gate
+upload_buffer	participant_id	text	(retired)			drain	retirement gate
+upload_buffer	data	jsonb	(retired)			drain	retirement gate
+upload_buffer	uploaded_at	timestamptz	(retired)			drain	retirement gate
+upload_buffer	upload_type	text	(retired)			drain	retirement gate
+upload_buffer	random_device_id	uuid	(retired)			drain	retirement gate
+upload_buffer	enqueue_order	bigint	(retired)			drain	retirement gate
+audit_buffer	acl_key	varchar(256)	(retired)			redirect	retirement gate
+audit_buffer	id	varchar(36)	(retired)			redirect	retirement gate
+audit_buffer	principal_type	varchar(128)	(retired)			redirect	retirement gate
+audit_buffer	principal_id	varchar(256)	(retired)			redirect	retirement gate
+audit_buffer	audit_event_type	varchar(256)	(retired)			redirect	retirement gate
+audit_buffer	study_id	varchar(36)	(retired)			redirect	retirement gate
+audit_buffer	organization_id	varchar(36)	(retired)			redirect	retirement gate
+audit_buffer	description	text	(retired)			redirect	retirement gate
+audit_buffer	data	varchar(65535)	(retired)			redirect	retirement gate
+audit_buffer	event_timestamp	timestamptz	(retired)			redirect	retirement gate
+audit_buffer	event_id	uuid	(retired)			redirect	retirement gate
+audit_buffer	client_ip_ref	text	(retired)			redirect	retirement gate
+audit_buffer	user_agent	text	(retired)			redirect	retirement gate
+audit_buffer	request_path	text	(retired)			redirect	retirement gate
+audit_buffer	request_method	text	(retired)			redirect	retirement gate
+chronicle_usage_stats	study_id	varchar(36)	(retired)			retire-empty	retirement gate
+chronicle_usage_stats	participant_id	text	(retired)			retire-empty	retirement gate
+chronicle_usage_stats	app_package_name	text	(retired)			retire-empty	retirement gate
+chronicle_usage_stats	interaction_type	text	(retired)			retire-empty	retirement gate
+chronicle_usage_stats	start_time	timestamptz	(retired)			retire-empty	retirement gate
+chronicle_usage_stats	end_time	timestamptz	(retired)			retire-empty	retirement gate
+chronicle_usage_stats	duration	bigint	(retired)			retire-empty	retirement gate
+chronicle_usage_stats	event_timestamp	timestamptz	(retired)			retire-empty	retirement gate
+chronicle_usage_stats	timezone	text	(retired)			retire-empty	retirement gate
+chronicle_usage_stats	application_label	text	(retired)			retire-empty	retirement gate
+audit	acl_key	varchar(256)	audit	object_acl_key_hex	text	rename+retype	outside fixture
+audit	id	varchar(36)	audit	principal_securable_id	uuid	rename+retype	outside fixture
+audit	principal_type	varchar(128)	audit	principal_type	text	retype	outside fixture
+audit	principal_id	varchar(256)	audit	principal_id	text	retype	outside fixture
+audit	audit_event_type	varchar(256)	audit	action	text	rename+retype	outside fixture
+audit	study_id	varchar(36)	audit	study_id	uuid	retype	outside fixture
+audit	organization_id	varchar(36)	audit	organization_id	uuid	retype	outside fixture
+audit	description	text	audit	description	text	keep	outside fixture
+audit	data	varchar(65535)	audit	details	json	rename+retype	outside fixture
+audit	event_timestamp	timestamptz	audit	occurred_at	timestamptz	rename	outside fixture
+audit	event_id	uuid	audit	event_id	uuid	keep	outside fixture
+audit	client_ip_ref	text	audit	client_ip_ref	text	keep	outside fixture
+audit	user_agent	text	audit	user_agent	text	keep	outside fixture
+audit	request_path	text	audit	request_path	text	keep	outside fixture
+audit	request_method	text	audit	request_method	text	keep	outside fixture
+chronicle_usage_events	study_id	varchar(36)	android_usage_events		uuid	move	join inputs
+chronicle_usage_events	participant_id	text	android_usage_events			move	join inputs
+chronicle_usage_events	app_package_name	text	android_usage_events	app_package_name	text	keep	name and type match
+chronicle_usage_events	activity_class	text	android_usage_events	activity_class	text	keep	name and type match
+chronicle_usage_events	interaction_type	text	android_usage_events	interaction_type	text	keep	name and type match
+chronicle_usage_events	event_type	integer	android_usage_events	event_type	integer	keep	name and type match
+chronicle_usage_events	event_timestamp	timestamptz	android_usage_events	occurred_at	timestamptz	rename	name and type match
+chronicle_usage_events	timezone	text	android_usage_events	timezone, offset_seconds	text, integer	keep	projection inputs
+chronicle_usage_events	username	text	android_usage_events	username	text	keep	name and type match
+chronicle_usage_events	application_label	text	android_usage_events	application_label	text	keep	name and type match
+chronicle_usage_events	uploaded_at	timestamptz	android_usage_events	upload_id	bigint	move	name and type match
+chronicle_usage_events	client_event_id	text	android_usage_events	record_id	uuid	preserve-id	identity bridge
+chronicle_usage_events	random_device_id	uuid	android_usage_events			preserve-id	identity bridge
+chronicle_usage_events	usage_identity_version	smallint	android_usage_events	usage_identity_version	smallint	keep	name and type match
+chronicle_usage_events	uncertain_reread	boolean	android_usage_events	is_uncertain_reread	boolean	rename	name and type match
+chronicle_participant_token_key	singleton	boolean	participant_token_keys	is_singleton	boolean	rename	outside fixture
+chronicle_participant_token_key	key_bytes	bytea	participant_token_keys	key_bytes	bytea	keep	outside fixture
+data_collection_settings_revisions	study_modules	jsonb	data_collection_settings_revisions	study_modules	jsonb	keep	outside fixture
+data_collection_settings_revisions	study_id	uuid	data_collection_settings_revisions	study_id	uuid	keep	outside fixture
+data_collection_settings_revisions	settings_version	integer	data_collection_settings_revisions	settings_version	integer	keep	outside fixture
+data_collection_settings_revisions	setting	jsonb	data_collection_settings_revisions	setting	jsonb	keep	outside fixture
+data_collection_settings_revisions	issued_at	timestamptz	data_collection_settings_revisions	issued_at	timestamptz	keep	outside fixture
+data_deletion_audit_outbox	event_id	uuid	data_deletion_audit_outbox	event_id	uuid	keep	outside fixture
+data_deletion_audit_outbox	operation_id	uuid	data_deletion_audit_outbox	operation_id	uuid	keep	outside fixture
+data_deletion_audit_outbox	study_id	uuid	data_deletion_audit_outbox	study_id	uuid	keep	outside fixture
+data_deletion_audit_outbox	event_type	text	data_deletion_audit_outbox	event_type	text	keep	outside fixture
+data_deletion_audit_outbox	actor	text	data_deletion_audit_outbox	actor	text	keep	outside fixture
+data_deletion_audit_outbox	description	text	data_deletion_audit_outbox	description	text	keep	outside fixture
+data_deletion_audit_outbox	event_data	jsonb	data_deletion_audit_outbox	event_data	jsonb	keep	outside fixture
+data_deletion_audit_outbox	event_timestamp	timestamptz	data_deletion_audit_outbox	event_timestamp	timestamptz	keep	outside fixture
+data_deletion_audit_outbox	available_at	timestamptz	data_deletion_audit_outbox	available_at	timestamptz	keep	outside fixture
+data_deletion_audit_outbox	publish_attempt_count	integer	data_deletion_audit_outbox	publish_attempt_count	integer	keep	outside fixture
+data_deletion_audit_outbox	lease_token	uuid	data_deletion_audit_outbox	lease_token	uuid	keep	outside fixture
+data_deletion_audit_outbox	lease_expires_at	timestamptz	data_deletion_audit_outbox	lease_expires_at	timestamptz	keep	outside fixture
+data_deletion_audit_outbox	published_at	timestamptz	data_deletion_audit_outbox	published_at	timestamptz	keep	outside fixture
+data_deletion_audit_outbox	last_error_code	text	data_deletion_audit_outbox	last_error_code	text	keep	outside fixture
+data_deletion_audit_outbox	created_at	timestamptz	data_deletion_audit_outbox	created_at	timestamptz	keep	outside fixture
+data_deletion_form_access_revocations	operation_id	uuid	data_deletion_form_access_revocations	operation_id	uuid	keep	outside fixture
+data_deletion_form_access_revocations	study_id	uuid	data_deletion_form_access_revocations	study_id	uuid	keep	outside fixture
+data_deletion_form_access_revocations	resource_kind	text	data_deletion_form_access_revocations	resource_kind	text	keep	outside fixture
+data_deletion_form_access_revocations	resource_id	uuid	data_deletion_form_access_revocations	resource_id	uuid	keep	outside fixture
+data_deletion_form_access_revocations	original_revoked_at	timestamptz	data_deletion_form_access_revocations	original_revoked_at	timestamptz	keep	outside fixture
+data_deletion_form_access_revocations	revoked_at	timestamptz	data_deletion_form_access_revocations	revoked_at	timestamptz	keep	outside fixture
+data_deletion_form_access_revocations	created_at	timestamptz	data_deletion_form_access_revocations	created_at	timestamptz	keep	outside fixture
+data_deletion_operations	operation_id	uuid	data_deletion_operations	operation_id	uuid	keep	outside fixture
+data_deletion_operations	study_id	uuid	data_deletion_operations	study_id	uuid	keep	outside fixture
+data_deletion_operations	participant_ref	text	data_deletion_operations	participant_ref	text	keep	outside fixture
+data_deletion_operations	participant_id	text	data_deletion_operations	participant_id	text	keep	outside fixture
+data_deletion_operations	mode	text	data_deletion_operations	mode	text	keep	outside fixture
+data_deletion_operations	status	text	data_deletion_operations	status	text	keep	outside fixture
+data_deletion_operations	requested_by	text	data_deletion_operations	requested_by	text	keep	outside fixture
+data_deletion_operations	idempotency_key	uuid	data_deletion_operations	idempotency_key	uuid	keep	outside fixture
+data_deletion_operations	registry_version	integer	data_deletion_operations	registry_version	integer	keep	outside fixture
+data_deletion_operations	started_at	timestamptz	data_deletion_operations	started_at	timestamptz	keep	outside fixture
+data_deletion_operations	completed_at	timestamptz	data_deletion_operations	completed_at	timestamptz	keep	outside fixture
+data_deletion_operations	proof_hash	text	data_deletion_operations	proof_hash	text	keep	outside fixture
+data_deletion_operations	failure_code	text	data_deletion_operations	failure_code	text	keep	outside fixture
+data_deletion_operations	created_at	timestamptz	data_deletion_operations	created_at	timestamptz	keep	outside fixture
+data_deletion_operations	updated_at	timestamptz	data_deletion_operations	updated_at	timestamptz	keep	outside fixture
+data_deletion_operations	operation_attempt_count	integer	data_deletion_operations	operation_attempt_count	integer	keep	outside fixture
+data_deletion_operations	next_attempt_at	timestamptz	data_deletion_operations	next_attempt_at	timestamptz	keep	outside fixture
+data_deletion_operations	participant_block_token	text	data_deletion_operations	participant_block_token	text	keep	outside fixture
+data_deletion_operations	worker_lease_token	uuid	data_deletion_operations	worker_lease_token	uuid	keep	outside fixture
+data_deletion_operations	worker_lease_expires_at	timestamptz	data_deletion_operations	worker_lease_expires_at	timestamptz	keep	outside fixture
+data_deletion_operations	cancelled_by	text	data_deletion_operations	cancelled_by	text	keep	outside fixture
+data_deletion_operations	cancelled_at	timestamptz	data_deletion_operations	cancelled_at	timestamptz	keep	outside fixture
+data_deletion_steps	operation_id	uuid	data_deletion_steps	operation_id	uuid	keep	outside fixture
+data_deletion_steps	study_id	uuid	data_deletion_steps	study_id	uuid	keep	outside fixture
+data_deletion_steps	asset_id	text	data_deletion_steps	asset_id	text	keep	outside fixture
+data_deletion_steps	ordinal	integer	data_deletion_steps	ordinal	integer	keep	outside fixture
+data_deletion_steps	status	text	data_deletion_steps	status	text	keep	outside fixture
+data_deletion_steps	attempt_count	integer	data_deletion_steps	attempt_count	integer	keep	outside fixture
+data_deletion_steps	expected_rows	bigint	data_deletion_steps	expected_rows	bigint	keep	outside fixture
+data_deletion_steps	deleted_rows	bigint	data_deletion_steps	deleted_rows	bigint	keep	outside fixture
+data_deletion_steps	residual_rows	bigint	data_deletion_steps	residual_rows	bigint	keep	outside fixture
+data_deletion_steps	error_code	text	data_deletion_steps	error_code	text	keep	outside fixture
+data_deletion_steps	last_attempt_at	timestamptz	data_deletion_steps	last_attempt_at	timestamptz	keep	outside fixture
+data_deletion_steps	verified_at	timestamptz	data_deletion_steps	verified_at	timestamptz	keep	outside fixture
+data_deletion_tombstones	operation_id	uuid	data_deletion_tombstones	operation_id	uuid	keep	outside fixture
+data_deletion_tombstones	study_ref	text	data_deletion_tombstones	study_ref	text	keep	outside fixture
+data_deletion_tombstones	participant_ref	text	data_deletion_tombstones	participant_ref	text	keep	outside fixture
+data_deletion_tombstones	mode	text	data_deletion_tombstones	mode	text	keep	outside fixture
+data_deletion_tombstones	registry_version	integer	data_deletion_tombstones	registry_version	integer	keep	outside fixture
+data_deletion_tombstones	completed_at	timestamptz	data_deletion_tombstones	completed_at	timestamptz	keep	outside fixture
+data_deletion_tombstones	proof_hash	text	data_deletion_tombstones	proof_hash	text	keep	outside fixture
+cancelled_enrollment_attempts	attempt_id	uuid	cancelled_enrollment_attempts	attempt_id	uuid	keep	outside fixture
+cancelled_enrollment_attempts	cancelled_at	timestamptz	cancelled_enrollment_attempts	cancelled_at	timestamptz	keep	outside fixture
+erased_device_key_tombstones	key_hash	text	erased_device_key_tombstones	key_hash	text	keep	outside fixture
+erased_device_key_tombstones	kind	text	erased_device_key_tombstones	kind	text	keep	outside fixture
+erased_device_key_tombstones	expires_at	timestamptz	erased_device_key_tombstones	expires_at	timestamptz	keep	outside fixture
+participant_form_access_codes	access_code_id	uuid	participant_form_access_codes	access_code_id	uuid	keep	outside fixture
+participant_form_access_codes	token_hash	bytea	participant_form_access_codes	token_hash	bytea	keep	outside fixture
+participant_form_access_codes	study_id	uuid	participant_form_access_codes	study_id	uuid	keep	outside fixture
+participant_form_access_codes	participant_id	text	participant_form_access_codes	participant_id	text	keep	outside fixture
+participant_form_access_codes	form_kind	text	participant_form_access_codes	form_kind	text	keep	outside fixture
+participant_form_access_codes	resource_id	uuid	participant_form_access_codes	resource_id	uuid	keep	outside fixture
+participant_form_access_codes	logical_date	date	participant_form_access_codes	logical_date	date	keep	outside fixture
+participant_form_access_codes	issuer_type	text	participant_form_access_codes	issuer_type	text	keep	outside fixture
+participant_form_access_codes	issued_by	text	participant_form_access_codes	issued_by	text	keep	outside fixture
+participant_form_access_codes	expires_at	timestamptz	participant_form_access_codes	expires_at	timestamptz	keep	outside fixture
+participant_form_access_codes	exchanged_at	timestamptz	participant_form_access_codes	exchanged_at	timestamptz	keep	outside fixture
+participant_form_access_codes	revoked_at	timestamptz	participant_form_access_codes	revoked_at	timestamptz	keep	outside fixture
+participant_form_access_codes	created_at	timestamptz	participant_form_access_codes	created_at	timestamptz	keep	outside fixture
+participant_form_access_codes	enrollment_attempt_id	uuid	participant_form_access_codes	enrollment_attempt_id	uuid	keep	outside fixture
+participant_form_access_codes	enrollment_source_device_hash	text	participant_form_access_codes	enrollment_source_device_hash	text	keep	outside fixture
+participant_form_access_codes	enrollment_random_device_id	uuid	participant_form_access_codes	enrollment_random_device_id	uuid	keep	outside fixture
+participant_form_access_codes	enrollment_manifest_digest	text	participant_form_access_codes	enrollment_manifest_digest	text	keep	outside fixture
+participant_form_access_codes	enrollment_request_hash	text	participant_form_access_codes	enrollment_request_hash	text	keep	outside fixture
+participant_form_access_codes	enrollment_proposed_key_hash	text	participant_form_access_codes	enrollment_proposed_key_hash	text	keep	outside fixture
+participant_form_access_codes	enrollment_replay_expires_at	timestamptz	participant_form_access_codes	enrollment_replay_expires_at	timestamptz	keep	outside fixture
+participant_form_access_codes	enrollment_settings_version	integer	participant_form_access_codes	enrollment_settings_version	integer	keep	outside fixture
+participant_form_access_codes	enrollment_disclosure_version	text	participant_form_access_codes	enrollment_disclosure_version	text	keep	outside fixture
+participant_form_access_codes	enrollment_enabled_modules	jsonb	participant_form_access_codes	enrollment_enabled_modules	jsonb	keep	outside fixture
+participant_form_access_codes	enrollment_required_modules	jsonb	participant_form_access_codes	enrollment_required_modules	jsonb	keep	outside fixture
+jwt_session_state	state_group	text	jwt_session_states	state_group	text	keep	outside fixture
+jwt_session_state	state_key	text	jwt_session_states	state_key	text	keep	outside fixture
+jwt_session_state	state_value	bigint	jwt_session_states	state_value	bigint	keep	outside fixture
+jwt_session_state	expires_at	timestamptz	jwt_session_states	expires_at	timestamptz	keep	outside fixture
+mobile_withdrawal_requests	request_id	uuid	mobile_withdrawal_requests	request_id	uuid	keep	outside fixture
+mobile_withdrawal_requests	api_key_id	uuid	mobile_withdrawal_requests	api_key_id	uuid	keep	outside fixture
+mobile_withdrawal_requests	study_id	uuid	mobile_withdrawal_requests	study_id	uuid	keep	outside fixture
+mobile_withdrawal_requests	participant_id	text	mobile_withdrawal_requests	participant_id	text	keep	outside fixture
+mobile_withdrawal_requests	random_device_id	uuid	mobile_withdrawal_requests	random_device_id	uuid	keep	outside fixture
+mobile_withdrawal_requests	already_withdrawn	boolean	mobile_withdrawal_requests	is_already_withdrawn	boolean	rename	outside fixture
+mobile_withdrawal_requests	created_at	timestamptz	mobile_withdrawal_requests	created_at	timestamptz	keep	outside fixture
+participant_form_sessions	session_id	uuid	participant_form_sessions	session_id	uuid	keep	outside fixture
+participant_form_sessions	session_hash	bytea	participant_form_sessions	session_hash	bytea	keep	outside fixture
+participant_form_sessions	access_code_id	uuid	participant_form_sessions	access_code_id	uuid	keep	outside fixture
+participant_form_sessions	study_id	uuid	participant_form_sessions	study_id	uuid	keep	outside fixture
+participant_form_sessions	participant_id	text	participant_form_sessions	participant_id	text	keep	outside fixture
+participant_form_sessions	form_kind	text	participant_form_sessions	form_kind	text	keep	outside fixture
+participant_form_sessions	resource_id	uuid	participant_form_sessions	resource_id	uuid	keep	outside fixture
+participant_form_sessions	logical_date	date	participant_form_sessions	logical_date	date	keep	outside fixture
+participant_form_sessions	csrf_hash	bytea	participant_form_sessions	csrf_hash	bytea	keep	outside fixture
+participant_form_sessions	idle_expires_at	timestamptz	participant_form_sessions	idle_expires_at	timestamptz	keep	outside fixture
+participant_form_sessions	absolute_expires_at	timestamptz	participant_form_sessions	absolute_expires_at	timestamptz	keep	outside fixture
+participant_form_sessions	last_seen_at	timestamptz	participant_form_sessions	last_seen_at	timestamptz	keep	outside fixture
+participant_form_sessions	revoked_at	timestamptz	participant_form_sessions	revoked_at	timestamptz	keep	outside fixture
+participant_form_sessions	created_at	timestamptz	participant_form_sessions	created_at	timestamptz	keep	outside fixture
+participant_form_submission_receipts	receipt_id	uuid	participant_form_submission_receipts	receipt_id	uuid	keep	outside fixture
+participant_form_submission_receipts	access_code_id	uuid	participant_form_submission_receipts	access_code_id	uuid	keep	outside fixture
+participant_form_submission_receipts	study_id	uuid	participant_form_submission_receipts	study_id	uuid	keep	outside fixture
+participant_form_submission_receipts	participant_id	text	participant_form_submission_receipts	participant_id	text	keep	outside fixture
+participant_form_submission_receipts	form_kind	text	participant_form_submission_receipts	form_kind	text	keep	outside fixture
+participant_form_submission_receipts	resource_key	text	participant_form_submission_receipts	resource_key	text	keep	outside fixture
+participant_form_submission_receipts	idempotency_key	uuid	participant_form_submission_receipts	idempotency_key	uuid	keep	outside fixture
+participant_form_submission_receipts	request_hash	bytea	participant_form_submission_receipts	request_hash	bytea	keep	outside fixture
+participant_form_submission_receipts	status	text	participant_form_submission_receipts	status	text	keep	outside fixture
+participant_form_submission_receipts	submission_id	uuid	participant_form_submission_receipts	submission_id	uuid	keep	outside fixture
+participant_form_submission_receipts	completed_at	timestamptz	participant_form_submission_receipts	completed_at	timestamptz	keep	outside fixture
+participant_form_submission_receipts	created_at	timestamptz	participant_form_submission_receipts	created_at	timestamptz	keep	outside fixture
+participant_purge_cutoffs	study_id	uuid	participant_purge_cutoffs	study_id	uuid	keep	outside fixture
+participant_purge_cutoffs	participant_block_token	text	participant_purge_cutoffs	participant_block_token	text	keep	outside fixture
+participant_purge_cutoffs	cutoff	timestamptz	participant_purge_cutoffs	cutoff_at	timestamptz	rename	outside fixture
+researcher_create_receipts	study_id	uuid	researcher_create_receipts	study_id	uuid	keep	outside fixture
+researcher_create_receipts	principal_id	text	researcher_create_receipts	principal_id	text	keep	outside fixture
+researcher_create_receipts	owner_kind	text	researcher_create_receipts	owner_kind	text	keep	outside fixture
+researcher_create_receipts	route	text	researcher_create_receipts	route	text	keep	outside fixture
+researcher_create_receipts	idempotency_key	text	researcher_create_receipts	idempotency_key	text	keep	outside fixture
+researcher_create_receipts	request_hash	bytea	researcher_create_receipts	request_hash	bytea	keep	outside fixture
+researcher_create_receipts	response_status	integer	researcher_create_receipts	response_status	integer	keep	outside fixture
+researcher_create_receipts	response_type	text	researcher_create_receipts	response_type	text	keep	outside fixture
+researcher_create_receipts	sealed_response	text	researcher_create_receipts	sealed_response	text	keep	outside fixture
+researcher_create_receipts	created_at	timestamptz	researcher_create_receipts	created_at	timestamptz	keep	outside fixture
+restore_continuity_reconciliations	checkpoint_id	uuid	restore_continuity_reconciliations	checkpoint_id	uuid	keep	outside fixture
+restore_continuity_reconciliations	contract_version	integer	restore_continuity_reconciliations	contract_version	integer	keep	outside fixture
+restore_continuity_reconciliations	source_schema_version	text	restore_continuity_reconciliations	source_schema_version	text	keep	outside fixture
+restore_continuity_reconciliations	checkpoint_sha256	text	restore_continuity_reconciliations	checkpoint_sha256	text	keep	outside fixture
+restore_continuity_reconciliations	withdrawal_receipt_count	bigint	restore_continuity_reconciliations	withdrawal_receipt_count	bigint	keep	outside fixture
+restore_continuity_reconciliations	revoked_api_key_count	bigint	restore_continuity_reconciliations	revoked_api_key_count	bigint	keep	outside fixture
+restore_continuity_reconciliations	withdrawn_participant_count	bigint	restore_continuity_reconciliations	withdrawn_participant_count	bigint	keep	outside fixture
+restore_continuity_reconciliations	deletion_operation_count	bigint	restore_continuity_reconciliations	deletion_operation_count	bigint	keep	outside fixture
+restore_continuity_reconciliations	source_tombstone_count	bigint	restore_continuity_reconciliations	source_tombstone_count	bigint	keep	outside fixture
+restore_continuity_reconciliations	already_protected_deletion_count	bigint	restore_continuity_reconciliations	already_protected_deletion_count	bigint	keep	outside fixture
+restore_continuity_reconciliations	replayed_completed_deletion_count	bigint	restore_continuity_reconciliations	replayed_completed_deletion_count	bigint	keep	outside fixture
+restore_continuity_reconciliations	reconciled_at	timestamptz	restore_continuity_reconciliations	reconciled_at	timestamptz	keep	outside fixture
+restore_continuity_reconciliations	collection_revision_count	bigint	restore_continuity_reconciliations	collection_revision_count	bigint	keep	outside fixture
+restore_continuity_reconciliations	published_collection_settings_count	bigint	restore_continuity_reconciliations	published_collection_settings_count	bigint	keep	outside fixture
+restore_continuity_reconciliations	enrollment_invitation_count	bigint	restore_continuity_reconciliations	enrollment_invitation_count	bigint	keep	outside fixture
+restore_continuity_reconciliations	restricted_participant_count	bigint	restore_continuity_reconciliations	restricted_participant_count	bigint	keep	outside fixture
+restore_continuity_reconciliations	archived_study_count	bigint	restore_continuity_reconciliations	archived_study_count	bigint	keep	outside fixture
+restore_continuity_reconciliations	skipped_authority_counts	jsonb	restore_continuity_reconciliations	skipped_authority_counts	jsonb	keep	outside fixture
+upload_diagnostic_erasures	study_id	uuid	upload_diagnostic_erasures	study_id	uuid	keep	outside fixture
+upload_diagnostic_erasures	participant_block_token	text	upload_diagnostic_erasures	participant_block_token	text	keep	outside fixture
+upload_diagnostic_erasures	event_id	uuid	upload_diagnostic_erasures	event_id	uuid	keep	outside fixture
+upload_diagnostics	study_id	uuid	upload_diagnostics			move	join inputs
+upload_diagnostics	participant_id	text	upload_diagnostics			move	join inputs
+upload_diagnostics	random_device_id	uuid	upload_diagnostics			move	join inputs
+upload_diagnostics	event_id	text	upload_diagnostics	record_id	uuid	preserve-id	identity bridge
+upload_diagnostics	diagnostic_day	date	upload_diagnostics	diagnostic_day	date	keep	name and type match
+upload_diagnostics	module_family	text	upload_diagnostics	module_family	smallint	retype	name and type match
+upload_diagnostics	issue_code	text	upload_diagnostics	issue_code	smallint	retype	name and type match
+upload_diagnostics	occurrence_count	integer	upload_diagnostics	occurrence_count	integer	keep	name and type match
+upload_diagnostics	first_occurred_at	timestamptz	upload_diagnostics	first_occurred_at	timestamptz	keep	name and type match
+upload_diagnostics	last_occurred_at	timestamptz	upload_diagnostics	last_occurred_at	timestamptz	keep	name and type match
+upload_diagnostics	http_status	integer	upload_diagnostics	http_status	smallint	retype	name and type match
+upload_diagnostics	error_type	text	upload_diagnostics	error_type	text	keep	name and type match
+upload_diagnostics	uploaded_at	timestamptz	upload_diagnostics	upload_id	bigint	move	name and type match
+upload_diagnostics	capture_hold_reason	text	upload_diagnostics	capture_hold_reason	smallint	retype	name and type match
+webhook_deliveries	delivery_id	uuid	webhook_deliveries	delivery_id	uuid	keep	outside fixture
+webhook_deliveries	webhook_id	uuid	webhook_deliveries	webhook_id	uuid	keep	outside fixture
+webhook_deliveries	event_type	text	webhook_deliveries	event_type	text	keep	outside fixture
+webhook_deliveries	payload	jsonb	webhook_deliveries	payload	jsonb	keep	outside fixture
+webhook_deliveries	status	integer	webhook_deliveries	http_status	integer	rename	outside fixture
+webhook_deliveries	attempt_count	integer	webhook_deliveries	attempt_count	integer	keep	outside fixture
+webhook_deliveries	created_at	timestamptz	webhook_deliveries	created_at	timestamptz	keep	outside fixture
+webhook_deliveries	last_attempt_at	timestamptz	webhook_deliveries	last_attempt_at	timestamptz	keep	outside fixture
+webhook_deliveries	response_body	text	webhook_deliveries			retire-empty	retirement gate
+webhook_deliveries	delivery_state	text	webhook_deliveries	delivery_state	text	keep	outside fixture
+webhook_deliveries	available_at	timestamptz	webhook_deliveries	available_at	timestamptz	keep	outside fixture
+webhook_deliveries	lease_expires_at	timestamptz	webhook_deliveries	lease_expires_at	timestamptz	keep	outside fixture
+webhook_deliveries	lease_token	uuid	webhook_deliveries	lease_token	uuid	keep	outside fixture
+webhook_deliveries	outcome_code	text	webhook_deliveries	outcome_code	text	keep	outside fixture
+webhook_deliveries	completed_at	timestamptz	webhook_deliveries	completed_at	timestamptz	keep	outside fixture
+webhook_deliveries	updated_at	timestamptz	webhook_deliveries	updated_at	timestamptz	keep	outside fixture
+webhook_deliveries	study_id	uuid	webhook_deliveries	study_id	uuid	keep	outside fixture
+webhook_deliveries	participant_id	text	webhook_deliveries	participant_id	text	keep	outside fixture
+webhook_registrations	webhook_id	uuid	webhook_registrations	webhook_id	uuid	keep	outside fixture
+webhook_registrations	study_id	uuid	webhook_registrations	study_id	uuid	keep	outside fixture
+webhook_registrations	url	text	webhook_registrations	url	text	keep	outside fixture
+webhook_registrations	secret_hash	text	webhook_registrations	secret_hash	text	keep	outside fixture
+webhook_registrations	event_types	text[]	webhook_registrations	event_types	text[]	keep	outside fixture
+webhook_registrations	enabled	boolean	webhook_registrations	is_enabled	boolean	rename	outside fixture
+webhook_registrations	description	text	webhook_registrations	description	text	keep	outside fixture
+webhook_registrations	created_by	text	webhook_registrations	created_by	text	keep	outside fixture
+webhook_registrations	created_at	timestamptz	webhook_registrations	created_at	timestamptz	keep	outside fixture
+ios_screen_state_events	study_id	uuid	ios_screen_state_events			move	join inputs
+ios_screen_state_events	participant_id	text	ios_screen_state_events			move	join inputs
+ios_screen_state_events	random_device_id	uuid	ios_screen_state_events			move	join inputs
+ios_screen_state_events	record_id	uuid	ios_screen_state_events	record_id	uuid	preserve-id	identity bridge
+ios_screen_state_events	recorded_at	timestamptz	ios_screen_state_events	recorded_at	timestamptz	keep	name and type match
+ios_screen_state_events	timezone	text	ios_screen_state_events	zone_id, offset_seconds	integer, integer	intern	projection inputs
+ios_screen_state_events	kind	text	ios_screen_state_events	kind	smallint	retype	name and type match
+ios_screen_state_events	state	text	ios_screen_state_events	state	smallint	retype	name and type match
+ios_screen_state_events	observed_by	text	ios_screen_state_events	observed_by	text	keep	name and type match
+ios_screen_state_events	producer_version	text	ios_screen_state_events	build_id	integer	preserve-id	identity bridge
+ios_screen_state_events	uploaded_at	timestamptz	ios_screen_state_events	upload_id	bigint	move	name and type match
+ios_motion_activity	study_id	uuid	ios_motion_activities			move	join inputs
+ios_motion_activity	participant_id	text	ios_motion_activities			move	join inputs
+ios_motion_activity	random_device_id	uuid	ios_motion_activities			move	join inputs
+ios_motion_activity	record_id	uuid	ios_motion_activities	record_id	uuid	preserve-id	identity bridge
+ios_motion_activity	recorded_at	timestamptz	ios_motion_activities	recorded_at	timestamptz	keep	name and type match
+ios_motion_activity	timezone	text	ios_motion_activities	zone_id, offset_seconds	integer, integer	intern	projection inputs
+ios_motion_activity	start_date	timestamptz	ios_motion_activities	activity_start_at	timestamptz	rename	name and type match
+ios_motion_activity	confidence	text	ios_motion_activities	confidence	smallint	retype	name and type match
+ios_motion_activity	stationary	boolean	ios_motion_activities	is_stationary	boolean	rename	name and type match
+ios_motion_activity	walking	boolean	ios_motion_activities	is_walking	boolean	rename	name and type match
+ios_motion_activity	running	boolean	ios_motion_activities	is_running	boolean	rename	name and type match
+ios_motion_activity	automotive	boolean	ios_motion_activities	is_automotive	boolean	rename	name and type match
+ios_motion_activity	cycling	boolean	ios_motion_activities	is_cycling	boolean	rename	name and type match
+ios_motion_activity	unknown	boolean	ios_motion_activities	is_unknown	boolean	rename	name and type match
+ios_motion_activity	producer_version	text	ios_motion_activities	build_id	integer	preserve-id	identity bridge
+ios_motion_activity	uploaded_at	timestamptz	ios_motion_activities	upload_id	bigint	move	name and type match
+ios_pedometer	study_id	uuid	ios_pedometer_bins			move	join inputs
+ios_pedometer	participant_id	text	ios_pedometer_bins			move	join inputs
+ios_pedometer	random_device_id	uuid	ios_pedometer_bins			move	join inputs
+ios_pedometer	record_id	uuid	ios_pedometer_bins	record_id	uuid	preserve-id	identity bridge
+ios_pedometer	recorded_at	timestamptz	ios_pedometer_bins	recorded_at	timestamptz	keep	name and type match
+ios_pedometer	timezone	text	ios_pedometer_bins	zone_id, offset_seconds	integer, integer	intern	projection inputs
+ios_pedometer	bin_start	timestamptz	ios_pedometer_bins	bin_start_at	timestamptz	rename	name and type match
+ios_pedometer	bin_end	timestamptz	ios_pedometer_bins	bin_end_at	timestamptz	rename	name and type match
+ios_pedometer	steps	bigint	ios_pedometer_bins	steps	bigint	keep	name and type match
+ios_pedometer	distance_meters	double precision	ios_pedometer_bins	distance_meters	double precision	keep	name and type match
+ios_pedometer	floors_ascended	integer	ios_pedometer_bins	floors_ascended	integer	keep	name and type match
+ios_pedometer	floors_descended	integer	ios_pedometer_bins	floors_descended	integer	keep	name and type match
+ios_pedometer	average_active_pace	double precision	ios_pedometer_bins	average_active_pace_seconds_per_meter	double precision	rename	name and type match
+ios_pedometer	producer_version	text	ios_pedometer_bins	build_id	integer	preserve-id	identity bridge
+ios_pedometer	uploaded_at	timestamptz	ios_pedometer_bins	upload_id	bigint	move	name and type match
+ios_battery	study_id	uuid	ios_battery_readings			move	join inputs
+ios_battery	participant_id	text	ios_battery_readings			move	join inputs
+ios_battery	random_device_id	uuid	ios_battery_readings			move	join inputs
+ios_battery	record_id	uuid	ios_battery_readings	record_id	uuid	preserve-id	identity bridge
+ios_battery	recorded_at	timestamptz	ios_battery_readings	recorded_at	timestamptz	keep	name and type match
+ios_battery	timezone	text	ios_battery_readings	zone_id, offset_seconds	integer, integer	intern	projection inputs
+ios_battery	level	double precision	ios_battery_readings	level	double precision	keep	name and type match
+ios_battery	state	text	ios_battery_readings	state	smallint	retype	name and type match
+ios_battery	low_power_mode	boolean	ios_battery_readings	is_low_power_mode	boolean	rename	name and type match
+ios_battery	observed_by	text	ios_battery_readings	observed_by	text	keep	name and type match
+ios_battery	producer_version	text	ios_battery_readings	build_id	integer	preserve-id	identity bridge
+ios_battery	uploaded_at	timestamptz	ios_battery_readings	upload_id	bigint	move	name and type match
+ios_network_path_events	study_id	uuid	ios_network_path_events			move	join inputs
+ios_network_path_events	participant_id	text	ios_network_path_events			move	join inputs
+ios_network_path_events	random_device_id	uuid	ios_network_path_events			move	join inputs
+ios_network_path_events	record_id	uuid	ios_network_path_events	record_id	uuid	preserve-id	identity bridge
+ios_network_path_events	recorded_at	timestamptz	ios_network_path_events	recorded_at	timestamptz	keep	name and type match
+ios_network_path_events	timezone	text	ios_network_path_events	zone_id, offset_seconds	integer, integer	intern	projection inputs
+ios_network_path_events	status	text	ios_network_path_events	status	smallint	retype	name and type match
+ios_network_path_events	interfaces	text[]	ios_network_path_events	interfaces	smallint[]	retype	name and type match
+ios_network_path_events	is_expensive	boolean	ios_network_path_events	is_expensive	boolean	keep	name and type match
+ios_network_path_events	is_constrained	boolean	ios_network_path_events	is_constrained	boolean	keep	name and type match
+ios_network_path_events	producer_version	text	ios_network_path_events	build_id	integer	preserve-id	identity bridge
+ios_network_path_events	uploaded_at	timestamptz	ios_network_path_events	upload_id	bigint	move	name and type match
+ios_sound_classification	study_id	uuid	ios_sound_classifications			move	join inputs
+ios_sound_classification	participant_id	text	ios_sound_classifications			move	join inputs
+ios_sound_classification	random_device_id	uuid	ios_sound_classifications			move	join inputs
+ios_sound_classification	record_id	uuid	ios_sound_classifications	record_id	uuid	preserve-id	identity bridge
+ios_sound_classification	recorded_at	timestamptz	ios_sound_classifications	recorded_at	timestamptz	keep	name and type match
+ios_sound_classification	timezone	text	ios_sound_classifications	zone_id, offset_seconds	integer, integer	intern	projection inputs
+ios_sound_classification	window_start	timestamptz	ios_sound_classifications	window_start_at	timestamptz	rename	name and type match
+ios_sound_classification	window_seconds	integer	ios_sound_classifications	window_seconds	integer	keep	name and type match
+ios_sound_classification	labels	jsonb	ios_sound_classifications	labels	jsonb	keep	name and type match
+ios_sound_classification	producer_version	text	ios_sound_classifications	build_id	integer	preserve-id	identity bridge
+ios_sound_classification	uploaded_at	timestamptz	ios_sound_classifications	upload_id	bigint	move	name and type match
+ios_user_identification	study_id	uuid	ios_user_identifications			move	join inputs
+ios_user_identification	participant_id	text	ios_user_identifications			move	join inputs
+ios_user_identification	random_device_id	uuid	ios_user_identifications			move	join inputs
+ios_user_identification	record_id	uuid	ios_user_identifications	record_id	uuid	preserve-id	identity bridge
+ios_user_identification	recorded_at	timestamptz	ios_user_identifications	recorded_at	timestamptz	keep	name and type match
+ios_user_identification	timezone	text	ios_user_identifications	zone_id, offset_seconds	integer, integer	intern	projection inputs
+ios_user_identification	prompted_at	timestamptz	ios_user_identifications	prompted_at	timestamptz	keep	name and type match
+ios_user_identification	answered_at	timestamptz	ios_user_identifications	answered_at	timestamptz	keep	name and type match
+ios_user_identification	answer	text	ios_user_identifications	answer	smallint	retype	name and type match
+ios_user_identification	prompt_trigger	text	ios_user_identifications	prompt_trigger	smallint	retype	name and type match
+ios_user_identification	threshold_minutes	integer	ios_user_identifications	threshold_minutes	integer	keep	name and type match
+ios_user_identification	producer_version	text	ios_user_identifications	build_id	integer	preserve-id	identity bridge
+ios_user_identification	uploaded_at	timestamptz	ios_user_identifications	upload_id	bigint	move	name and type match
+			android_usage_events	zone_provenance	smallint	add	name and type match
+			participant_collection_acknowledgment	acknowledged_ns	smallint	add	outside fixture
+			participant_collection_acknowledgment	acknowledged_offset_seconds	integer	add	outside fixture
+			participant_collection_acknowledgment	receipt_provenance	smallint	add	outside fixture
+			participant_collection_acknowledgment	signing_key_id	uuid	add	outside fixture
+			data_collection_settings_revisions	receipt_provenance	smallint	add	outside fixture
+			data_collection_settings_revisions	signing_key_id	uuid	add	outside fixture
+			devices	activation_attempt_id	uuid	add	control fixture
+			participant_purge_cutoffs	erasure_operation_id	uuid	add	outside fixture
+			devices	model	text	add	control fixture
+			devices	os_version	text	add	control fixture
+			devices	activated_at	timestamptz	add	control fixture
+			studies	study_key	integer	add	control fixture
+			devices	device_id	integer	add	control fixture

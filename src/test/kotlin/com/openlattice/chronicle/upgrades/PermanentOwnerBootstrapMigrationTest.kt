@@ -24,7 +24,7 @@ class PermanentOwnerBootstrapMigrationTest {
         @BeforeClass
         @JvmStatic
         fun setUp() {
-            postgres = ChronicleContractTestSchema.prodPostgresContainer("chronicle_owner_bootstrap_upgrade")
+            postgres = ChronicleContractTestSchema.legacyPostgresContainer("chronicle_owner_bootstrap_upgrade")
             postgres.start()
             ChronicleContractTestSchema.waitForQueryReady(postgres)
             ChronicleContractTestSchema.applyFrameworkSchemaAndMigrations(postgres)

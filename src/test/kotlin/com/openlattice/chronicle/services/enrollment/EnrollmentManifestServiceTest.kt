@@ -85,7 +85,6 @@ class EnrollmentManifestServiceTest {
         osVersion = "16",
         sdkVersion = "36",
         product = "tokay",
-        randomDeviceId = sourceRandomDeviceId,
     )
     private val proposedKey = "ck_01234567_0123456789ABCDEFGHIJKLMNOPQRSTUV" // gitleaks:allow -- deterministic test credential
 
@@ -130,7 +129,7 @@ class EnrollmentManifestServiceTest {
         assertEquals(IosCollectionSource.activeSources, ios.manifest.collectionSettings.sources.keys)
         assertFalse(ios.manifestDigest == android.manifestDigest)
 
-        val iphone = com.openlattice.chronicle.sources.IOSDevice("iPhone", "iOS", "iPhone16,1", "iPhone", "18.1", "ios-install-1")
+        val iphone = com.openlattice.chronicle.sources.IOSDevice("iOS", "iPhone16,1", "iPhone", "18.1")
         fun attempt(digest: String) = service.authorizeEnrollmentAttempt(
             studyId, participantId, accessCode, digest, attemptId, sourceRandomDeviceId, iphone, proposedKey,
         )

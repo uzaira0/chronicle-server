@@ -48,17 +48,19 @@ internal class ParticipantCollectionGate(private val connection: Connection) {
                    EXISTS (SELECT 1 FROM mobile_withdrawal_requests WHERE study_id = ? AND participant_id = ?) AS withdrawn
         """
 
-        private fun windowQuery(lockRows: Boolean): String {
+        private fun windowQuery(lockRows: Boolean, modern: Boolean = false): String {
+            val cutoff = if (modern) "capture_cutoff_at AS capture_cutoff" else "capture_cutoff"
+            val studyEnd = if (modern) "limits.study_ends_at" else "limits.study_ends"
             val lock = if (lockRows) "FOR SHARE" else ""
             val studyLock = if (lockRows) "$lock OF studies" else ""
             return """
             SELECT lifecycle_status, collection_closed_at, participant.participation_status, participant.capture_cutoff,
                    participant.processing_blocked_at,
-                   CASE WHEN limits.study_ends <= now() THEN limits.study_ends END AS elapsed_study_end,
+                   CASE WHEN $studyEnd <= now() THEN $studyEnd END AS elapsed_study_end,
                    ARRAY(SELECT lower(closed) FROM unnest($CLOSED_WINDOWS) closed) AS closed_from,
                    ARRAY(SELECT upper(closed) FROM unnest($CLOSED_WINDOWS) closed) AS closed_until
             FROM studies LEFT JOIN LATERAL (
-                SELECT participation_status, capture_cutoff, processing_blocked_at, closed_capture_windows
+                SELECT participation_status, $cutoff, processing_blocked_at, closed_capture_windows
                 FROM study_participants
                 WHERE study_id = studies.study_id AND participant_id = ? $lock
             ) participant ON true
@@ -189,7 +191,7 @@ internal class ParticipantCollectionGate(private val connection: Connection) {
     }
 
     private fun loadState(studyId: UUID, participantId: String?, lock: Boolean = false): State? =
-        connection.prepareStatement(if (lock) WINDOW_QUERY else windowQuery(false)).use { statement ->
+        connection.prepareStatement(windowQuery(lock, StorageLayout.isModern(connection))).use { statement ->
             statement.setString(1, participantId)
             statement.setObject(2, studyId)
             statement.executeQuery().use { rows ->
@@ -211,16 +213,19 @@ internal class ParticipantCollectionGate(private val connection: Connection) {
      * reads form rows, so a shared study lock suffices; an exclusive one deadlocked code issuance against code exchange.
      */
     private fun consentHalted(studyId: UUID, participantId: String): Boolean =
-        consentState(studyId, participantId)?.declinedRequiredSources?.isNotEmpty() == true
+        consentState(studyId, participantId, requireHistory = true)?.declinedRequiredSources?.isNotEmpty() == true
 
     /**
      * What those decisions leave for the participants page; null before any device recorded a decision. Only the
      * deciding device's platform can halt the participant: an iOS required source never halts an Android phone.
      */
-    fun consentState(studyId: UUID, participantId: String): ParticipantConsentState? {
+    fun consentState(studyId: UUID, participantId: String, requireHistory: Boolean = false): ParticipantConsentState? {
         val repository = CollectionSettingsRepository(connection)
         val latest = repository.latest(studyId) ?: return null
         val history = CollectionDecisionRepository(connection).history(studyId, participantId)
+        if (requireHistory && history.hasUnresolvedGap(latest)) {
+            throw com.openlattice.chronicle.services.studies.CollectionHistoryIncomplete()
+        }
         if (history.isEmpty()) return null
         return participantConsentState(latest, repository.through(studyId, latest.settingsVersion), history.platforms,
             history.current())

@@ -1,5 +1,6 @@
 package com.openlattice.chronicle.services.studies
 
+import com.openlattice.chronicle.storage.prepareStudyStatement
 import com.openlattice.chronicle.exceptions.StudyNotFoundException
 
 import com.openlattice.chronicle.observability.ChronicleMetrics
@@ -12,6 +13,7 @@ import com.openlattice.chronicle.auditing.AuditingManager
 import com.openlattice.chronicle.authorization.AclKey
 import com.openlattice.chronicle.authorization.AuthorizationManager
 import com.openlattice.chronicle.authorization.SecurableObjectType
+import com.openlattice.chronicle.authorization.SystemUser
 import com.openlattice.chronicle.authorization.principals.Principals
 import com.openlattice.chronicle.ids.HazelcastIdGenerationService
 import com.openlattice.chronicle.ids.IdConstants
@@ -79,6 +81,13 @@ public open class StudyLifecycleService(
             SELECT ${LIFECYCLE_STATUS.name} FROM ${STUDIES.name} WHERE ${STUDY_ID.name} = ? FOR UPDATE
         """.trimIndent()
 
+        // Recovery can restore quarantine before the lifecycle flag. Cancellation still needs the unfiltered lock.
+        private val ARCHIVABLE_STATUS_FOR_UPDATE_SQL = """
+            SELECT s.${LIFECYCLE_STATUS.name} FROM ${STUDIES.name} s
+            WHERE s.${STUDY_ID.name} = ? AND NOT ${StudyDeletionGuard.blockedStudySql("s.study_id")}
+            FOR UPDATE
+        """.trimIndent()
+
         private val UPDATE_LIFECYCLE_STATUS_SQL = """
             UPDATE ${STUDIES.name}
             SET ${LIFECYCLE_STATUS.name} = ?, updated_at = now(),
@@ -127,7 +136,7 @@ public open class StudyLifecycleService(
         """.trimIndent()
     }
 
-    /** Archives the study if the caller saw [expectedRevision]; replaying an archive that already landed is a no-op. */
+    /** Archives the study at [expectedRevision]. An already archived study at that revision is unchanged. */
     public open fun archiveStudy(studyId: UUID, userId: String, expectedRevision: Long) {
         transitionStatus(
             studyId, userId, StudyLifecycleStatus.ACTIVE, StudyLifecycleStatus.ARCHIVED, "Archived by user",
@@ -136,7 +145,7 @@ public open class StudyLifecycleService(
         logger.info("Study {} archived by user {}", studyId, userId)
     }
 
-    /** Restores the study if the caller saw [expectedRevision]; replaying a restore that already landed is a no-op. */
+    /** Restores the study at [expectedRevision]. An active study at that revision is unchanged. */
     public open fun unarchiveStudy(studyId: UUID, userId: String, expectedRevision: Long) {
         transitionStatus(
             studyId, userId, StudyLifecycleStatus.ARCHIVED, StudyLifecycleStatus.ACTIVE, "Unarchived by user",
@@ -230,7 +239,7 @@ public open class StudyLifecycleService(
         originalStudy: Study,
         request: StudyCloneRequest,
     ) {
-        conn.prepareStatement(StudyService.INSERT_STUDY_SQL).use { ps ->
+        conn.prepareStudyStatement(StudyService.INSERT_STUDY_SQL).use { ps ->
             ps.setObject(1, newStudyId)
             ps.setString(2, newTitle)
             ps.setString(3, originalStudy.description)
@@ -279,7 +288,7 @@ public open class StudyLifecycleService(
                 "Deletion requested",
             )
             // delete_after records when deletion was requested; erasure itself waits for an owner.
-            connection.prepareStatement(INSERT_DELETION_SCHEDULE_SQL).use { statement ->
+            connection.prepareStudyStatement(INSERT_DELETION_SCHEDULE_SQL).use { statement ->
                 statement.setObject(1, studyId)
                 statement.setString(2, userId)
                 statement.setObject(3, requestedAt)
@@ -287,13 +296,8 @@ public open class StudyLifecycleService(
                 statement.setString(5, previousStatus.name)
                 statement.executeUpdate()
             }
-            enqueueStudyStatusChanged(
-                connection,
-                studyId,
-                StudyLifecycleStatus.SCHEDULED_FOR_DELETION,
-                "Deletion requested",
-                previousStatus,
-            )
+            // Quarantine already blocks webhook deliveries. Keep the lifecycle and audit events
+            // local so a subscribed webhook cannot roll back the deletion request.
             recordEvent(connection,
                 AuditableEvent(
                     aclKey,
@@ -348,7 +352,7 @@ public open class StudyLifecycleService(
                     currentStatus,
                 )
             }
-            connection.prepareStatement(DELETE_DELETION_SCHEDULE_SQL).use { statement ->
+            connection.prepareStudyStatement(DELETE_DELETION_SCHEDULE_SQL).use { statement ->
                 statement.setObject(1, studyId)
                 statement.executeUpdate()
             }
@@ -375,7 +379,7 @@ public open class StudyLifecycleService(
     }
 
     private fun getPreDeletionStatus(connection: Connection, studyId: UUID): StudyLifecycleStatus {
-        return connection.prepareStatement(GET_SCHEDULED_PREVIOUS_STATUS_SQL).use { statement ->
+        return connection.prepareStudyStatement(GET_SCHEDULED_PREVIOUS_STATUS_SQL).use { statement ->
             statement.setObject(1, studyId)
             statement.executeQuery().use { rows ->
                 check(rows.next()) { "Scheduled deletion has no restorable lifecycle state" }
@@ -401,12 +405,12 @@ public open class StudyLifecycleService(
         return storageResolver.getPlatformStorage().connection.use { connection ->
             AuditedTransactionBuilder<Boolean?>(connection, auditingManager)
                 .transaction { conn ->
-                    val currentStatus = getCurrentStatusForUpdate(conn, studyId)
+                    val currentStatus = readCurrentStatus(conn, studyId, ARCHIVABLE_STATUS_FOR_UPDATE_SQL)
                     if (expectedRevision != null) {
-                        if (currentStatus == targetStatus) return@transaction null
                         if (studyService.getStudySettingsRevision(conn, studyId) != expectedRevision) {
                             throw ResponseStatusException(HttpStatus.PRECONDITION_FAILED, Messages.get("error.study.lifecycleChanged"))
                         }
+                        if (currentStatus == targetStatus) return@transaction null
                     }
                     check(currentStatus == expectedFrom) {
                         "Cannot transition study $studyId from $currentStatus to $targetStatus (expected $expectedFrom)"
@@ -421,6 +425,9 @@ public open class StudyLifecycleService(
                     if (changed == null) emptyList() else listOf(
                         AuditableEvent(
                             aclKey,
+                            securablePrincipalId = if (onlyIfExpired) IdConstants.CHRONICLE.id
+                                else Principals.getCurrentSecurablePrincipal().id,
+                            principal = if (onlyIfExpired) SystemUser.CHRONICLE.principal else Principals.getCurrentUser(),
                             eventType = if (targetStatus == StudyLifecycleStatus.ARCHIVED)
                                 AuditEventType.ARCHIVE_STUDY else AuditEventType.UNARCHIVE_STUDY,
                             description = reason,
@@ -496,12 +503,13 @@ public open class StudyLifecycleService(
     public open fun autoArchiveExpiredStudies() {
         val expiredStudyIds = mutableListOf<UUID>()
         storageResolver.getPlatformStorage().connection.use { connection ->
-            connection.prepareStatement("""
+            connection.prepareStudyStatement("""
                 SELECT sl.${STUDY_ID.name}
                 FROM ${STUDY_LIMITS.name} sl
                 JOIN ${STUDIES.name} s ON s.${STUDY_ID.name} = sl.${STUDY_ID.name}
                 WHERE sl.${STUDY_ENDS.name} <= now()
                 AND s.${LIFECYCLE_STATUS.name} = '${StudyLifecycleStatus.ACTIVE.name}'
+                AND NOT ${StudyDeletionGuard.blockedStudySql("s.study_id")}
             """.trimIndent()).use { ps ->
                 val rs = ps.executeQuery()
                 while (rs.next()) {

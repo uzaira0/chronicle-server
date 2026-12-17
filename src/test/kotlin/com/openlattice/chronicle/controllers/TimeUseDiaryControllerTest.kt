@@ -31,7 +31,9 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.openlattice.chronicle.constants.CustomMediaType
 import org.springframework.http.HttpMethod
+import org.springframework.web.bind.MissingServletRequestParameterException
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders
 import org.springframework.test.web.servlet.result.MockMvcResultMatchers
 import org.springframework.test.web.servlet.setup.MockMvcBuilders
@@ -180,6 +182,32 @@ class TimeUseDiaryControllerTest {
         assertThrows(org.springframework.web.server.ResponseStatusException::class.java) {
             controller.getStudyTUDSubmissionIdsByDate(studyId, startDate, endDate, "Invalid/Zone")
         }
+    }
+
+    @Test
+    fun participantDiaryHistoryRequiresBothDateBounds() {
+        TestSecurityUtils.setupAuthorizedResearcher(authorizationManager)
+        val study = UUID.randomUUID()
+        val path = "${TimeUseDiaryApi.CONTROLLER}/$study/participant/p-1"
+        val bounds = mapOf("startDate" to "2027-04-03T00:00:00Z", "endDate" to "2027-04-04T00:00:00Z")
+        val mvc = MockMvcBuilders.standaloneSetup(controller).build()
+        for ((provided, value) in bounds) {
+            val result = mvc.perform(MockMvcRequestBuilders.get(path).param(provided, value))
+                .andExpect(MockMvcResultMatchers.status().isBadRequest)
+                .andReturn()
+            val missing = result.resolvedException as MissingServletRequestParameterException
+            assertEquals(bounds.keys.single { it != provided }, missing.parameterName)
+        }
+        Mockito.verifyNoInteractions(timeUseDiaryService)
+        val start = OffsetDateTime.parse(bounds.getValue("startDate"))
+        val end = OffsetDateTime.parse(bounds.getValue("endDate"))
+        Mockito.`when`(timeUseDiaryService.getParticipantTUDSubmissionsByDate(study, "p-1", start, end))
+            .thenReturn(emptyMap())
+        mvc.perform(MockMvcRequestBuilders.get(path)
+            .param("startDate", bounds.getValue("startDate"))
+            .param("endDate", bounds.getValue("endDate")))
+            .andExpect(MockMvcResultMatchers.status().isOk)
+        verify(timeUseDiaryService).getParticipantTUDSubmissionsByDate(study, "p-1", start, end)
     }
 
     @Test
@@ -375,11 +403,13 @@ class TimeUseDiaryControllerTest {
         val base = TimeUseDiaryApi.CONTROLLER + "/" + studyId
         for (method in listOf(HttpMethod.GET, HttpMethod.POST)) {
             mvc.perform(MockMvcRequestBuilders.request(method, base + TimeUseDiaryApi.DATA_PATH)
+                .accept(CustomMediaType.TEXT_CSV)
                 .param(TimeUseDiaryApi.DATA_TYPE, dataType.name)
                 .param(TimeUseDiaryApi.START_DATE, start.toString())
                 .param(TimeUseDiaryApi.END_DATE, end.toString()))
                 .andExpect(MockMvcResultMatchers.status().isOk)
             mvc.perform(MockMvcRequestBuilders.request(method, base + TimeUseDiaryApi.PARTICIPANTS_PATH + TimeUseDiaryApi.DATA_PATH)
+                .accept(CustomMediaType.TEXT_CSV)
                 .param(TimeUseDiaryApi.PARTICIPANT_ID, *participantIds.toTypedArray())
                 .param(TimeUseDiaryApi.DATA_TYPE, dataType.name)
                 .param(TimeUseDiaryApi.START_DATE, start.toString())

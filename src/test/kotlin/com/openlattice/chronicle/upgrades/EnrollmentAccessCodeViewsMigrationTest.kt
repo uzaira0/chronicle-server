@@ -19,7 +19,7 @@ import org.junit.Test
 class EnrollmentAccessCodeViewsMigrationTest {
     @Test
     fun viewsSelectEnrollmentEvidenceAndKeepApplicationStudyIsolation() {
-        ChronicleContractTestSchema.prodPostgresContainer("enrollment_code_views").use { postgres ->
+        ChronicleContractTestSchema.legacyPostgresContainer("enrollment_code_views").use { postgres ->
             postgres.start()
             ChronicleContractTestSchema.applyFrameworkSchemaAndMigrations(postgres)
             postgres.createConnection("").use { connection ->

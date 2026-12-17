@@ -159,7 +159,7 @@ class StudyCompliancePaginationCollationTest {
             assertTrue("Fixture participant id must pass the product validator: $id", ParticipantIds.isValid(id))
             validateParticipantId(id)
         }
-        ChronicleContractTestSchema.prodPostgresContainer("compliance_paging_$provider").apply {
+        ChronicleContractTestSchema.legacyPostgresContainer("compliance_paging_$provider").apply {
             withEnv("POSTGRES_INITDB_ARGS", initdbArgs)
         }.use { postgres ->
             postgres.start()

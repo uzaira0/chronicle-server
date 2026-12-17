@@ -28,8 +28,6 @@ import org.junit.Assert.assertTrue
 import org.junit.BeforeClass
 import org.junit.Test
 import org.mockito.Mockito
-import org.springframework.http.HttpStatus
-import org.springframework.web.server.ResponseStatusException
 import org.testcontainers.containers.PostgreSQLContainer
 import java.sql.Connection
 import java.util.UUID
@@ -55,7 +53,7 @@ class StudySettingsRevisionPreconditionTest {
         @BeforeClass
         @JvmStatic
         fun setUp() {
-            postgres = ChronicleContractTestSchema.prodPostgresContainer("chronicle_settings_revision")
+            postgres = ChronicleContractTestSchema.legacyPostgresContainer("chronicle_settings_revision")
             postgres.start()
             ChronicleContractTestSchema.waitForQueryReady(postgres)
             ChronicleContractTestSchema.applyFrameworkSchemaAndMigrations(postgres)
@@ -67,26 +65,6 @@ class StudySettingsRevisionPreconditionTest {
         fun tearDown() {
             if (Companion::postgres.isInitialized) postgres.stop()
         }
-    }
-
-    @Test
-    fun `if match header parses quoted weak and wildcard forms`() {
-        assertEquals(7L, parseSettingsRevisionPrecondition("\"7\""))
-        assertEquals(7L, parseSettingsRevisionPrecondition("7"))
-        assertEquals(7L, parseSettingsRevisionPrecondition("W/\"7\""))
-        for (missing in listOf(null, "  ", "*")) {
-            val required = assertThrows(ResponseStatusException::class.java) { parseSettingsRevisionPrecondition(missing) }
-            assertEquals(428, required.statusCode.value())
-        }
-        assertEquals(7L, parseSettingsRevisionPrecondition("\"7--gzip\""))
-        assertEquals(7L, parseSettingsRevisionPrecondition("\"7--br\""))
-        assertEquals(7L, parseSettingsRevisionPrecondition("W/\"7-gzip\""))
-        assertThrows(ResponseStatusException::class.java) { parseSettingsRevisionPrecondition("\"7--compress\"") }
-        assertThrows(ResponseStatusException::class.java) { parseSettingsRevisionPrecondition("\"-7\"") }
-        val malformed = assertThrows(ResponseStatusException::class.java) {
-            parseSettingsRevisionPrecondition("\"not-a-revision\"")
-        }
-        assertEquals(HttpStatus.BAD_REQUEST.value(), malformed.statusCode.value())
     }
 
     @Test

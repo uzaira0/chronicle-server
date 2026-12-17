@@ -3,6 +3,7 @@ package com.openlattice.chronicle.storage
 import com.openlattice.chronicle.android.AndroidDeviceSensorAvailability
 import com.openlattice.chronicle.android.AndroidSensorType
 import com.openlattice.chronicle.android.InteractionPointerCaptureCapability
+import com.openlattice.chronicle.android.StudySensorAvailability
 import java.sql.Connection
 import java.sql.PreparedStatement
 import java.sql.ResultSet
@@ -41,8 +42,12 @@ internal class AndroidSensorAvailabilityRepository(private val connection: Conne
         """.trimIndent()
     }
 
+    private fun sql(query: String): String = if (StorageLayout.isModern(connection)) {
+        query.replace("android_device_sensor_availability", "android_device_capabilities")
+    } else query
+
     fun upsert(studyId: UUID, participantId: String, randomDeviceId: UUID, availability: AndroidDeviceSensorAvailability): Int =
-        connection.prepareStatement(UPSERT).use { ps ->
+        connection.prepareStatement(sql(UPSERT)).use { ps ->
             ps.setObject(1, studyId)
             ps.setString(2, participantId)
             ps.setString(3, randomDeviceId.toString())
@@ -58,13 +63,13 @@ internal class AndroidSensorAvailabilityRepository(private val connection: Conne
         }
 
     /** Every stored name was written from the enum, so an unknown name fails the read instead of vanishing. */
-    fun listForStudy(studyId: UUID): List<AndroidDeviceSensorAvailability> =
-        connection.prepareStatement(LIST_FOR_STUDY).use { ps ->
+    fun listForStudy(studyId: UUID): List<StudySensorAvailability> =
+        connection.prepareStatement(sql(LIST_FOR_STUDY)).use { ps ->
             ps.setObject(1, studyId)
             ps.executeQuery().use { rs -> buildList { while (rs.next()) add(read(rs)) } }
         }
 
-    private fun read(rs: ResultSet) = AndroidDeviceSensorAvailability(
+    private fun read(rs: ResultSet) = StudySensorAvailability(
         participantId = rs.getString("participant_id"),
         randomDeviceId = rs.getString("random_device_id"),
         availableSensors = rs.sensorTypes("available_sensors"),

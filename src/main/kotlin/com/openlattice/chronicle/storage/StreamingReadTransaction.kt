@@ -15,6 +15,9 @@ internal class StreamingReadTransaction(
     fetchSize: Int,
     longRunningQueryLimit: Long = 0,
     private val studyScope: StudyReadScope? = null,
+    private val modernSql: String? = null,
+    private val modernBind: ((PreparedStatement) -> Unit)? = null,
+    private val modernRows: ((ResultSet) -> ResultSet)? = null,
     private val bind: ((PreparedStatement) -> Unit)? = null,
 ) : StatementHolderSupplier(hds, query, fetchSize, false, longRunningQueryLimit) {
     init { require(fetchSize > 0) { "Streaming reads require a transaction and a positive fetch size" } }
@@ -24,9 +27,13 @@ internal class StreamingReadTransaction(
     override fun buildStatement(connection: Connection): Statement {
         configure(connection)
         val binder = bind ?: return super.buildStatement(connection)
-        val statement = connection.prepareStatement(sql)
+        val modern = modernSql != null && StorageLayout.isModern(connection)
+        val statement = connection.prepareStatement(if (modern) checkNotNull(modernSql) else sql)
         try {
-            binder(statement)
+            if (modern && modernBind != null) modernBind(statement) else binder(statement)
+            if (modern && modernRows != null) return object : PreparedStatement by statement {
+                override fun executeQuery(): ResultSet = modernRows(statement.executeQuery())
+            }
             return statement
         } catch (failure: Throwable) {
             runCatching { statement.close() }.exceptionOrNull()?.let(failure::addSuppressed)
@@ -40,8 +47,8 @@ internal class StreamingReadTransaction(
         return if (checkpoint == null) rows else GenerationCheckedResultSet(rows, checkpoint, fetchSize)
     }
 
-    private class GenerationCheckedResultSet(
-        private val rows: ResultSet,
+    internal class GenerationCheckedResultSet(
+        val rows: ResultSet,
         private val checkpoint: StudyDisclosureGeneration.Checkpoint,
         private val fetchSize: Int,
     ) : ResultSet by rows {

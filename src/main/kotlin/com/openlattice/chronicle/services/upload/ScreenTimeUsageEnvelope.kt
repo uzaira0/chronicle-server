@@ -1,7 +1,9 @@
 package com.openlattice.chronicle.services.upload
 
 import com.fasterxml.jackson.annotation.JsonIgnore
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties
 import com.fasterxml.jackson.annotation.JsonInclude
+import com.openlattice.chronicle.generated.MAX_CAPTURED_ZONE_LENGTH
 import jakarta.validation.Valid
 import jakarta.validation.constraints.AssertTrue
 import jakarta.validation.constraints.Min
@@ -31,21 +33,11 @@ public enum class ScreenTimeUsageRowKind(private val wireName: String? = null) {
         get() = wireName ?: name
 }
 
+// Older clients retry with duplicate identity fields. Only the authorized path and device header select the destination.
+@JsonIgnoreProperties("studyId", "participantId", "randomDeviceId")
 public data class ScreenTimeUsageEnvelope(
     @field:Min(value = 1, message = "Schema version must be positive")
     val schemaVersion: Int = 1,
-
-    @field:NotBlank(message = "Random device ID is required")
-    @field:Size(max = 255, message = "Random device ID exceeds maximum length")
-    val randomDeviceId: String,
-
-    @field:NotBlank(message = "Study ID is required")
-    @field:Size(max = 64, message = "Study ID exceeds maximum length")
-    val studyId: String,
-
-    @field:NotBlank(message = "Participant ID is required")
-    @field:Size(max = 255, message = "Participant ID exceeds maximum length")
-    val participantId: String,
 
     @field:NotNull(message = "Generated-at timestamp is required")
     val generatedAt: OffsetDateTime,
@@ -82,7 +74,7 @@ public data class ScreenTimeUsageRecord(
     val observationEnd: OffsetDateTime,
 
     @field:NotBlank(message = "Timezone is required")
-    @field:Size(max = 100, message = "Timezone exceeds maximum length")
+    @field:Size(max = MAX_CAPTURED_ZONE_LENGTH, message = "Timezone exceeds maximum length")
     val timezoneIdentifier: String,
 
     @field:Size(max = 500, message = "App name exceeds maximum length")

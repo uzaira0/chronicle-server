@@ -242,8 +242,7 @@ class EdgeCaseSerializationTest {
 
     @Test
     fun testLargeChronicleDataPayload() {
-        val studyId = UUID.randomUUID()
-        val data = TestDataFactory.chronicleUsageEvents(studyId, "P001", 500)
+        val data = TestDataFactory.chronicleUsageEvents(500)
         val json = mapper.writeValueAsString(data)
         logger.info("Large ChronicleData JSON size: {} bytes", json.length)
         val deserialized: ChronicleData = mapper.readValue(json)

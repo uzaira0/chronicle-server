@@ -49,7 +49,7 @@ class PerPlatformCollectionSourcesMigrationTest {
 
     @Test
     fun aV10InstallUpgradesToPerPlatformSourcesKeepingEveryRecord() {
-        ChronicleContractTestSchema.prodPostgresContainer("per_platform_sources_upgrade").use { postgres ->
+        ChronicleContractTestSchema.legacyPostgresContainer("per_platform_sources_upgrade").use { postgres ->
             postgres.start()
             ChronicleContractTestSchema.waitForQueryReady(postgres)
             installV10(postgres)

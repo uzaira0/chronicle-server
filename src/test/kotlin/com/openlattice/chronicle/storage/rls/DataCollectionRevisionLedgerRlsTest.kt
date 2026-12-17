@@ -22,7 +22,7 @@ class DataCollectionRevisionLedgerRlsTest {
     companion object {
         @ClassRule
         @JvmField
-        val postgres = ChronicleContractTestSchema.prodPostgresContainer("chronicle_revision_rls_test")
+        val postgres = ChronicleContractTestSchema.legacyPostgresContainer("chronicle_revision_rls_test")
 
         private const val MIGRATION_ROLE = "chronicle_revision_migrator_test"
 

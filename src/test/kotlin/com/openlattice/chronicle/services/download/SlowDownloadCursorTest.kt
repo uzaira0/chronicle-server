@@ -18,7 +18,7 @@ import java.util.UUID
 
 class SlowDownloadCursorTest {
     @Test fun slowConsumerSurvivesTheServerIdleTransactionTimeout() {
-        ChronicleContractTestSchema.prodPostgresContainer("slow_download").use { postgres ->
+        ChronicleContractTestSchema.legacyPostgresContainer("slow_download").use { postgres ->
             postgres.start()
             HikariDataSource().use { pool ->
                 pool.jdbcUrl = postgres.jdbcUrl

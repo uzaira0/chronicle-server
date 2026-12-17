@@ -17,6 +17,7 @@
 package com.openlattice.chronicle.configuration
 
 import com.openlattice.chronicle.generated.UploadLimits
+import com.openlattice.chronicle.filters.writeUploadOverflow
 import com.openlattice.chronicle.util.ClientIpRecord
 import com.openlattice.chronicle.util.LogSanitizer
 import jakarta.servlet.Filter
@@ -241,6 +242,7 @@ public open class SecurityHardeningConfig {
                             "${ClientIpRecord.logReference(request)}, " +
                             "URI: ${LogSanitizer.sanitizeRequestPath(request.requestURI)}"
                     )
+                    if (writeUploadOverflow(request, response)) return
                     response.sendError(HttpStatus.CONTENT_TOO_LARGE.value(),
                         "Request body too large. Maximum size: ${UploadLimits.MAX_REQUEST_SIZE_BYTES / (1024 * 1024)}MB")
                     return
@@ -253,6 +255,7 @@ public open class SecurityHardeningConfig {
                     filterChain.doFilter(bounded, response)
                 } catch (error: RequestBodyTooLargeException) {
                     if (response.isCommitted) throw error
+                    if (writeUploadOverflow(request, response)) return
                     response.sendError(HttpStatus.CONTENT_TOO_LARGE.value(), "Request body too large")
                 }
             }

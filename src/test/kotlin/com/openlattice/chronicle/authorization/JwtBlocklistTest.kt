@@ -218,7 +218,7 @@ class JwtBlocklistTest {
 
     @Test fun durableWritesPurgeOnlyABoundedBatchOfExpiredState() {
         val limit = JwtBlocklist.EXPIRED_STATE_PURGE_LIMIT
-        ChronicleContractTestSchema.prodPostgresContainer("jwt_state_cleanup").use { pg ->
+        ChronicleContractTestSchema.legacyPostgresContainer("jwt_state_cleanup").use { pg ->
             pg.start()
             ChronicleContractTestSchema.waitForQueryReady(pg)
             ChronicleContractTestSchema.applyFrameworkSchemaAndMigrations(pg)
@@ -298,7 +298,7 @@ class JwtBlocklistTest {
 
     /** `./chronicle rotate-secret dashboard` and restore write this cutoff; the running backend must honour it. */
     @Test fun selfhostSessionCutoffRefusesEarlierTokensAndAcceptsLaterOnes() {
-        ChronicleContractTestSchema.prodPostgresContainer("jwt_session_cutoff").use { pg ->
+        ChronicleContractTestSchema.legacyPostgresContainer("jwt_session_cutoff").use { pg ->
             pg.start()
             ChronicleContractTestSchema.waitForQueryReady(pg)
             ChronicleContractTestSchema.applyFrameworkSchemaAndMigrations(pg)

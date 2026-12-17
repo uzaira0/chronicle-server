@@ -18,7 +18,7 @@ import java.sql.Connection
 class QueryStatisticsMigrationTest {
     @Test
     fun aFreshInstallRecordsStatementStatisticsInTheApplicationDatabase() {
-        ChronicleContractTestSchema.prodPostgresContainer("query_stats_fresh", preload = "pg_stat_statements").use { postgres ->
+        ChronicleContractTestSchema.legacyPostgresContainer("query_stats_fresh", preload = "pg_stat_statements").use { postgres ->
             postgres.start()
             ChronicleContractTestSchema.waitForQueryReady(postgres)
             postgres.createConnection("").use(ChronicleContractTestSchema::bootstrapApplicationRoles)
@@ -40,7 +40,7 @@ class QueryStatisticsMigrationTest {
 
     @Test
     fun anExtensionAlreadyInPublicIsKeptAndItsResetRevoked() {
-        ChronicleContractTestSchema.prodPostgresContainer("query_stats_existing", preload = "pg_stat_statements").use { postgres ->
+        ChronicleContractTestSchema.legacyPostgresContainer("query_stats_existing", preload = "pg_stat_statements").use { postgres ->
             v16(postgres)
             postgres.createConnection("").use { connection ->
                 connection.createStatement().use { it.execute("CREATE EXTENSION pg_stat_statements WITH SCHEMA public") }
@@ -58,7 +58,7 @@ class QueryStatisticsMigrationTest {
 
     @Test
     fun anExtensionInAnotherSchemaStopsV17UntilItIsMoved() {
-        ChronicleContractTestSchema.prodPostgresContainer("query_stats_elsewhere", preload = "pg_stat_statements").use { postgres ->
+        ChronicleContractTestSchema.legacyPostgresContainer("query_stats_elsewhere", preload = "pg_stat_statements").use { postgres ->
             v16(postgres)
             postgres.createConnection("").use { connection ->
                 connection.createStatement().use {

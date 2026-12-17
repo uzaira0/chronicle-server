@@ -40,11 +40,11 @@ class UploadRowRejectionTest : ChronicleServerTests() {
         val participant = TestDataFactory.participant(ParticipationStatus.ENROLLED)
         clientUser1.studyApi.registerParticipant(studyId, participant)
         return Enrolled(studyId, participant.participantId,
-            enrollUsageFixture(studyId, participant.participantId, TestDataFactory.androidDevice()))
+            enrollUsageFixture(studyId, participant.participantId))
     }
 
-    private fun event(enrolled: Enrolled): ChronicleUsageEvent {
-        val template = TestDataFactory.chronicleUsageEvents(enrolled.studyId, enrolled.participantId, count = 1)
+    private fun event(): ChronicleUsageEvent {
+        val template = TestDataFactory.chronicleUsageEvents(count = 1)
             .single() as ChronicleUsageEvent
         return template.copy(timestamp = template.timestamp.withNano(0), clientEventId = UUID.randomUUID())
     }
@@ -57,7 +57,7 @@ class UploadRowRejectionTest : ChronicleServerTests() {
     @Test
     fun anUnknownZoneIdIsStoredAsGiven() {
         val enrolled = enrolled()
-        val event = event(enrolled).copy(timezone = "Mars/Olympus_Mons")
+        val event = event().copy(timezone = "Mars/Olympus_Mons")
 
         assertEquals(setOf(event.clientEventId), upload(enrolled, event).acceptedIds)
         assertEquals(setOf(event.timestamp.toInstant()), storedUsageTimestamps(enrolled.studyId, enrolled.participantId))
@@ -77,7 +77,7 @@ class UploadRowRejectionTest : ChronicleServerTests() {
     @Test
     fun aRowDefectCarriesTheRowLevelCode() {
         val enrolled = enrolled()
-        val event = event(enrolled)
+        val event = event()
 
         val refused = assertThrows(RhizomeRetrofitCallException::class.java) { upload(enrolled, event, event) }
         assertEquals(400, refused.code)

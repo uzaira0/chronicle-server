@@ -12,7 +12,7 @@ import com.geekbeast.configuration.postgres.PostgresFlavor
 import com.geekbeast.mappers.mappers.ObjectMappers
 import com.geekbeast.postgres.PostgresArrays
 import com.geekbeast.postgres.streams.BasePostgresIterable
-import com.geekbeast.postgres.streams.PreparedStatementHolderSupplier
+import com.openlattice.chronicle.storage.StorageLayout
 import com.openlattice.chronicle.converters.TimeUseDiaryPostgresDownloadWrapper
 import com.openlattice.chronicle.ids.HazelcastIdGenerationService
 import com.openlattice.chronicle.participants.ParticipantStats
@@ -41,6 +41,7 @@ import java.sql.Connection
 import java.sql.PreparedStatement
 import java.sql.ResultSet
 import java.sql.SQLException
+import java.time.DateTimeException
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.OffsetDateTime
@@ -48,6 +49,7 @@ import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
+import java.time.format.ResolverStyle
 import java.time.temporal.ChronoUnit
 import java.util.*
 
@@ -83,7 +85,7 @@ public open class TimeUseDiaryService(
             TimeUseDiaryQuestionCodes.BED_TIME_BEFORE_ACTIVITY_DAY, TimeUseDiaryQuestionCodes.WAKE_UP_TIME_AFTER_ACTIVITY_DAY,
             TimeUseDiaryQuestionCodes.TODAY_WAKEUP_TIME,
         )
-        private val formatter = DateTimeFormatter.ofPattern("HH:mm") //24-hour format
+        private val formatter = DateTimeFormatter.ofPattern("HH:mm").withResolverStyle(ResolverStyle.STRICT)
     }
 
     override fun submitTimeUseDiary(
@@ -94,6 +96,14 @@ public open class TimeUseDiaryService(
     ): UUID {
         ParticipantCollectionGate(connection).requireActive(studyId, participantId)
         require(responses.size <= 1_000) { "Time use diary submission too large: ${responses.size} entries (max 1,000)" }
+        // DayTime has one cell per activity start and question. Never silently replace an earlier answer.
+        val slots = mutableSetOf<Pair<OffsetDateTime, String>>()
+        for (answer in responses) {
+            val start = answer.startDateTime ?: continue
+            if (answer.code !in timeAnswers) {
+                require(slots.add(start to answer.code)) { "Repeated diary question for the same activity start" }
+            }
+        }
         val timeUseDiaryId = idGenerationService.getNextId()
         val submissionDate = OffsetDateTime.now()
         executeInsertTimeUseDiarySql(
@@ -201,9 +211,9 @@ public open class TimeUseDiaryService(
         try {
             val hds = storageResolver.getPlatformReadStorage(PostgresFlavor.VANILLA)
             val submissions = BasePostgresIterable(
-                PreparedStatementHolderSupplier(
-                    hds,
-                    getStudyTUDSubmissionsByDateSql
+                StreamingReadTransaction(
+                    hds, getStudyTUDSubmissionsByDateSql, 1024,
+                    modernSql = modernSubmissions(getStudyTUDSubmissionsByDateSql),
                 ) { ps ->
                     var index = 1
                     ps.setObject(index++, studyId)
@@ -247,11 +257,13 @@ public open class TimeUseDiaryService(
                 (studyService.getStudySettings(studyId)[StudySettingType.TimeUseDiary] as? TimeUseDiarySettings)
                     ?.timeZone?.let(ZoneId::of)
             }
+            val query = getTimeUseDiaryDayOrNightTimeDataSql(participantIds)
             val postgresIterable = BasePostgresIterable(
                 StreamingReadTransaction(
                     hds,
-                    getTimeUseDiaryDayOrNightTimeDataSql(participantIds),
+                    query,
                     1024,
+                    modernSql = modernSubmissions(query),
                     studyScope = storageResolver.studyReadScope(studyId),
                 ) { ps -> bindSubmissionWindow(ps, studyId, startDate, endDate, participantIds) }) { rs ->
                 when (downloadType) {
@@ -401,102 +413,52 @@ public open class TimeUseDiaryService(
         val submission = rs.getObject(SUBMISSION_DATE.name, OffsetDateTime::class.java)
         val activityDate = tudDiaryDay(responses, submission) { diaryZone }
 
-        val activityDayStartTime =
-            responsesByCode.getValue(TimeUseDiaryQuestionCodes.DAY_START_TIME).response.first() //HH:MM format
-        val activityDayEndTime = responsesByCode.getValue(TimeUseDiaryQuestionCodes.DAY_END_TIME).response.first()
-
-        //Attempt to read out bed time and wake up time
-        val bedTimeBeforeActivityDay =
-            responsesByCode[TimeUseDiaryQuestionCodes.BED_TIME_BEFORE_ACTIVITY_DAY]?.response?.first()
-        val wakeUpTimeAfterActivityDay =
-            responsesByCode[TimeUseDiaryQuestionCodes.WAKE_UP_TIME_AFTER_ACTIVITY_DAY]?.response?.first()
-
-        //This is the legacy wake up time and is only present in the original TUDs
-        val todayWakeUpTime = responsesByCode[TimeUseDiaryQuestionCodes.TODAY_WAKEUP_TIME]?.response?.first()
-
-        //Make sure we got a valid combination
-        check(
-            ((bedTimeBeforeActivityDay == null) && (wakeUpTimeAfterActivityDay == null) && (todayWakeUpTime != null))
-                    || ((bedTimeBeforeActivityDay != null) xor (wakeUpTimeAfterActivityDay != null))
-        ) {
-            "Either bed time before activity day or wake up time after activity day must be provided, but not both"
-        }
-
-        // New clients persist the selected occurrence of a repeated wall time. Older answers carry only HH:mm.
-        fun answerTime(day: LocalDate, rawTime: String, explicit: OffsetDateTime?): ZonedDateTime {
-            val local = day.atTime(LocalTime.parse(rawTime))
-            return explicit?.takeIf { it.toLocalDateTime() == local }?.toZonedDateTime() ?: local.atZone(diaryZone)
-        }
-        val activityDayStartDateTime = answerTime(activityDate, activityDayStartTime,
-            responsesByCode[TimeUseDiaryQuestionCodes.DAY_START_TIME]?.startDateTime)
-        val activityDayEndDateTime = answerTime(activityDate, activityDayEndTime,
-            responsesByCode[TimeUseDiaryQuestionCodes.DAY_END_TIME]?.endDateTime)
-        val bedTimeBeforeActivityDayDateTime = bedTimeBeforeActivityDay?.let {
-            val explicit = responsesByCode[TimeUseDiaryQuestionCodes.BED_TIME_BEFORE_ACTIVITY_DAY]?.startDateTime
-            val bedDay = if (explicit?.toLocalDate() == activityDate && explicit.isBefore(activityDayStartDateTime.toOffsetDateTime())) {
-                activityDate
-            } else {
-                activityDate.minusDays(1)
-            }
-            answerTime(bedDay, it, explicit)
-        }
-        val wakeUpTimeAfterActivityDayDateTime = wakeUpTimeAfterActivityDay?.let {
-            answerTime(activityDate.plusDays(1), it, responsesByCode[TimeUseDiaryQuestionCodes.WAKE_UP_TIME_AFTER_ACTIVITY_DAY]?.startDateTime)
-        }
-        val todayWakeUpDateTime = todayWakeUpTime?.let {
-            answerTime(activityDate.plusDays(1), it, responsesByCode[TimeUseDiaryQuestionCodes.TODAY_WAKEUP_TIME]?.startDateTime)
-        }
-
-        val sleepHoursMapping = if (todayWakeUpDateTime != null) {
-            mapOf(
-                TimeUseDiaryColumnTitles.WAKE_UP_TODAY to (todayWakeUpDateTime.toLocalTime()?.format(formatter) ?: ""),
-                TimeUseDiaryColumnTitles.SLEEP_HOURS to ChronoUnit.HOURS.between(
-                    activityDayEndDateTime,
-                    todayWakeUpDateTime
-                ),
-            )
-        } else {
-            if (bedTimeBeforeActivityDayDateTime != null) {
-                mapOf(
-                    TimeUseDiaryColumnTitles.BEDTIME_AFTER_ACTIVITY_DAY to (bedTimeBeforeActivityDayDateTime.toLocalTime()
-                        ?.format(formatter) ?: ""),
-                    TimeUseDiaryColumnTitles.SLEEP_HOURS to ChronoUnit.HOURS.between(
-                        bedTimeBeforeActivityDayDateTime,
-                        activityDayStartDateTime
-                    )
-                )
-            } else if (wakeUpTimeAfterActivityDayDateTime != null) {
-                mapOf(
-                    TimeUseDiaryColumnTitles.WAKE_UP_TIME_AFTER_ACTIVITY_DAY to (wakeUpTimeAfterActivityDayDateTime.toLocalTime()
-                        .format(formatter)),
-                    TimeUseDiaryColumnTitles.SLEEP_HOURS to ChronoUnit.HOURS.between(
-                        activityDayEndDateTime,
-                        wakeUpTimeAfterActivityDayDateTime
-                    )
-                )
-            } else {
-                error("This should never happen due null checks above, but is needed to make compiler happy.")
+        // Incomplete answers must not abort a streamed download or imply zero hours.
+        fun answerTime(code: String, days: Long = 0): ZonedDateTime? {
+            val answer = responses.singleOrNull { it.code == code } ?: return null
+            val raw = answer.response.singleOrNull() ?: return null
+            val explicit = if (code == TimeUseDiaryQuestionCodes.DAY_END_TIME) answer.endDateTime else answer.startDateTime
+            return try {
+                val local = activityDate.plusDays(days).atTime(LocalTime.parse(raw, formatter))
+                // Retain the selected occurrence of a repeated wall time.
+                explicit?.takeIf { it.toLocalDateTime() == local }?.toZonedDateTime() ?: local.atZone(diaryZone)
+            } catch (_: DateTimeException) {
+                null
             }
         }
+        val start = answerTime(TimeUseDiaryQuestionCodes.DAY_START_TIME)
+        val end = answerTime(TimeUseDiaryQuestionCodes.DAY_END_TIME)
+        val bedCode = TimeUseDiaryQuestionCodes.BED_TIME_BEFORE_ACTIVITY_DAY
+        val explicitBed = responsesByCode[bedCode]?.startDateTime
+        val sameDay = explicitBed != null && start != null && explicitBed.toLocalDate() == activityDate &&
+            explicitBed.isBefore(start.toOffsetDateTime())
+        val bed = answerTime(bedCode, if (sameDay) 0 else -1)
+        val wake = answerTime(TimeUseDiaryQuestionCodes.WAKE_UP_TIME_AFTER_ACTIVITY_DAY, 1)
+        val today = answerTime(TimeUseDiaryQuestionCodes.TODAY_WAKEUP_TIME, 1)
 
+        fun hours(first: ZonedDateTime?, last: ZonedDateTime?): Any =
+            if (first == null || last == null) "" else ChronoUnit.HOURS.between(first, last)
+
+        val alternatives = responses.count {
+            it.code == bedCode || it.code == TimeUseDiaryQuestionCodes.WAKE_UP_TIME_AFTER_ACTIVITY_DAY ||
+                it.code == TimeUseDiaryQuestionCodes.TODAY_WAKEUP_TIME
+        }
+        val sleep = when {
+            alternatives != 1 -> ""
+            bed != null -> hours(bed, start)
+            else -> hours(end, wake ?: today)
+        }
         val timeRangeMapping = mapOf(
-            TimeUseDiaryColumnTitles.WAKE_UP_YESTERDAY to activityDayStartDateTime.toLocalTime().format(formatter),
-            TimeUseDiaryColumnTitles.BED_TIME_YESTERDAY to activityDayEndDateTime.toLocalTime().format(formatter),
-            TimeUseDiaryColumnTitles.DAY_TIME_HOURS to ChronoUnit.HOURS.between(
-                activityDayStartDateTime,
-                activityDayEndDateTime
-            ),
-        ) + sleepHoursMapping
-
+            TimeUseDiaryColumnTitles.WAKE_UP_YESTERDAY to start?.format(formatter).orEmpty(),
+            TimeUseDiaryColumnTitles.BED_TIME_YESTERDAY to end?.format(formatter).orEmpty(),
+            TimeUseDiaryColumnTitles.BEDTIME_AFTER_ACTIVITY_DAY to bed?.format(formatter).orEmpty(),
+            TimeUseDiaryColumnTitles.WAKE_UP_TIME_AFTER_ACTIVITY_DAY to wake?.format(formatter).orEmpty(),
+            TimeUseDiaryColumnTitles.WAKE_UP_TODAY to today?.format(formatter).orEmpty(),
+            TimeUseDiaryColumnTitles.DAY_TIME_HOURS to hours(start, end),
+            TimeUseDiaryColumnTitles.SLEEP_HOURS to sleep,
+        )
         val additionalColumTitles =
-            TimeUseDiaryDownloadDataType.NightTime.downloadColumnTitles -
-                defaultColumnMapping.keys -
-                timeRangeMapping.keys -
-                if (todayWakeUpTime == null) {
-                    setOf(TimeUseDiaryColumnTitles.WAKE_UP_TODAY)
-                } else {
-                    setOf()
-                }
+            TimeUseDiaryDownloadDataType.NightTime.downloadColumnTitles - defaultColumnMapping.keys - timeRangeMapping.keys
 
         val additionalColumnMapping = additionalColumTitles.associateWith { title ->
             val code = TimeUseDiaryColumnTitles.columnTitleToQuestionCodeMap[title] ?: return@associateWith setOf("UNMAPPED")
@@ -534,7 +496,8 @@ public open class TimeUseDiaryService(
         startDate: OffsetDateTime,
         endDate: OffsetDateTime
     ): ResultSet {
-        val preparedStatement = connection.prepareStatement(getSubmissionsByDateSql)
+        val sql = if (StorageLayout.isModern(connection)) modernSubmissions(getSubmissionsByDateSql) else getSubmissionsByDateSql
+        val preparedStatement = connection.prepareStatement(sql)
         var index = 1
         preparedStatement.setObject(index++, studyId)
         preparedStatement.setString(index++, participantId)
@@ -542,6 +505,13 @@ public open class TimeUseDiaryService(
         preparedStatement.setObject(index, endDate)
         return preparedStatement.executeQuery()
     }
+
+    // Only raw submissions changed. Summaries and the row adapters still use submission_date.
+    private fun modernSubmissions(sql: String): String = sql.replace(
+        "FROM ${TIME_USE_DIARY_SUBMISSIONS.name}",
+        "FROM (SELECT submission_id, study_id, participant_id, submitted_at AS submission_date, submission " +
+            "FROM public.time_use_diary_submissions) AS diary",
+    )
 
     private fun getTimeUseDiaryDayOrNightTimeDataSql(
         participantIds: Set<String>?

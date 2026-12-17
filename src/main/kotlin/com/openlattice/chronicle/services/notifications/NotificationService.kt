@@ -232,7 +232,7 @@ public open class NotificationService(
             val recentRecipients = if (notifications.any { it.notificationType == compliance }) {
                 recentComplianceRecipients(connection, studyId)
             } else emptySet()
-            val queued = notifications.filter { notice ->
+            val queued = ComplianceDelivery.bind(connection, studyId, notifications).filter { notice ->
                 notice.notificationType != compliance || (notice.participantId to notice.destination) !in recentRecipients
             }
             insertNotifications(connection, queued, principal)

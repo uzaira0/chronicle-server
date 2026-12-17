@@ -24,7 +24,7 @@ class ExportFormContractTest {
 
     private val exports = listOf(
         Export("postGetQuestionnaireResponses", SurveyController::class, "postQuestionnaireResponses",
-            setOf("application/json", "text/csv")),
+            setOf("application/json", "text/csv", "text/x-yaml")),
         Export("postGetStudyTUDSubmissions", TimeUseDiaryController::class, "postStudyTUDSubmissions", setOf("text/csv")),
         Export("postGetParticipantsTudSubmissions", TimeUseDiaryController::class, "postParticipantsTudSubmissions",
             setOf("text/csv")),

@@ -27,8 +27,11 @@ internal class DatabaseErrorResponses(
                 else -> null
             }
         }.firstOrNull() ?: HttpStatus.INTERNAL_SERVER_ERROR
-        val headers = HttpHeaders()
-        if (status == HttpStatus.SERVICE_UNAVAILABLE) headers.set(HttpHeaders.RETRY_AFTER, "5")
-        return errors.response(req, errorId, ApiError(status.value(), status.reasonPhrase, status.reasonPhrase), headers)
+        val error = ApiError(status.value(), status.reasonPhrase, status.reasonPhrase)
+        if (status != HttpStatus.SERVICE_UNAVAILABLE) return errors.response(req, errorId, error)
+
+        val retryAfter = 5L
+        val headers = HttpHeaders().apply { set(HttpHeaders.RETRY_AFTER, retryAfter.toString()) }
+        return errors.response(req, errorId, error.copy(type = status.name, retryAfterSeconds = retryAfter), headers)
     }
 }

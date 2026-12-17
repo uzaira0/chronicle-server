@@ -501,8 +501,7 @@ class IosScreenTimeUsageEndToEndTest : ServerSweepTestFixture() {
         }
 
         fun send(participant: String, records: List<ScreenTimeUsageRecord>, schemaVersion: Int = 1): MockHttpServletResponse {
-            val envelope = ScreenTimeUsageEnvelope(schemaVersion = schemaVersion, randomDeviceId = sourceDevice,
-                studyId = study.toString(), participantId = participant, generatedAt = OffsetDateTime.now(), records = records)
+            val envelope = ScreenTimeUsageEnvelope(schemaVersion, OffsetDateTime.now(), records)
             return RLSRequestContext.withContext(participantScope) {
                 mvc.perform(post("/chronicle/v4/study/$study/participant/$participant/ios/screen-time")
                     .contextPath("/chronicle")

@@ -19,7 +19,7 @@ class IosScreenTimeExportCollapseTest {
     companion object {
         @ClassRule
         @JvmField
-        val postgres = ChronicleContractTestSchema.prodPostgresContainer("ios_screen_time_export_collapse")
+        val postgres = ChronicleContractTestSchema.legacyPostgresContainer("ios_screen_time_export_collapse")
 
         @BeforeClass
         @JvmStatic

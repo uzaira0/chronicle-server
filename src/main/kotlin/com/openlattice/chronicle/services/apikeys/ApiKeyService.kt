@@ -30,6 +30,7 @@ import com.openlattice.chronicle.storage.PostgresColumns.Companion.KEY_PREFIX
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.LAST_USED_AT
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.NAME
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.REVOKED
+import com.openlattice.chronicle.storage.prepareCredentialStatement
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.SCOPE
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.STUDY_ID
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.USAGE_COUNT
@@ -222,7 +223,7 @@ public open class ApiKeyService(
                 WHERE study_id = ? AND participant_id = ? AND form_kind = 'ENROLLMENT'
                   AND enrollment_attempt_id = ? AND enrollment_random_device_id = ?
                   AND enrollment_proposed_key_hash = ? AND revoked_at IS NULL
-                  AND enrollment_replay_expires_at > now()
+                  AND isfinite(enrollment_replay_expires_at) AND enrollment_replay_expires_at > now()
             )
         """.trimIndent()
 
@@ -335,7 +336,7 @@ public open class ApiKeyService(
         val keys = mutableListOf<ApiKeyInfo>()
         storageResolver.getPlatformStorage().connection.use { connection ->
             val sql = if (participantId == null) LIST_API_KEYS_SQL else LIST_ENROLLED_DEVICE_KEYS_SQL
-            connection.prepareStatement(sql).use { ps ->
+            connection.prepareCredentialStatement(sql).use { ps ->
                 ps.setObject(1, studyId)
                 val limitParameter = if (participantId == null) 2 else 3
                 if (participantId != null) ps.setString(2, participantId)
@@ -352,7 +353,7 @@ public open class ApiKeyService(
 
     public open fun getApiKey(studyId: UUID, keyId: UUID): ApiKeyInfo? =
         storageResolver.getPlatformStorage().connection.use { connection ->
-            connection.prepareStatement("$SELECT_API_KEYS_SQL AND ${KEY_ID.name} = ?").use { statement ->
+            connection.prepareCredentialStatement("$SELECT_API_KEYS_SQL AND ${KEY_ID.name} = ?").use { statement ->
                 statement.setObject(1, studyId)
                 statement.setObject(2, keyId)
                 statement.executeQuery().use(::firstApiKeyInfo)
@@ -361,7 +362,7 @@ public open class ApiKeyService(
 
     public open fun revokeApiKey(studyId: UUID, keyId: UUID, userId: String) {
         fun mobileKeyForEnd(connection: Connection): ApiKeyInfo? =
-            connection.prepareStatement(SELECT_MOBILE_KEY_FOR_END_SQL).use {
+            connection.prepareCredentialStatement(SELECT_MOBILE_KEY_FOR_END_SQL).use {
                 it.setObject(1, studyId)
                 it.setObject(2, keyId)
                 it.executeQuery().use(::firstApiKeyInfo)
@@ -381,7 +382,7 @@ public open class ApiKeyService(
                             )
                         }
                     }
-                    conn.prepareStatement(REVOKE_API_KEY_SQL).use { ps ->
+                    conn.prepareCredentialStatement(REVOKE_API_KEY_SQL).use { ps ->
                         ps.setObject(1, keyId)
                         ps.setObject(2, studyId)
                         val updated = ps.executeUpdate()
@@ -416,7 +417,7 @@ public open class ApiKeyService(
             AuditedTransactionBuilder<ApiKeyCreateResponse>(connection, auditingManager)
                 .transaction { conn ->
                     PinnedPlatformConnection.pinning(storage, conn) {
-                        val existing = conn.prepareStatement(LOCK_API_KEY_FOR_ROTATION_SQL).use { statement ->
+                        val existing = conn.prepareCredentialStatement(LOCK_API_KEY_FOR_ROTATION_SQL).use { statement ->
                             statement.setObject(1, studyId)
                             statement.setObject(2, keyId)
                             statement.executeQuery().use { rows ->
@@ -448,7 +449,7 @@ public open class ApiKeyService(
                 // The sliding predicate reads the enrollment row itself, past the deletion-quarantine
                 // RLS policy, so a collected-data purge does not freeze a live participant's key.
                 RLSConnectionCustomizer.setDeletionWorkerContext(connection, transactionLocal = false)
-                connection.prepareStatement(LOOKUP_AND_TOUCH_SQL).use { ps ->
+                connection.prepareCredentialStatement(LOOKUP_AND_TOUCH_SQL).use { ps ->
                     ps.setString(1, hash)
                     val rs = ps.executeQuery()
                     if (rs.next()) {
@@ -472,7 +473,7 @@ public open class ApiKeyService(
         val hash = hashKey(rawKey)
         storageResolver.getPlatformStorage().connection.use { connection ->
             return RLSConnectionCustomizer.withAdminContext(connection) {
-                connection.prepareStatement(FIND_LIVE_KEY_SQL).use { ps ->
+                connection.prepareCredentialStatement(FIND_LIVE_KEY_SQL).use { ps ->
                     ps.setString(1, hash)
                     ps.executeQuery().use { rs -> if (rs.next()) mapApiKeyInfo(rs) else null }
                 }
@@ -505,7 +506,7 @@ public open class ApiKeyService(
         val hash = hashKey(rawKey)
         storageResolver.getPlatformStorage().connection.use { connection ->
             return RLSConnectionCustomizer.withAdminContext(connection) {
-                connection.prepareStatement(LOOKUP_WITHDRAWAL_KEY_SQL).use { ps ->
+                connection.prepareCredentialStatement(LOOKUP_WITHDRAWAL_KEY_SQL).use { ps ->
                     ps.setObject(1, requestId)
                     ps.setString(2, hash)
                     ps.executeQuery().use { rs ->
@@ -721,7 +722,7 @@ public open class ApiKeyService(
         studyId: UUID,
         participantId: String,
         randomDeviceId: UUID,
-    ): StoredMobileApiKey? = connection.prepareStatement(FIND_MOBILE_API_KEY_SQL).use { statement ->
+    ): StoredMobileApiKey? = connection.prepareCredentialStatement(FIND_MOBILE_API_KEY_SQL).use { statement ->
         statement.setObject(1, studyId)
         statement.setString(2, participantId)
         statement.setObject(3, randomDeviceId)
@@ -745,7 +746,7 @@ public open class ApiKeyService(
     ): MobileKeyInstallation {
         val prefix = proposedApiKey.substringAfter("ck_").substringBefore('_')
         var revokedCount = 0
-        connection.prepareStatement(REVOKE_PRIOR_MOBILE_KEYS_SQL).use { statement ->
+        connection.prepareCredentialStatement(REVOKE_PRIOR_MOBILE_KEYS_SQL).use { statement ->
             statement.setObject(1, studyId)
             statement.setString(2, participantId)
             statement.setObject(3, randomDeviceId)
@@ -863,7 +864,7 @@ public data class MobileWithdrawalIntent(
 
 internal object MobileWithdrawalRequestIds {
     private val canonicalUuid = Regex(
-        "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
     )
 
     fun parse(value: String?): UUID? = value

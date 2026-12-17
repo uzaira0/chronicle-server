@@ -1,5 +1,6 @@
 package com.openlattice.chronicle.study
 
+import com.openlattice.chronicle.UsageEnrollmentFixtures.EnrollmentDevice
 import com.openlattice.chronicle.collection.AndroidCollectionSection
 import com.openlattice.chronicle.collection.AndroidFlavour
 import com.openlattice.chronicle.collection.AndroidCollectionAcknowledgment
@@ -61,7 +62,7 @@ class ConsentCaptureAuthorizationTest : ChronicleServerTests() {
         val studyId: UUID = sibling?.studyId
             ?: studyApi.createStudy(Study(title = "consent by integers", contact = "test@openlattice.com"))
         val participant: Participant = sibling?.participant ?: TestDataFactory.participant()
-        val device = TestDataFactory.androidDevice()
+        val device = EnrollmentDevice()
         private var prepared = sibling != null
         private var enrolled: UsageEnrollmentFixtures.UsageEnrollmentFixture? = null
         val enrollment get() = checkNotNull(enrolled) { "enroll() runs first" }
@@ -117,9 +118,9 @@ class ConsentCaptureAuthorizationTest : ChronicleServerTests() {
                 acknowledgment)
         }
 
-        fun usage(activityClass: String?): ChronicleUsageEvent = (TestDataFactory.chronicleUsageEvents(studyId,
-            participant.participantId, count = 1).single() as ChronicleUsageEvent)
-            .copy(timestamp = now(), activityClass = activityClass, clientEventId = UUID.randomUUID())
+        fun usage(activityClass: String?): ChronicleUsageEvent =
+            (TestDataFactory.chronicleUsageEvents(count = 1).single() as ChronicleUsageEvent)
+                .copy(timestamp = now(), activityClass = activityClass, clientEventId = UUID.randomUUID())
 
         /** One device lifecycle row per Android lifecycle broadcast, each with its state in the activity class. */
         fun lifecycle(): List<ChronicleUsageEvent> = lifecycleStates.map { (interaction, state) ->

@@ -208,7 +208,7 @@ class JsonArrayRowLimitMvcTest {
     }
 
     @Test fun delegatingChronicleDataIsBoundedBeforeItsRealUsageConstructors() {
-        val row = mapper.writeValueAsString(ChronicleUsageEvent(studyId, "probe", "example.app", "Move to Foreground",
+        val row = mapper.writeValueAsString(ChronicleUsageEvent("example.app", "Move to Foreground",
             timestamp = OffsetDateTime.parse("2026-11-01T00:00:00Z"), timezone = "UTC", user = "", applicationLabel = "app"))
         val oversized = rows(MAX_UPLOAD_ROWS + 1, row)
         val control = mapper.readValue(oversized, ChronicleData::class.java)

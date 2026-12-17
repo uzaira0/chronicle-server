@@ -118,30 +118,17 @@ internal object PayloadFixtureContext {
         seedStudiesAndParticipants()
     }
 
-    /**
-     * Seeds the prerequisite study + participant rows for every scope the suite
-     * ingests into: the shared study with one participant per family, plus the
-     * study/participant each screen-time fixture itself carries (both schemas share the study).
-     */
     private fun seedStudiesAndParticipants() {
-        val iosEnvelopes = listOf("screen-time-usage", "screen-time-usage-v2").map { mapper.readTree(validFixture(it)) }
-
         storageResolver.getBootstrapStorage().connection.use { conn ->
             conn.prepareStatement(
                 "INSERT INTO studies (study_id, title, settings) VALUES (?, ?, ?::jsonb) ON CONFLICT DO NOTHING",
             ).use { ps ->
-                for ((studyId, title) in listOf(
-                    SHARED_STUDY_ID to "Fixture Ingestion Study",
-                    UUID.fromString(iosEnvelopes[0].path("studyId").asText()) to "Screen Time Fixture Study",
-                )) {
-                    ps.setObject(1, studyId)
-                    ps.setString(2, title)
-                    ps.setString(3, mapper.writeValueAsString(StudySettings(mapOf(
-                        StudySettingType.DataCollection to CollectionSettings.defaults(),
-                    ))))
-                    ps.addBatch()
-                }
-                ps.executeBatch()
+                ps.setObject(1, SHARED_STUDY_ID)
+                ps.setString(2, "Fixture Ingestion Study")
+                ps.setString(3, mapper.writeValueAsString(StudySettings(mapOf(
+                    StudySettingType.DataCollection to CollectionSettings.defaults(),
+                ))))
+                ps.executeUpdate()
             }
             conn.prepareStatement(
                 """
@@ -149,14 +136,9 @@ internal object PayloadFixtureContext {
                 VALUES (?, ?, ?, 'ENROLLED') ON CONFLICT DO NOTHING
                 """.trimIndent(),
             ).use { ps ->
-                val participants =
-                    environment().registryFamilies.keys.map { SHARED_STUDY_ID to participantFor(it) } +
-                        iosEnvelopes.map { envelope ->
-                            UUID.fromString(envelope.path("studyId").asText()) to envelope.path("participantId").asText()
-                        }
-                for ((studyId, participantId) in participants) {
-                    ps.setObject(1, studyId)
-                    ps.setString(2, participantId)
+                for (family in families) {
+                    ps.setObject(1, SHARED_STUDY_ID)
+                    ps.setString(2, participantFor(family.family))
                     ps.setObject(3, seedCandidate(conn))
                     ps.addBatch()
                 }

@@ -22,7 +22,14 @@ internal fun stubUploadReceiptTime(connection: Connection, receivedAt: OffsetDat
         .thenReturn(Mockito.mock(java.sql.Array::class.java))
 }
 
+internal fun stubLegacyDatabase(connection: Connection) {
+    val metadata = Mockito.mock(java.sql.DatabaseMetaData::class.java)
+    Mockito.`when`(metadata.databaseMajorVersion).thenReturn(18)
+    Mockito.`when`(connection.metaData).thenReturn(metadata)
+}
+
 internal fun stubOpenCollection(connection: Connection) {
+    stubLegacyDatabase(connection)
     val rows = Mockito.mock(ResultSet::class.java)
     val statement = Mockito.mock(PreparedStatement::class.java)
     Mockito.`when`(rows.next()).thenReturn(true)
@@ -43,6 +50,7 @@ internal fun stubNoClosedCaptureWindows(rows: ResultSet) {
 }
 
 internal fun stubNoPurgeCutoff(connection: Connection) {
+    stubLegacyDatabase(connection)
     val rows = Mockito.mock(ResultSet::class.java)
     val statement = Mockito.mock(PreparedStatement::class.java)
     Mockito.`when`(statement.executeQuery()).thenReturn(rows)

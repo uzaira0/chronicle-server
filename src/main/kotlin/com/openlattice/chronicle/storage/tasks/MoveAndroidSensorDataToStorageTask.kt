@@ -12,6 +12,7 @@ import com.openlattice.chronicle.android.AndroidSensorSample
 import com.openlattice.chronicle.observability.ChronicleMetrics
 import com.openlattice.chronicle.services.upload.UploadType
 import com.openlattice.chronicle.storage.AndroidSensorDataWriter
+import com.openlattice.chronicle.storage.StorageLayout
 import com.openlattice.chronicle.storage.DeletionTableLockOrder
 import com.openlattice.chronicle.storage.ChroniclePostgresTables
 import com.openlattice.chronicle.storage.ChroniclePostgresTables.Companion.UPLOAD_BUFFER
@@ -88,6 +89,7 @@ public open class MoveAndroidSensorDataToStorageTask : HazelcastFixedRateTask<Mo
     private fun moveToStorage(): MoveResult {
         val deps = getDependency()
         return deps.storageResolver.getPlatformStorage().connection.use { platform ->
+            if (StorageLayout.isModern(platform)) return MoveResult(0, 0)
             platform.withTransaction {
                 val fencedStudies = DeletionTableLockOrder.lockDrain(platform, "android_sensor_data")
                 logger.info("Moving android sensor data from upload buffer to storage.")

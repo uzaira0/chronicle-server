@@ -19,6 +19,8 @@
 package com.openlattice.chronicle.pods.servlet
 
 import com.fasterxml.jackson.databind.ObjectMapper
+import com.openlattice.chronicle.audit.DownloadAuditInterceptor
+import com.openlattice.chronicle.collection.BatterySample
 import com.openlattice.chronicle.configuration.RateLimitFilter
 import com.openlattice.chronicle.configuration.CookiePolicy
 import com.openlattice.chronicle.constants.CustomMediaType
@@ -30,6 +32,7 @@ import com.openlattice.chronicle.controllers.ExportController
 import com.openlattice.chronicle.controllers.NotificationController
 import com.openlattice.chronicle.controllers.PrincipalDirectoryController
 import com.openlattice.chronicle.controllers.StudyController
+import com.openlattice.chronicle.controllers.StudyV4Controller
 import com.openlattice.chronicle.controllers.TestHookController
 import com.openlattice.chronicle.converters.PostgresDownloadCsvHttpMessageConverter
 import com.openlattice.chronicle.converters.PostgresDownloadJsonHttpMessageConverter
@@ -57,6 +60,7 @@ import org.springframework.validation.beanvalidation.LocalValidatorFactoryBean
 import org.springframework.web.bind.annotation.RestControllerAdvice
 import org.springframework.web.servlet.LocaleResolver
 import org.springframework.web.servlet.config.annotation.ContentNegotiationConfigurer
+import org.springframework.web.servlet.config.annotation.InterceptorRegistry
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurationSupport
 import org.springframework.web.servlet.i18n.AcceptHeaderLocaleResolver
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping
@@ -88,6 +92,11 @@ import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandl
 public open class ChronicleServerMvcPod(
     private val defaultObjectMapper: ObjectMapper,
 ) : WebMvcConfigurationSupport() {
+
+    override fun addInterceptors(registry: InterceptorRegistry) {
+        super.addInterceptors(registry)
+        registry.addInterceptor(DownloadAuditInterceptor)
+    }
 
     // Jackson 2 converters deprecated in Spring 7; Jackson 3 migration tracked separately
     @Suppress("DEPRECATION")
@@ -125,6 +134,23 @@ public open class ChronicleServerMvcPod(
     }
 
     override fun getValidator(): Validator = controllerValidator()
+
+    // Warm the MVC validator before concurrent uploads discover the controller and its proxy.
+    @Bean
+    public open fun uploadValidationMetadata(
+        @Qualifier("mvcValidator") validator: Validator,
+        controller: StudyV4Controller?,
+    ): SmartInitializingSingleton = SmartInitializingSingleton {
+        val mvc = validator as jakarta.validation.Validator
+        mvc.getConstraintsForClass(StudyV4Controller::class.java)
+        if (controller != null && controller.javaClass != StudyV4Controller::class.java) {
+            mvc.getConstraintsForClass(controller.javaClass)
+        }
+        // @Valid visits Jackson's concrete list and Hibernate caches each superclass separately.
+        generateSequence<Class<*>>(ArrayList::class.java) { it.superclass }
+            .forEach { mvc.getConstraintsForClass(it) }
+        mvc.getConstraintsForClass(BatterySample::class.java)
+    }
 
     /** Exposes the message table used by [Messages] as the context's `messageSource`. */
     @Bean

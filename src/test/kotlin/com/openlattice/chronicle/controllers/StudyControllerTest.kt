@@ -1,5 +1,6 @@
 package com.openlattice.chronicle.controllers
 
+import com.openlattice.chronicle.services.upload.BatteryRequestRejected
 import com.openlattice.chronicle.collection.AndroidFlavour
 import com.openlattice.chronicle.collection.AndroidCollectionAcknowledgment
 import com.openlattice.chronicle.collection.IosCollectionSection
@@ -16,6 +17,8 @@ import com.openlattice.chronicle.study.ParticipantDataType
 import com.openlattice.chronicle.services.studies.CollectionUploadAuthorization
 import com.openlattice.chronicle.collection.HealthConnectRecordType
 import com.openlattice.chronicle.services.studies.CollectionUploadRequest
+import com.openlattice.chronicle.collection.CollectionPlatform
+import com.openlattice.chronicle.services.studies.RecordedAcknowledgment
 import com.openlattice.chronicle.services.studies.AuthorizedHealthScope
 import com.openlattice.chronicle.services.upload.stubNoPurgeCutoff
 import com.openlattice.chronicle.services.upload.stubOpenCollection
@@ -61,6 +64,7 @@ import com.openlattice.chronicle.collection.CollectionCadence
 import com.openlattice.chronicle.candidates.Candidate
 import com.openlattice.chronicle.data.HardStop
 import com.openlattice.chronicle.data.MobileParticipationStatus
+import com.openlattice.chronicle.data.PurgeCutoff
 import com.openlattice.chronicle.data.ParticipationStatus
 import com.openlattice.chronicle.util.RandomDeviceIdUtils
 import com.openlattice.chronicle.auditing.AuditObservation
@@ -80,6 +84,7 @@ import com.openlattice.chronicle.apikey.ApiKeyScope
 import com.openlattice.chronicle.authorization.Permission
 import com.openlattice.chronicle.services.delete.DataDeletionOrchestrator
 import com.openlattice.chronicle.services.studies.ParticipantCollectionAcknowledgmentService
+import com.openlattice.chronicle.services.studies.ReceiptAuthorityUnavailable
 import com.openlattice.chronicle.services.studies.StudyLifecycleService
 import com.openlattice.chronicle.services.studies.StudyService
 import com.openlattice.chronicle.services.studies.StudySettingsAuditService
@@ -140,7 +145,9 @@ import java.sql.PreparedStatement
 import java.sql.ResultSet
 import java.util.*
 
-internal abstract class StudyControllerFixture {
+internal abstract class StudyControllerFixture(
+    private val decisions: ParticipantCollectionAcknowledgmentService? = null,
+) {
     protected val hazelcastInstance = Mockito.mock(HazelcastInstance::class.java)
     protected val storageResolver = Mockito.mock(StorageResolver::class.java)
     protected val idGenerationService = Mockito.mock(HazelcastIdGenerationService::class.java)
@@ -195,6 +202,7 @@ internal abstract class StudyControllerFixture {
         val mockMap = Mockito.mock(IMap::class.java) as IMap<UUID, Study>
         Mockito.`when`(hazelcastInstance.getMap<UUID, Study>(HazelcastMap.STUDIES.name)).thenReturn(mockMap)
 
+        Mockito.`when`(storageResolver.getPlatformStorage()).thenReturn(Mockito.mock(HikariDataSource::class.java))
         stubUploadAuthorization { modules -> CollectionUploadAuthorization(modules, emptySet(), 1, emptySet()) }
 
         Mockito.doAnswer { invocation ->
@@ -219,7 +227,7 @@ internal abstract class StudyControllerFixture {
             appDataUploadService, downloadService,
             enrollmentManager, authorizationManager, auditingManager,
             auditService, studySettingsAuditService,
-            participantCollectionAcknowledgmentService, studySettingsNotificationService,
+            decisions ?: participantCollectionAcknowledgmentService, studySettingsNotificationService,
             apiKeyService, dataDeletionOrchestrator, studyLifecycleService, webhookService,
             enrollmentManifestService,
         )
@@ -256,6 +264,17 @@ internal abstract class StudyControllerFixture {
 }
 
 internal class StudyControllerTest : StudyControllerFixture() {
+
+    @Test
+    fun iosBatteryProtobufRequiresBothHeadersBeforeIngest() {
+        for ((version, seq) in listOf(null to 7L, 4 to null, 0 to 7L, 4 to -1L)) {
+            val error = assertThrows(BatteryRequestRejected::class.java) {
+                controller.uploadIosBatteryProtobufV4(UUID.randomUUID(), "fixture", "test", byteArrayOf(), version, seq)
+            }
+            assertEquals("UPLOAD_EVIDENCE_MISSING", error.code)
+        }
+    }
+
     @Test
     fun testMobileUploadsRejectInactiveParticipationStatusesWithoutWritingData() {
         val studyId = UUID.randomUUID()
@@ -317,6 +336,7 @@ internal class StudyControllerTest : StudyControllerFixture() {
         )
 
         // The sensor receipt reads the erasure cutoff itself before its service stores the rows; nothing was erased.
+        com.openlattice.chronicle.services.upload.stubLegacyDatabase(connection)
         val noErasure = Mockito.mock(java.sql.PreparedStatement::class.java)
         Mockito.`when`(connection.prepareStatement(com.openlattice.chronicle.storage.ParticipantPurgeCutoff.LOAD_QUERY))
             .thenReturn(noErasure)
@@ -464,9 +484,6 @@ internal class StudyControllerTest : StudyControllerFixture() {
     ): List<Pair<String, () -> Unit>> {
         val timestamp = capturedAt ?: OffsetDateTime.MIN
         val screenTimeEnvelope = ScreenTimeUsageEnvelope(
-            randomDeviceId = sourceRandomDeviceId,
-            studyId = studyId.toString(),
-            participantId = participantId,
             generatedAt = timestamp,
             records = if (capturedAt == null) emptyList() else listOf(ScreenTimeUsageRecord(
                 id = UUID.randomUUID(), rowKind = ScreenTimeUsageRowKind.application, capturedAt = timestamp,
@@ -477,8 +494,6 @@ internal class StudyControllerTest : StudyControllerFixture() {
         val androidUsageData = ChronicleData(
             if (capturedAt == null) emptyList() else listOf(
                 ChronicleUsageEvent(
-                    studyId = studyId,
-                    participantId = participantId,
                     appPackageName = "com.example.app",
                     interactionType = "Move to Foreground",
                     timestamp = timestamp,
@@ -646,6 +661,7 @@ internal class StudyAdministrationControllerTest : StudyControllerFixture() {
         val studyId = UUID.randomUUID()
         val pool = Mockito.mock(HikariDataSource::class.java)
         val connection = Mockito.mock(Connection::class.java)
+        com.openlattice.chronicle.services.upload.stubLegacyDatabase(connection)
         val statement = Mockito.mock(PreparedStatement::class.java)
         val rows = Mockito.mock(ResultSet::class.java)
         Mockito.`when`(storageResolver.getPlatformStorage()).thenReturn(pool)
@@ -988,6 +1004,7 @@ internal class StudyAdministrationControllerTest : StudyControllerFixture() {
     fun testDetailsOnlyUpdateAdvancesSettingsRevision() {
         val service = Mockito.mock(StudyService::class.java, Mockito.CALLS_REAL_METHODS)
         val connection = Mockito.mock(Connection::class.java)
+        com.openlattice.chronicle.services.upload.stubLegacyDatabase(connection)
         val update = Mockito.mock(PreparedStatement::class.java)
         val bump = Mockito.mock(PreparedStatement::class.java)
         val revision = Mockito.mock(ResultSet::class.java)
@@ -1108,7 +1125,6 @@ internal class StudyEnrollmentControllerTest : StudyControllerFixture() {
                 osVersion = "15",
                 sdkVersion = "35",
                 product = "test-product",
-                randomDeviceId = sourceRandomDeviceId,
             ),
         )
     }
@@ -1138,9 +1154,12 @@ internal class StudyEnrollmentControllerTest : StudyControllerFixture() {
                 fixture.sourceDevice,
             ),
         ).thenReturn(fixture.randomDeviceId)
-        Mockito.`when`(enrollmentService.getDeviceCollectionStatus(fixture.studyId, fixture.participantId)).thenReturn(
+        val keyId = UUID.randomUUID()
+        Mockito.`when`(response.keyId).thenReturn(keyId)
+        Mockito.`when`(enrollmentService.getDeviceCollectionStatus(fixture.studyId, fixture.participantId, keyId)).thenReturn(
             MobileParticipationStatus(
                 ParticipationStatus.ENROLLED, fixture.hardStoppedAt.plusDays(1), hardStop = HardStop(2, fixture.hardStoppedAt),
+                purgeCutoff = PurgeCutoff(fixture.studyId, fixture.hardStoppedAt.minusDays(1)),
             ),
         )
         Mockito.`when`(response.rawKey).thenReturn(fixture.proposedApiKey)
@@ -1178,6 +1197,7 @@ internal class StudyEnrollmentControllerTest : StudyControllerFixture() {
         assertEquals(fixture.randomDeviceId, response.chronicleId)
         assertEquals(fixture.proposedApiKey, response.apiKey)
         assertEquals(2L, response.hardStopGeneration)
+        assertEquals(PurgeCutoff(fixture.studyId, fixture.hardStoppedAt.minusDays(1)), response.purgeCutoff)
         Mockito.inOrder(enrollmentManifestService, enrollmentService).apply {
             verify(enrollmentManifestService).authorizeEnrollmentAttempt(
                 fixture.studyId,
@@ -1206,8 +1226,15 @@ internal class StudyEnrollmentControllerTest : StudyControllerFixture() {
     }
 
     @Test
-    fun `lost response replay converges on the same device and proposed key`() {
-        val fixture = replayEnrollmentFixture()
+    fun `short installation ids leave unrelated model names and versions intact`() {
+        val metadata = replayEnrollmentFixture().sourceDevice.copy(device = "1", model = "Pixel 10", osVersion = "15")
+        assertEquals(metadata.copy(device = "unknown"), metadata.enrollmentMetadata("1"))
+    }
+
+    @Test
+    fun `lost APK 102 response replays with sanitized metadata and the same proposed key`() {
+        val original = replayEnrollmentFixture()
+        val fixture = original.copy(sourceDevice = original.sourceDevice.copy(device = "unknown"))
         val apiKeyResponse = stubBoundEnrollment(fixture)
         Mockito.`when`(
             apiKeyService.installMobileApiKey(
@@ -1219,7 +1246,7 @@ internal class StudyEnrollmentControllerTest : StudyControllerFixture() {
             ),
         ).thenReturn(apiKeyResponse)
 
-        val first = enroll(fixture)
+        val first = enroll(original.copy(sourceDevice = original.sourceDevice.copy(device = original.sourceRandomDeviceId)))
         val replay = enroll(fixture)
 
         assertEquals(fixture.randomDeviceId, first.chronicleId)
@@ -1326,6 +1353,122 @@ internal class StudyEnrollmentControllerTest : StudyControllerFixture() {
     }
 
     @Test
+    fun restoreOnlyUsesTheBoundParticipantCredentialAndAnEnrolledDevice() {
+        val study = UUID.randomUUID()
+        val participant = "p-123"
+        val source = "dev-1"
+        val device = RandomDeviceIdUtils.deriveRandomDeviceId(study, participant, source)
+        val key = UUID.randomUUID()
+        val proof = DecisionRestore(7, 42L, "v1." + "A".repeat(40))
+        val service = participantCollectionAcknowledgmentService
+        val platform = CollectionPlatform.android
+        Mockito.`when`(studyService.getStudyId(study)).thenReturn(study)
+        fun restore(body: DecisionRestore = proof) = controller.restoreCollectionDecision(
+            study, participant, source, platform, body,
+        )
+        fun authenticate(deviceId: UUID) {
+            SecurityContextHolder.getContext().authentication = ApiKeyAuthenticationToken(
+                principal = "apikey:$key", keyId = key, studyId = study, participantId = participant,
+                randomDeviceId = deviceId, scope = ApiKeyScope.WRITE, authorities = emptyList(),
+            )
+        }
+        fun rejected(status: HttpStatus, body: DecisionRestore = proof) {
+            val error = assertThrows(ResponseStatusException::class.java) { restore(body) }
+            assertEquals(status, error.statusCode)
+        }
+        SecurityContextHolder.clearContext()
+        rejected(HttpStatus.UNAUTHORIZED)
+        authenticate(UUID.randomUUID())
+        rejected(HttpStatus.FORBIDDEN)
+        authenticate(device)
+        Mockito.`when`(enrollmentManager.getDeviceParticipationStatus(study, participant))
+            .thenReturn(ParticipationStatus.NOT_ENROLLED)
+        rejected(HttpStatus.FORBIDDEN)
+        Mockito.`when`(enrollmentManager.getDeviceParticipationStatus(study, participant))
+            .thenReturn(ParticipationStatus.ENROLLED)
+        rejected(HttpStatus.FORBIDDEN)
+        Mockito.`when`(enrollmentManager.isKnownDatasource(study, participant, device)).thenReturn(true)
+        rejected(HttpStatus.BAD_REQUEST, DecisionRestore(0, 42L, proof.receipt))
+        rejected(HttpStatus.BAD_REQUEST, DecisionRestore(7, 0L, proof.receipt))
+        verify(service, never()).restoreDecision(kAny(), kAnyString(), kAny(), kAny())
+        val entry = CollectionAcknowledgmentEntry(
+            studyId = study, participantId = participant, sourceRandomDeviceId = source,
+            platform = platform, build = AndroidFlavour.research.name, acknowledgedSources = emptySet(),
+            declinedSources = setOf(AndroidCollectionSource.BATTERY), acknowledgedAt = OffsetDateTime.now(),
+            settingsVersion = 7, decisionSeq = 42L,
+        )
+        val request = CollectionUploadRequest(study, participant, device, 7, 42L, key)
+        Mockito.`when`(service.restoreDecision(kEq(request), kEq(proof.receipt), kEq(platform), kAny()))
+            .thenReturn(RecordedAcknowledgment(entry, null, null))
+        val reply = restore()
+        assertEquals("Restored collection acknowledgment ${entry.id}", reply.msg)
+        assertEquals(7, reply.settingsVersion)
+        assertEquals(42L, reply.decisionSeq)
+        assertEquals(null, reply.receipt)
+        verify(service).restoreDecision(kEq(request), kEq(proof.receipt), kEq(platform), kAny())
+        verify(service, never()).recordAcknowledgment(kAny(), kAnyString(), kAnyString(), kAny(), kAny())
+        verify(service, never()).recordDecision(kAny(), kAnyString(), kAnyString(), kAny(), kAny(), kEq(true), kAny())
+    }
+
+    @Test
+    fun testReportCollectionAcknowledgmentOptInUsesOnlyTheRecordedDecision() {
+        val studyId = UUID.randomUUID()
+        val participantId = "p-123"
+        val sourceRandomDeviceId = "dev-1"
+        val randomDeviceId = RandomDeviceIdUtils.deriveRandomDeviceId(studyId, participantId, sourceRandomDeviceId)
+        val apiKeyId = UUID.randomUUID()
+        Mockito.`when`(studyService.getStudyId(studyId)).thenReturn(studyId)
+        Mockito.`when`(enrollmentManager.getDeviceParticipationStatus(studyId, participantId))
+            .thenReturn(ParticipationStatus.ENROLLED)
+        Mockito.`when`(enrollmentManager.isKnownDatasource(studyId, participantId, randomDeviceId)).thenReturn(true)
+        Mockito.`when`(
+            participantCollectionAcknowledgmentService.isCollectionHalted(studyId, participantId, randomDeviceId, beforeUpload = true),
+        ).thenReturn(true)
+        val ack = AndroidCollectionAcknowledgment(flavour = AndroidFlavour.research,
+            acknowledgedSources = setOf(AndroidCollectionSource.SENSOR_ACCELEROMETER),
+            acknowledgedAt = OffsetDateTime.now(),
+            appVersion = "1.0",
+            settingsVersion = 7,
+            disclosureVersion = "consent-2026-08-17",
+            manifestDigest = "a".repeat(64),
+        )
+        SecurityContextHolder.getContext().setAuthentication(ApiKeyAuthenticationToken(
+            principal = "apikey:$apiKeyId",
+            keyId = apiKeyId,
+            studyId = studyId,
+            participantId = participantId,
+            randomDeviceId = randomDeviceId,
+            scope = ApiKeyScope.WRITE,
+            authorities = emptyList(),
+        ))
+        val entry = CollectionAcknowledgmentEntry(
+            studyId = studyId, participantId = participantId, sourceRandomDeviceId = sourceRandomDeviceId,
+            platform = ack.platform, build = ack.buildName, acknowledgedSources = ack.acknowledgedSources,
+            acknowledgedAt = ack.acknowledgedAt, settingsVersion = 7, decisionSeq = 42L,
+        )
+        val service = participantCollectionAcknowledgmentService
+        val mapper = com.openlattice.chronicle.configuration.JacksonSecurityConfig().secureObjectMapper()
+        for (token in listOf("v1.example", null)) {
+            Mockito.`when`(service.recordDecision(
+                kEq(studyId), kEq(participantId), kEq(sourceRandomDeviceId), kEq(apiKeyId), kEq(ack), kEq(true), kAny(),
+            )).thenReturn(com.openlattice.chronicle.services.studies.RecordedAcknowledgment(entry, null, null, token))
+            val result = controller.recordCollectionAcknowledgment(studyId, participantId, sourceRandomDeviceId, ack, true)
+            val body = mapper.readTree(mapper.writeValueAsBytes(result))
+            assertEquals("Recorded collection acknowledgment ${entry.id}", body.required("msg").asText())
+            assertEquals(if (token == null) 1 else 4, body.size())
+            if (token != null) {
+                assertEquals(token, body.required("receipt").asText())
+                assertEquals(7, body.required("settingsVersion").asInt())
+                assertEquals(42L, body.required("decisionSeq").asLong())
+            }
+        }
+        verify(service, Mockito.times(2)).recordDecision(
+            kEq(studyId), kEq(participantId), kEq(sourceRandomDeviceId), kEq(apiKeyId), kEq(ack), kEq(true), kAny(),
+        )
+        verify(service, never()).recordAcknowledgment(kAny(), kAnyString(), kAnyString(), kAny(), kAny())
+    }
+
+    @Test
     fun testReportCollectionAcknowledgmentRecordsWhenEnrolled() {
         val studyId = UUID.randomUUID()
         val participantId = "p-123"
@@ -1337,7 +1480,7 @@ internal class StudyEnrollmentControllerTest : StudyControllerFixture() {
             .thenReturn(ParticipationStatus.ENROLLED)
         Mockito.`when`(enrollmentManager.isKnownDatasource(studyId, participantId, randomDeviceId)).thenReturn(true)
         Mockito.`when`(
-            participantCollectionAcknowledgmentService.isCollectionHalted(studyId, participantId, randomDeviceId),
+            participantCollectionAcknowledgmentService.isCollectionHalted(studyId, participantId, randomDeviceId, beforeUpload = true),
         ).thenReturn(true)
         val ack = AndroidCollectionAcknowledgment(flavour = AndroidFlavour.research, 
             acknowledgedSources = setOf(AndroidCollectionSource.SENSOR_ACCELEROMETER),
@@ -1365,13 +1508,16 @@ internal class StudyEnrollmentControllerTest : StudyControllerFixture() {
                 studyId = studyId, participantId = participantId, sourceRandomDeviceId = sourceRandomDeviceId,
                 platform = ack.platform, build = ack.buildName, acknowledgedSources = ack.acknowledgedSources, acknowledgedAt = ack.acknowledgedAt,
             )
-        )
+        ).thenThrow(ReceiptAuthorityUnavailable())
 
         val result = controller.reportCollectionAcknowledgmentV4(studyId, participantId, sourceRandomDeviceId, ack)
         assertNotNull(result)
         verify(participantCollectionAcknowledgmentService).recordAcknowledgment(
             kEq(studyId), kEq(participantId), kEq(sourceRandomDeviceId), kEq(apiKeyId), kEq(ack),
         )
+        assertThrows(ReceiptAuthorityUnavailable::class.java) {
+            controller.reportCollectionAcknowledgmentV4(studyId, participantId, sourceRandomDeviceId, ack)
+        }
     }
 
     @Test
@@ -1431,9 +1577,6 @@ internal class StudyEnrollmentControllerTest : StudyControllerFixture() {
         val start = OffsetDateTime.parse("2026-06-24T01:00:00Z")
         val end = OffsetDateTime.parse("2026-06-24T01:01:00Z")
         val envelope = ScreenTimeUsageEnvelope(
-            randomDeviceId = sourceRandomDeviceId,
-            studyId = studyId.toString(),
-            participantId = participantId,
             generatedAt = end,
             records = listOf(
                 ScreenTimeUsageRecord(
@@ -1472,9 +1615,6 @@ internal class StudyEnrollmentControllerTest : StudyControllerFixture() {
         val start = OffsetDateTime.parse("2026-06-24T01:00:00Z")
         val end = OffsetDateTime.parse("2026-06-24T01:01:00Z")
         val envelope = ScreenTimeUsageEnvelope(
-            randomDeviceId = sourceRandomDeviceId,
-            studyId = studyId.toString(),
-            participantId = participantId,
             generatedAt = end,
             records = listOf(
                 ScreenTimeUsageRecord(
@@ -1502,24 +1642,18 @@ internal class StudyEnrollmentControllerTest : StudyControllerFixture() {
     }
 
     @Test
-    fun testUploadScreenTimeDataRejectsEnvelopeIdentityMismatchBeforeLookup() {
-        val studyId = UUID.randomUUID()
-        val capturedAt = OffsetDateTime.parse("2026-06-24T01:00:00Z")
-        val envelope = ScreenTimeUsageEnvelope(
-            randomDeviceId = "different-device",
-            studyId = UUID.randomUUID().toString(),
-            participantId = "different-participant",
-            generatedAt = capturedAt,
-            records = emptyList(),
-        )
-
-        val error = assertThrows(ResponseStatusException::class.java) {
-            controller.uploadScreenTimeData(studyId, "p-123", "ios-device-1", envelope)
+    fun testScreenTimeRetryDiscardsLegacyBodyIdentity() {
+        val mapper = com.openlattice.chronicle.configuration.JacksonSecurityConfig().secureObjectMapper()
+        val retry = """
+            {"studyId":"${UUID.randomUUID()}","participantId":"different-participant","randomDeviceId":"different-device",
+             "schemaVersion":1,"generatedAt":"2026-06-24T01:00:00Z","records":[]}
+        """.trimIndent()
+        val envelope = mapper.readValue(retry, ScreenTimeUsageEnvelope::class.java)
+        assertEquals(setOf("schemaVersion", "generatedAt", "records"),
+            mapper.readTree(mapper.writeValueAsBytes(envelope)).fieldNames().asSequence().toSet())
+        assertThrows(com.fasterxml.jackson.databind.exc.UnrecognizedPropertyException::class.java) {
+            mapper.readValue(retry.replace("studyId", "unexpected"), ScreenTimeUsageEnvelope::class.java)
         }
-
-        assertEquals(HttpStatus.BAD_REQUEST, error.statusCode)
-        verify(enrollmentManager, never()).getDeviceParticipationStatus(kAny(), kAnyString())
-        verify(screenTimeUsageUploadService, never()).upload(kAny(), kAnyString(), kAny(), kAny())
     }
 
     @Test
@@ -1687,6 +1821,7 @@ internal class StudyDownloadControllerTest : StudyControllerFixture() {
         val studyId = UUID.randomUUID()
         val pool = Mockito.mock(HikariDataSource::class.java)
         val connection = Mockito.mock(Connection::class.java)
+        com.openlattice.chronicle.services.upload.stubLegacyDatabase(connection)
         val statement = Mockito.mock(PreparedStatement::class.java)
         val rows = Mockito.mock(ResultSet::class.java)
         Mockito.`when`(storageResolver.getPlatformReadStorage()).thenReturn(pool)
@@ -1824,8 +1959,6 @@ internal class StudyMobileUploadControllerTest : StudyControllerFixture() {
         val data = ChronicleData(
             listOf(
                 ChronicleUsageEvent(
-                    studyId = studyId,
-                    participantId = participantId,
                     appPackageName = "com.example.app",
                     interactionType = "Move to Foreground",
                     timestamp = OffsetDateTime.parse("2026-07-02T21:18:19Z"),
@@ -1867,7 +2000,7 @@ internal class StudyMobileUploadControllerTest : StudyControllerFixture() {
         val studyId = UUID.randomUUID()
         val participantId = "participant-1"
         val sourceRandomDeviceId = "device-1"
-        val usage = TestDataFactory.chronicleUsageEvents(studyId, participantId, count = 1).single() as ChronicleUsageEvent
+        val usage = TestDataFactory.chronicleUsageEvents(count = 1).single() as ChronicleUsageEvent
         val withActivity = usage.copy(activityClass = "MainActivity", user = "")
         val withUser = usage.copy(activityClass = null, user = "Child", clientEventId = UUID.randomUUID())
         val plain = usage.copy(activityClass = null, user = "", clientEventId = UUID.randomUUID())
@@ -1955,6 +2088,7 @@ internal class StudyMobileUploadControllerTest : StudyControllerFixture() {
         val receivedAt = OffsetDateTime.parse("2026-10-24T12:00:00Z")
         val source = Mockito.mock(com.zaxxer.hikari.HikariDataSource::class.java)
         val connection = Mockito.mock(java.sql.Connection::class.java)
+        com.openlattice.chronicle.services.upload.stubLegacyDatabase(connection)
         val statement = Mockito.mock(java.sql.PreparedStatement::class.java)
         Mockito.`when`(studyService.getStudyId(studyId)).thenReturn(studyId)
         Mockito.`when`(enrollmentManager.getDeviceParticipationStatus(studyId, participantId)).thenReturn(ParticipationStatus.ENROLLED)
@@ -1985,7 +2119,7 @@ internal class StudyMobileUploadControllerTest : StudyControllerFixture() {
             .thenReturn(ParticipationStatus.ENROLLED)
         Mockito.`when`(enrollmentManager.isKnownDatasource(studyId, participantId, randomDeviceId)).thenReturn(true)
         Mockito.`when`(
-            participantCollectionAcknowledgmentService.isCollectionHalted(studyId, participantId, randomDeviceId),
+            participantCollectionAcknowledgmentService.isCollectionHalted(studyId, participantId, randomDeviceId, beforeUpload = true),
         ).thenReturn(true)
 
         val error = assertThrows(ResponseStatusException::class.java) {
@@ -2037,7 +2171,7 @@ internal class StudyMobileUploadControllerTest : StudyControllerFixture() {
         val participantId = "participant-1"
         val sourceRandomDeviceId = "device-1"
         val randomDeviceId = RandomDeviceIdUtils.deriveRandomDeviceId(studyId, participantId, sourceRandomDeviceId)
-        val sample = (TestDataFactory.chronicleUsageEvents(studyId, participantId, count = 1).single() as ChronicleUsageEvent)
+        val sample = (TestDataFactory.chronicleUsageEvents(count = 1).single() as ChronicleUsageEvent)
             .copy(appPackageName = "android", interactionType = "Battery Low", activityClass = "battery:low", user = "",
                 eventType = com.openlattice.chronicle.android.ChronicleUsageEventType.BATTERY_LOW.value)
         Mockito.`when`(studyService.getStudyId(studyId)).thenReturn(studyId)
@@ -2054,6 +2188,28 @@ internal class StudyMobileUploadControllerTest : StudyControllerFixture() {
             kEq(CollectionUploadRequest(studyId, participantId, randomDeviceId, null, null)),
             kEq(setOf(AndroidCollectionSource.DEVICE_LIFECYCLE)), kEq(true), kEq(true), kAny(),
         )
+    }
+
+    @Test
+    fun unrecordedUsageDecisionReturnsRetryableFailureWithoutAReceipt() {
+        val study = UUID.randomUUID()
+        val participant = "participant-1"
+        val source = "device-1"
+        val device = RandomDeviceIdUtils.deriveRandomDeviceId(study, participant, source)
+        val sample = TestDataFactory.chronicleUsageEvents(count = 1).single()
+        Mockito.`when`(studyService.getStudyId(study)).thenReturn(study)
+        Mockito.`when`(enrollmentManager.getDeviceParticipationStatus(study, participant)).thenReturn(ParticipationStatus.ENROLLED)
+        Mockito.`when`(enrollmentManager.isKnownDatasource(study, participant, device)).thenReturn(true)
+        Mockito.doThrow(com.openlattice.chronicle.services.studies.CollectionDecisionPendingException())
+            .`when`(participantCollectionAcknowledgmentService).withCollectionUploadRecheck<Any?>(
+                kEq(CollectionUploadRequest(study, participant, device, 1, 2L)), kAny(), kEq(true), kEq(true), kAny(),
+            )
+        assertThrows(com.openlattice.chronicle.services.studies.CollectionDecisionPendingException::class.java) {
+            controller.uploadAndroidUsageEventDataV4(study, participant, source, ChronicleData(listOf(sample)), 1, 2L)
+        }
+        Mockito.verify(participantCollectionAcknowledgmentService, Mockito.never())
+            .isCollectionHalted(study, participant, device, beforeUpload = true)
+        Mockito.verifyNoInteractions(appDataUploadService)
     }
 
     @Test

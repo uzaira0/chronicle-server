@@ -57,7 +57,7 @@ abstract class ServerSweepTestFixture {
     companion object {
         private lateinit var database: PostgreSQLContainer<*>
         @BeforeClass @JvmStatic fun start() {
-            database = ChronicleContractTestSchema.prodPostgresContainer("chronicle_sweep_concurrency")
+            database = ChronicleContractTestSchema.legacyPostgresContainer("chronicle_sweep_concurrency")
             database.start()
             ChronicleContractTestSchema.waitForQueryReady(database)
             ChronicleContractTestSchema.applyFrameworkSchemaAndMigrations(database)
@@ -113,16 +113,8 @@ abstract class ServerSweepTestFixture {
         }
     }
 
-    protected fun studyService(storage: StorageResolver, audit: AuditingManager = Mockito.mock(AuditingManager::class.java)): StudyService {
-        val hazelcast = Mockito.mock(HazelcastInstance::class.java)
-        val studies = mock<IMap<UUID, Study>>()
-        Mockito.`when`(hazelcast.getMap<UUID, Study>(HazelcastMap.STUDIES.name)).thenReturn(studies)
-        return StudyService(storage, Mockito.mock(AuthorizationManager::class.java),
-            Mockito.mock(CandidateManager::class.java), Mockito.mock(EnrollmentManager::class.java),
-            Mockito.mock(SurveysManager::class.java), Mockito.mock(HazelcastIdGenerationService::class.java),
-            Mockito.mock(StudyLimitsManager::class.java), audit, hazelcast,
-            TransactionOnlyParticipantStatsCache, Mockito.mock(WebhookService::class.java))
-    }
+    protected fun studyService(storage: StorageResolver, audit: AuditingManager = Mockito.mock(AuditingManager::class.java)) =
+        fixtureStudyService(storage, audit)
 
     protected fun awaitBlocked(name: String) {
         val deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos()
@@ -256,4 +248,15 @@ private fun PreparedStatement.awaitBlocked(deadline: Long): Boolean {
         Thread.sleep(10)
     }
     return false
+}
+
+internal fun fixtureStudyService(storage: StorageResolver, audit: AuditingManager): StudyService {
+    val hazelcast = Mockito.mock(HazelcastInstance::class.java)
+    val studies = mock<IMap<UUID, Study>>()
+    Mockito.`when`(hazelcast.getMap<UUID, Study>(HazelcastMap.STUDIES.name)).thenReturn(studies)
+    return StudyService(storage, Mockito.mock(AuthorizationManager::class.java),
+        Mockito.mock(CandidateManager::class.java), Mockito.mock(EnrollmentManager::class.java),
+        Mockito.mock(SurveysManager::class.java), Mockito.mock(HazelcastIdGenerationService::class.java),
+        Mockito.mock(StudyLimitsManager::class.java), audit, hazelcast,
+        TransactionOnlyParticipantStatsCache, Mockito.mock(WebhookService::class.java))
 }

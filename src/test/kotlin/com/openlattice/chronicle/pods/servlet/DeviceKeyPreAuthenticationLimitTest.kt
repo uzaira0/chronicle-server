@@ -100,8 +100,8 @@ class DeviceKeyPreAuthenticationLimitTest : ChronicleServerTests() {
     private fun phone(study: UUID, acknowledged: Boolean = true): UsageEnrollmentFixture {
         val participant = TestDataFactory.participant(ParticipationStatus.ENROLLED)
         clientUser1.studyApi.registerParticipant(study, participant)
-        return if (acknowledged) enrollUsageFixture(study, participant.participantId, TestDataFactory.androidDevice())
-        else beginUsageEnrollmentFixture(study, participant.participantId, TestDataFactory.androidDevice())
+        return if (acknowledged) enrollUsageFixture(study, participant.participantId)
+        else beginUsageEnrollmentFixture(study, participant.participantId)
     }
 
     /** A battery upload from [phone]'s device, to [pathOwner]'s participant path, presenting [apiKey] (none when null). */

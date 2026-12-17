@@ -2,6 +2,10 @@ package com.openlattice.chronicle.controllers
 
 import com.openlattice.chronicle.auditing.AuditingManager
 import com.openlattice.chronicle.authorization.AuthorizationManager
+import com.openlattice.chronicle.authorization.Permission
+import com.openlattice.chronicle.study.ParticipantAlertPage
+import org.springframework.http.HttpStatus
+import org.springframework.web.server.ResponseStatusException
 import com.openlattice.chronicle.services.studies.StudyLimitsManager
 import com.openlattice.chronicle.services.studies.StudyService
 import com.openlattice.chronicle.services.studies.tasks.StudyComplianceHazelcastTask
@@ -86,6 +90,52 @@ class StudyComplianceControllerTest {
         assertEquals(true, event.data["success"])
         assertEquals(true, event.data["accessedPHI"])
         TestSecurityUtils.clearSecurityContext()
+    }
+
+    @Test fun alertReadPermissionCannotAcknowledgeOrClear() {
+        val study = UUID.randomUUID()
+        val alert = UUID.randomUUID()
+        TestSecurityUtils.setupAuthorizedResearcher(authorizationManager)
+        try {
+            Mockito.`when`(studyService.getStudyId(study)).thenReturn(study)
+            val page = ParticipantAlertPage(emptyList(), null)
+            Mockito.`when`(studyComplianceManager.getParticipantAlerts(study, 100, 0)).thenReturn(page)
+            assertEquals(page, controller.getParticipantAlerts(study))
+            org.junit.Assert.assertThrows(com.geekbeast.controllers.exceptions.ForbiddenException::class.java) {
+                controller.acknowledgeParticipantAlert(study, alert)
+            }
+            org.junit.Assert.assertThrows(com.geekbeast.controllers.exceptions.ForbiddenException::class.java) {
+                controller.clearParticipantAlert(study, alert)
+            }
+            verify(studyComplianceManager).getParticipantAlerts(study, 100, 0)
+            Mockito.verifyNoMoreInteractions(studyComplianceManager)
+            assertEquals(true, audit.events.single().data["accessedPHI"])
+        } finally {
+            TestSecurityUtils.clearSecurityContext()
+        }
+    }
+
+    @Test fun alertWritesUseAuthenticatedActorAndNeverClearAnotherStudysAlert() {
+        val study = UUID.randomUUID()
+        val alert = UUID.randomUUID()
+        TestSecurityUtils.setupSecurityContext()
+        try {
+            Mockito.`when`(authorizationManager.checkIfHasPermissions(
+                kAny(), kAny(), org.mockito.kotlin.eq(EnumSet.of(Permission.WRITE)),
+            )).thenReturn(true)
+            Mockito.`when`(studyService.getStudyId(study)).thenReturn(study)
+            Mockito.`when`(studyComplianceManager.acknowledgeParticipantAlert(study, alert, "test-user")).thenReturn(true)
+            Mockito.`when`(studyComplianceManager.clearParticipantAlert(study, alert)).thenReturn(true)
+            controller.acknowledgeParticipantAlert(study, alert)
+            controller.clearParticipantAlert(study, alert)
+            val missing = org.junit.Assert.assertThrows(ResponseStatusException::class.java) {
+                controller.clearParticipantAlert(study, UUID.randomUUID())
+            }
+            assertEquals(HttpStatus.NOT_FOUND, missing.statusCode)
+            assertEquals(2, audit.events.size)
+        } finally {
+            TestSecurityUtils.clearSecurityContext()
+        }
     }
 
     // triggerComplianceNotificationsForAllStudies and triggerStudyComplianceNotifications

@@ -29,4 +29,6 @@ public data class Notification(
     val body: String,
     val destination: String,
     val html: Boolean = false,
+    @get:JsonInclude(JsonInclude.Include.NON_EMPTY)
+    val complianceAlertIds: Set<UUID> = emptySet(),
 ) : ChronicleJobDefinition

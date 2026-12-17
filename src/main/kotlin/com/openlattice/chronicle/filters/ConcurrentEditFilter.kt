@@ -12,6 +12,8 @@ import com.openlattice.chronicle.storage.PinnedPlatformConnection
 import com.openlattice.chronicle.storage.StorageResolver
 import com.openlattice.chronicle.study.StudyApi
 import com.openlattice.chronicle.survey.SurveyApi
+import com.openlattice.chronicle.util.WildcardPreconditionRefused
+import com.openlattice.chronicle.util.ifMatchHeader
 import com.openlattice.chronicle.util.normalizeEntityTag
 import com.openlattice.chronicle.util.parsedPath
 import com.zaxxer.hikari.HikariDataSource
@@ -25,6 +27,7 @@ import org.springframework.web.filter.OncePerRequestFilter
 import org.springframework.web.util.ContentCachingResponseWrapper
 import org.springframework.web.util.pattern.PathPatternParser
 import org.springframework.http.HttpStatus
+import org.springframework.http.MediaType
 
 /** Strong content revisions, checked under the same row lock and transaction as the write. */
 internal class ConcurrentEditFilter(
@@ -83,10 +86,15 @@ internal class ConcurrentEditFilter(
     }
 
     private fun matchesRevision(request: HttpServletRequest, response: HttpServletResponse, revision: String): Boolean {
-        val expected = request.getHeader("If-Match")
+        val expected = request.ifMatchHeader()?.trim(' ', '\t')
+        if (expected == "*") {
+            val error = WildcardPreconditionRefused()
+            writeJsonError(response, error.statusCode.value(), error.problem, MediaType.APPLICATION_PROBLEM_JSON_VALUE)
+            return false
+        }
         val failure = when {
-            expected == null -> HttpStatus.PRECONDITION_REQUIRED
-            normalizeEntityTag(expected) != normalizeEntityTag(revision) -> HttpStatus.PRECONDITION_FAILED
+            expected.isNullOrEmpty() -> HttpStatus.PRECONDITION_REQUIRED
+            normalizeEntityTag(expected) != revision.removeSurrounding("\"") -> HttpStatus.PRECONDITION_FAILED
             else -> return true
         }
         writeFilterError(response, failure.value(), if (failure == HttpStatus.PRECONDITION_REQUIRED)

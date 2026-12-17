@@ -132,7 +132,11 @@ object UsageEnrollmentFixtures {
     }
 
     /** Enroll through the public Android invitation protocol, with consent for the usage fixture. */
-    fun enrollUsageFixture(studyId: UUID, participantId: String, device: AndroidDevice): UsageEnrollmentFixture {
+    fun enrollUsageFixture(
+        studyId: UUID,
+        participantId: String,
+        device: EnrollmentDevice = EnrollmentDevice(),
+    ): UsageEnrollmentFixture {
         val enrollment = beginUsageEnrollmentFixture(studyId, participantId, device)
         acknowledgeUsageFixture(enrollment)
         return enrollment
@@ -141,7 +145,7 @@ object UsageEnrollmentFixtures {
     fun beginUsageEnrollmentFixture(
         studyId: UUID,
         participantId: String,
-        device: AndroidDevice,
+        device: EnrollmentDevice = EnrollmentDevice(),
         accessCode: String? = null,
     ): UsageEnrollmentFixture {
         val (replay, preview) = newUsageEnrollment(studyId, participantId, device, accessCode)
@@ -170,7 +174,7 @@ object UsageEnrollmentFixtures {
     fun newUsageEnrollment(
         studyId: UUID,
         participantId: String,
-        device: AndroidDevice,
+        device: EnrollmentDevice = EnrollmentDevice(),
         accessCode: String? = null,
     ): Pair<UsageEnrollmentReplay, EnrollmentPreviewResponse> {
         val enrollmentCode = accessCode ?: RLSRequestContext.withContext(
@@ -216,11 +220,16 @@ object UsageEnrollmentFixtures {
         studyId = replay.studyId,
         participantId = replay.participantId,
         sourceRandomDeviceId = replay.device.randomDeviceId,
-        datasource = replay.device,
+        datasource = replay.device.metadata,
         enrollmentCode = replay.enrollmentCode,
         manifestDigest = replay.manifestDigest,
         enrollmentAttemptId = replay.enrollmentAttemptId,
         proposedApiKey = replay.proposedApiKey,
+    )
+
+    data class EnrollmentDevice(
+        val randomDeviceId: String = UUID.randomUUID().toString(),
+        val metadata: AndroidDevice = TestDataFactory.androidDevice(),
     )
 
     data class UsageEnrollmentFixture(
@@ -232,7 +241,7 @@ object UsageEnrollmentFixtures {
     data class UsageEnrollmentReplay(
         val studyId: UUID,
         val participantId: String,
-        val device: AndroidDevice,
+        val device: EnrollmentDevice,
         val enrollmentCode: String,
         val manifestDigest: String,
         val enrollmentAttemptId: String,

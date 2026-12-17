@@ -34,7 +34,7 @@ class ForeignKeyIndexMigrationTest {
 
     @Test
     fun everyForeignKeyHasALeadingIndexOnAFreshInstall() {
-        ChronicleContractTestSchema.prodPostgresContainer("fk_index_fresh").use { postgres ->
+        ChronicleContractTestSchema.legacyPostgresContainer("fk_index_fresh").use { postgres ->
             postgres.start()
             ChronicleContractTestSchema.waitForQueryReady(postgres)
             postgres.createConnection("").use(ChronicleContractTestSchema::bootstrapApplicationRoles)
@@ -48,7 +48,7 @@ class ForeignKeyIndexMigrationTest {
 
     @Test
     fun v17IndexesTheFiveKeysOfAV16Database() {
-        ChronicleContractTestSchema.prodPostgresContainer("fk_index_v16").use { postgres ->
+        ChronicleContractTestSchema.legacyPostgresContainer("fk_index_v16").use { postgres ->
             val configuration = v16(postgres)
             postgres.createConnection("").use { connection ->
                 assertEquals(v17Indexes.keys.sorted(), unindexedForeignKeys(connection))
@@ -64,7 +64,7 @@ class ForeignKeyIndexMigrationTest {
 
     @Test
     fun v17StopsWhenAnIndexUnderItsNameCoversOtherColumnsAndAppliesOnceItIsDropped() {
-        ChronicleContractTestSchema.prodPostgresContainer("fk_index_occupied").use { postgres ->
+        ChronicleContractTestSchema.legacyPostgresContainer("fk_index_occupied").use { postgres ->
             val configuration = v16(postgres)
             postgres.createConnection("").use { connection ->
                 connection.createStatement().use {

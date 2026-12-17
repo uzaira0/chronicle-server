@@ -51,6 +51,9 @@ class ApiKeyServiceTest {
         auditingManager = Mockito.mock(AuditingManager::class.java)
         mockHds = Mockito.mock(HikariDataSource::class.java)
         mockConnection = Mockito.mock(Connection::class.java)
+        val metadata = Mockito.mock(java.sql.DatabaseMetaData::class.java)
+        Mockito.`when`(mockConnection.metaData).thenReturn(metadata)
+        Mockito.`when`(metadata.databaseMajorVersion).thenReturn(18)
         mockPs = Mockito.mock(PreparedStatement::class.java)
         mockRs = Mockito.mock(ResultSet::class.java)
         mockStatement = Mockito.mock(Statement::class.java)
@@ -307,7 +310,7 @@ class ApiKeyServiceTest {
         val requestId = UUID.randomUUID()
         `when`(mockConnection.autoCommit).thenReturn(false)
         `when`(mockRs.next()).thenReturn(true, false, true)
-        `when`(mockRs.getBoolean("revoked")).thenReturn(false)
+        `when`(mockRs.getBoolean(1)).thenReturn(false)
         `when`(mockRs.getString("participation_status")).thenReturn("ENROLLED")
 
         val intent = service.bindWithdrawalIntent(mockConnection, studyId, participantId, randomDeviceId, keyId, requestId)
@@ -337,9 +340,9 @@ class ApiKeyServiceTest {
         val requestId = UUID.randomUUID()
         `when`(mockConnection.autoCommit).thenReturn(false)
         `when`(mockRs.next()).thenReturn(true, false, true)
-        `when`(mockRs.getBoolean("revoked")).thenReturn(false)
+        `when`(mockRs.getBoolean(1)).thenReturn(false)
         `when`(mockRs.getString("participation_status")).thenReturn("NOT_ENROLLED")
-        `when`(mockRs.getBoolean(1)).thenReturn(true) // Existing durable erasure, not status alone.
+        `when`(mockRs.getBoolean(1)).thenReturn(false, true) // Live key, then existing durable erasure, not status alone.
 
         val intent = service.bindWithdrawalIntent(mockConnection, studyId, participantId, randomDeviceId, keyId, requestId)
 
@@ -359,12 +362,12 @@ class ApiKeyServiceTest {
         val requestId = UUID.randomUUID()
         `when`(mockConnection.autoCommit).thenReturn(false)
         `when`(mockRs.next()).thenReturn(true, true)
-        `when`(mockRs.getBoolean("revoked")).thenReturn(true)
+        `when`(mockRs.getBoolean(1)).thenReturn(true)
         `when`(mockRs.getObject("request_id", UUID::class.java)).thenReturn(requestId)
         `when`(mockRs.getObject("study_id", UUID::class.java)).thenReturn(studyId)
         `when`(mockRs.getString("participant_id")).thenReturn(participantId)
         `when`(mockRs.getObject("random_device_id", UUID::class.java)).thenReturn(randomDeviceId)
-        `when`(mockRs.getBoolean("already_withdrawn")).thenReturn(false)
+        `when`(mockRs.getBoolean(5)).thenReturn(false)
 
         val intent = service.bindWithdrawalIntent(mockConnection, studyId, participantId, randomDeviceId, keyId, requestId)
 

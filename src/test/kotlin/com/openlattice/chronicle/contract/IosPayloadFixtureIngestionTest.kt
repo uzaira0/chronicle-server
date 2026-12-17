@@ -24,7 +24,6 @@ import com.openlattice.chronicle.services.upload.ScreenTimeUsageRecord
 import com.openlattice.chronicle.services.upload.ScreenTimeUsageRowKind
 import com.openlattice.chronicle.services.upload.ScreenTimeUsageUploadService
 import com.openlattice.chronicle.storage.rls.RLSFixtureContext
-import com.openlattice.chronicle.util.RandomDeviceIdUtils
 import org.junit.AfterClass
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -154,9 +153,9 @@ class IosPayloadFixtureIngestionTest {
         // the fixture must decode with the server's hardened upload mapper.
         val valid = validFixture("screen-time-usage")
         val envelope = mapper.readValue(valid, ScreenTimeUsageEnvelope::class.java)
-        val studyId = UUID.fromString(envelope.studyId)
-        val participantId = envelope.participantId
-        val randomDeviceId = RandomDeviceIdUtils.deriveRandomDeviceId(studyId, participantId, envelope.randomDeviceId)
+        val studyId = SHARED_STUDY_ID
+        val participantId = participantFor(registryEntry.family)
+        val randomDeviceId = UUID.randomUUID()
 
         fun ingest(candidate: ScreenTimeUsageEnvelope = envelope): Int =
             service.upload(studyId, participantId, randomDeviceId, candidate)
@@ -216,9 +215,9 @@ class IosPayloadFixtureIngestionTest {
 
         val envelope = mapper.readValue(validFixture("screen-time-usage-v2"), ScreenTimeUsageEnvelope::class.java)
         assertEquals(registryEntry.payloadSchemaVersion, envelope.schemaVersion)
-        val studyId = UUID.fromString(envelope.studyId)
-        val participantId = envelope.participantId
-        val randomDeviceId = RandomDeviceIdUtils.deriveRandomDeviceId(studyId, participantId, envelope.randomDeviceId)
+        val studyId = SHARED_STUDY_ID
+        val participantId = participantFor(registryEntry.family)
+        val randomDeviceId = UUID.randomUUID()
         fun ingest(file: File): Int = service.upload(
             studyId, participantId, randomDeviceId, mapper.readValue(file, ScreenTimeUsageEnvelope::class.java),
         )

@@ -32,7 +32,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
-import java.util.UUID
 
 /**
  * Tests focused on polymorphic deserialization -- the most dangerous Jackson pattern.
@@ -70,12 +69,14 @@ class PolymorphicSerializationTest {
         val original: StudySetting = StudyNotificationSettings(
             labFriendlyName = "Neuro Lab",
             studyFriendlyName = "Sleep Study",
-            notifyResearchers = true
+            notifyResearchers = true,
+            gapFactor = 4, lowVolumePercent = 35, clockSkewSeconds = 300,
         )
         val json = mapper.writeValueAsString(original)
         assertTrue("Must include class marker", json.contains("StudyNotificationSettings"))
         val deserialized: StudySetting = mapper.readValue(json)
         assertTrue(deserialized is StudyNotificationSettings)
+        assertEquals(original, deserialized)
         assertEquals("Neuro Lab", (deserialized as StudyNotificationSettings).labFriendlyName)
     }
 
@@ -192,6 +193,9 @@ class PolymorphicSerializationTest {
         assertTrue(notif.notifyResearchers)
         assertTrue(notif.notifyOnEnrollment)
         assertEquals(2, notif.noDataUploaded.days.toInt())
+        assertEquals(3, notif.gapFactor)
+        assertEquals(50, notif.lowVolumePercent)
+        assertEquals(600, notif.clockSkewSeconds)
     }
 
     @Test
@@ -272,7 +276,6 @@ class PolymorphicSerializationTest {
             osVersion = "14",
             sdkVersion = "34",
             product = "panther",
-            randomDeviceId = "abc-123"
         )
         val json = mapper.writeValueAsString(original)
         assertEquals("com.openlattice.chronicle.sources.AndroidDevice", mapper.readTree(json)["@class"].asText())
@@ -284,18 +287,16 @@ class PolymorphicSerializationTest {
     @Test
     fun testIOSDeviceAsSourceDeviceRoundTrip() {
         val original: SourceDevice = IOSDevice(
-            name = "iPhone 15",
             systemName = "iOS",
             model = "iPhone 15 Pro",
             localizedModel = "iPhone",
             version = "17.2",
-            randomDeviceId = "ios-random-device-id"
         )
         val json = mapper.writeValueAsString(original)
         assertEquals("com.openlattice.chronicle.sources.IOSDevice", mapper.readTree(json)["@class"].asText())
         val deserialized: SourceDevice = mapper.readValue(json)
         assertTrue(deserialized is IOSDevice)
-        assertEquals("iPhone 15", (deserialized as IOSDevice).name)
+        assertEquals(original, deserialized)
     }
 
     @Test
@@ -317,7 +318,7 @@ class PolymorphicSerializationTest {
         assertTrue(device is AndroidDevice)
         val android = device as AndroidDevice
         assertEquals("samsung", android.brand)
-        assertEquals("device-abc-123", android.randomDeviceId)
+        assertTrue(!mapper.readTree(mapper.writeValueAsString(android)).has("randomDeviceId"))
         assertEquals(1, android.additionalInfo.size)
     }
 
@@ -336,6 +337,8 @@ class PolymorphicSerializationTest {
         val device: SourceDevice = mapper.readValue(json)
         assertTrue(device is IOSDevice)
         val ios = device as IOSDevice
+        val metadata = mapper.readTree(mapper.writeValueAsString(ios))
+        assertTrue(!metadata.has("name") && !metadata.has("randomDeviceId"))
         assertEquals("iOS", ios.systemName)
         assertEquals("apn_tok_abc", ios.apnDeviceToken)
     }
@@ -345,27 +348,26 @@ class PolymorphicSerializationTest {
     @Test
     fun testChronicleUsageEventAsChronicleSampleRoundTrip() {
         val event = ChronicleUsageEvent(
-            studyId = UUID.randomUUID(),
-            participantId = "P001",
             appPackageName = "com.example.app",
             interactionType = "Move to Foreground",
             timestamp = OffsetDateTime.now(ZoneOffset.UTC),
             timezone = "America/Chicago",
             user = "user1",
             applicationLabel = "Example",
-            activityClass = "com.example.MainActivity"
+            activityClass = "com.example.MainActivity",
+            timezoneProvenance = "observed_change_log",
         )
         val json = mapper.writeValueAsString(event as ChronicleSample)
         assertTrue("Must include class marker", json.contains("ChronicleUsageEvent"))
         val deserialized: ChronicleSample = mapper.readValue(json)
         assertTrue(deserialized is ChronicleUsageEvent)
         assertEquals(event.activityClass, (deserialized as ChronicleUsageEvent).activityClass)
+        assertEquals(event.timezoneProvenance, deserialized.timezoneProvenance)
     }
 
     @Test
     fun testChronicleDataPreservesSubtypes() {
-        val studyId = UUID.randomUUID()
-        val data = TestDataFactory.chronicleUsageEvents(studyId, "P001", 3)
+        val data = TestDataFactory.chronicleUsageEvents(3)
         val json = mapper.writeValueAsString(data)
         assertTrue("Must include ChronicleUsageEvent class", json.contains("ChronicleUsageEvent"))
         val deserialized: ChronicleData = mapper.readValue(json)

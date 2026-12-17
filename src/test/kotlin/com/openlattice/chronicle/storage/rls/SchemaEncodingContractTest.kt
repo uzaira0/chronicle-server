@@ -11,7 +11,7 @@ import org.junit.Test
 class SchemaEncodingContractTest {
     @Test
     fun nonUtf8DatabaseCannotAcceptTheUnicodeSchemaContract() {
-        ChronicleContractTestSchema.prodPostgresContainer("chronicle_encoding_contract").apply {
+        ChronicleContractTestSchema.legacyPostgresContainer("chronicle_encoding_contract").apply {
             withEnv("POSTGRES_INITDB_ARGS", "--encoding=SQL_ASCII")
         }.use { postgres ->
             postgres.start()

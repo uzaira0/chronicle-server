@@ -1,6 +1,7 @@
 package com.openlattice.chronicle.controllers
 
 import com.geekbeast.retrofit.RhizomeRetrofitCallException
+import com.openlattice.chronicle.UsageEnrollmentFixtures.EnrollmentDevice
 import com.openlattice.chronicle.ChronicleServerTests
 import com.openlattice.chronicle.UsageEnrollmentFixtures
 import com.openlattice.chronicle.android.AndroidSensorSample
@@ -26,9 +27,9 @@ class UploadOutboxIntegrationTest : ChronicleServerTests() {
         val subject = TestDataFactory.participant()
         val participant = subject.participantId
         clientUser1.studyApi.registerParticipant(study, subject)
-        val device = TestDataFactory.androidDevice()
+        val device = EnrollmentDevice()
         val enrollment = UsageEnrollmentFixtures.enrollUsageFixture(study, participant, device)
-        val event = TestDataFactory.chronicleUsageEvents(study, participant, count = 1).single() as ChronicleUsageEvent
+        val event = TestDataFactory.chronicleUsageEvents(count = 1).single() as ChronicleUsageEvent
         val batch = ChronicleData(listOf(event.copy(activityClass = "example.Main", user = "Target Child")))
         installFault(study)
         try {
@@ -62,7 +63,7 @@ class UploadOutboxIntegrationTest : ChronicleServerTests() {
         val subject = TestDataFactory.participant()
         val participant = subject.participantId
         clientUser1.studyApi.registerParticipant(study, subject)
-        val device = TestDataFactory.androidDevice()
+        val device = EnrollmentDevice()
         val enrollment = UsageEnrollmentFixtures.enrollUsageFixture(study, participant, device)
         holdDeliveries(study)
         try {

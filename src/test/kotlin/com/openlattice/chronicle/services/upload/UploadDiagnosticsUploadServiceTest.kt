@@ -52,6 +52,7 @@ class UploadDiagnosticsUploadServiceTest {
     private val erasedIdsStatement = Mockito.mock(PreparedStatement::class.java)
 
     private fun storage(erasureCutoff: OffsetDateTime?, captureCutoff: OffsetDateTime? = null): ResultSet {
+        stubLegacyDatabase(connection)
         val dataSource = Mockito.mock(HikariDataSource::class.java)
         val resultSet = Mockito.mock(ResultSet::class.java)
         Mockito.`when`(storageResolver.getPlatformStorage()).thenReturn(dataSource)

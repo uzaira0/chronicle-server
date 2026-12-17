@@ -1,5 +1,6 @@
 package com.openlattice.chronicle.controllers
 
+import com.openlattice.chronicle.services.studies.CollectionHistoryIncomplete
 import org.springframework.mock.env.MockEnvironment
 import com.openlattice.chronicle.configuration.CookiePolicy
 import com.openlattice.chronicle.apikey.ApiKeyScope
@@ -54,6 +55,20 @@ class ParticipantFormAccessControllerDeviceTest {
     )
     private val studyId = UUID.randomUUID()
     private val participantId = "deleted-participant"
+
+    @Test
+    fun incompleteHistoryDefersDeviceCodeIssuance() {
+        whenever(enrollmentManager.isKnownParticipant(studyId, participantId)).thenReturn(true)
+        whenever(enrollmentManager.getDeviceParticipationStatus(studyId, participantId))
+            .thenReturn(ParticipationStatus.ENROLLED)
+        val device = device()
+        whenever(acknowledgments.isCollectionHalted(studyId, participantId, checkNotNull(device.randomDeviceId)))
+            .thenThrow(CollectionHistoryIncomplete())
+        assertThrows(CollectionHistoryIncomplete::class.java) {
+            controller.createAccessCode(studyId, participantId, request(), device, MockHttpServletResponse())
+        }
+        Mockito.verifyNoInteractions(accessService)
+    }
 
     @Test
     fun deviceCannotMintAFormCodeForAParticipantNoLongerEnrolled() {

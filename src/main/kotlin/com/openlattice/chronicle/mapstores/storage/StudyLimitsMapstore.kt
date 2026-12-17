@@ -1,5 +1,7 @@
 package com.openlattice.chronicle.mapstores.storage
 
+import com.openlattice.chronicle.storage.StorageLayout
+import com.openlattice.chronicle.storage.prepareStudyStatement
 import com.geekbeast.mappers.mappers.ObjectMappers
 import com.geekbeast.postgres.mapstores.AbstractBasePostgresMapstore
 import com.openlattice.chronicle.hazelcast.HazelcastMap
@@ -10,6 +12,7 @@ import com.openlattice.chronicle.study.StudyLimits
 import com.hazelcast.config.MapStoreConfig
 import com.zaxxer.hikari.HikariDataSource
 import org.springframework.stereotype.Component
+import java.sql.Connection
 import java.sql.PreparedStatement
 import java.sql.ResultSet
 import java.util.*
@@ -27,6 +30,13 @@ public open class StudyLimitsMapstore(hds: HikariDataSource) :
         return super.getMapStoreConfig()
             .setInitialLoadMode(MapStoreConfig.InitialLoadMode.LAZY)
     }
+    override fun prepareInsert(connection: Connection): PreparedStatement = connection.prepareStudyStatement(insertQuery)
+
+    override fun prepareSelectByKey(connection: Connection): PreparedStatement =
+        if (StorageLayout.isModern(connection)) connection.prepareStatement(
+            "SELECT *, study_ends_at AS study_ends, data_expires_at AS data_expires FROM study_limits WHERE study_id = ?",
+        ) else super.prepareSelectByKey(connection)
+
     override fun bind(ps: PreparedStatement, key: UUID, value: StudyLimits) {
         val index = bind(ps, key, 1)
         ps.setObject(index, value.studyDuration?.let(mapper::writeValueAsString))

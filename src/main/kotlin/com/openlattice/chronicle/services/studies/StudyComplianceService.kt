@@ -2,7 +2,6 @@ package com.openlattice.chronicle.services.studies
 
 import com.geekbeast.postgres.PostgresArrays
 import com.geekbeast.postgres.streams.BasePostgresIterable
-import com.geekbeast.postgres.streams.PreparedStatementHolderSupplier
 import com.hazelcast.core.HazelcastInstance
 import com.hazelcast.query.Predicates
 import com.openlattice.chronicle.auditing.AuditingComponent
@@ -27,6 +26,7 @@ import com.openlattice.chronicle.storage.PostgresEventTables
 import com.openlattice.chronicle.storage.StorageResolver
 import com.openlattice.chronicle.storage.StreamingReadTransaction
 import com.openlattice.chronicle.study.ComplianceViolation
+import com.openlattice.chronicle.study.ParticipantAlertPage
 import com.openlattice.chronicle.study.Study
 import com.openlattice.chronicle.study.StudyComplianceManager
 import com.openlattice.chronicle.study.StudyDuration
@@ -48,6 +48,7 @@ public open class StudyComplianceService(
     override val auditingManager: AuditingManager,
     hazelcast: HazelcastInstance,
 ) : StudyComplianceManager, AuditingComponent {
+    private val alerts = ParticipantAlerts(storageResolver)
     private val studies = HazelcastMap.STUDIES.getMap(hazelcast)
     private val quarantineAwareStudies = QuarantineAwareStudyCache(studies, StudyDeletionGuard(storageResolver))
 
@@ -64,7 +65,12 @@ public open class StudyComplianceService(
     public companion object {
         private val logger = LoggerFactory.getLogger(StudyComplianceService::class.java)
 
-        private fun activeParticipantSourcesSql(settings: Map<UUID, Map<StudySettingType, StudySetting>>): String {
+        internal fun activeParticipantSourcesSql(
+            settings: Map<UUID, Map<StudySettingType, StudySetting>>,
+            modern: Boolean = false,
+        ): String {
+            val ends = if (modern) "study_ends_at" else "study_ends"
+            val revoked = if (modern) "is_revoked" else "revoked"
             val policies = settings.keys.joinToString { "('$it'::uuid, ${receiptInterval(it, settings)})" }
             return """
                 WITH participants AS (
@@ -76,14 +82,14 @@ public open class StudyComplianceService(
                     WHERE p.participation_status = '${ParticipationStatus.ENROLLED}'
                       AND s.lifecycle_status = '${StudyLifecycleStatus.ACTIVE}'
                       AND p.processing_blocked_at IS NULL
-                      AND (limits.study_ends IS NULL OR limits.study_ends > now())
+                      AND (limits.$ends IS NULL OR limits.$ends > now())
                     ORDER BY p.study_id, p.participant_id COLLATE "C" LIMIT ? OFFSET ?
                 ), sources AS (
                     SELECT p.*, d.device_type, d.random_device_id
                     FROM participants p LEFT JOIN ${DEVICES.name} d USING(study_id, participant_id)
                 ), enrollment AS (
                     SELECT k.study_id, k.participant_id, k.random_device_id,
-                           min(k.created_at) FILTER (WHERE NOT k.revoked AND k.expires_at > now()) AS enrolled_at
+                           min(k.created_at) FILTER (WHERE NOT k.$revoked AND k.expires_at > now()) AS enrolled_at
                     FROM api_keys k JOIN sources USING(study_id, participant_id, random_device_id)
                     GROUP BY k.study_id, k.participant_id, k.random_device_id
                 )
@@ -128,18 +134,33 @@ public open class StudyComplianceService(
             """.trimIndent()),
         )
 
+        // PG19 has no buffer. The export views join surviving records to their original upload,
+        // so duplicate-only receipts cannot advance the window. Sensor removal rebuilds stream_status.
+        private fun ResearchStore.modernStore(): ResearchStore? = when (table) {
+            ChroniclePostgresTables.UPLOAD_BUFFER.name -> null
+            "android_sensor_data" -> ResearchStore("""
+                (SELECT s.study_id, s.participant_id, st.last_stored_at AS uploaded_at
+                 FROM public.stream_status st JOIN public.streams s USING (stream_id)
+                 JOIN public.sources src USING (source_id)
+                 WHERE src.is_sensor) AS sensor_receipts
+            """.trimIndent())
+            else -> copy(table = "public.export_$table")
+        }
+
         /** An old capture received recently counts as an upload. iOS receipts retain their device scope. */
         internal fun recentResearchUploadsSql(
             platform: SourceDeviceType,
             settings: Map<UUID, Map<StudySettingType, StudySetting>>,
             androidAppUsageOnly: Boolean = false,
+            modern: Boolean = false,
         ): String {
             val windows = settings.keys.joinToString(" OR ") { studyId ->
                 "(study_id = '$studyId' AND uploaded_at BETWEEN now() - ${receiptInterval(studyId, settings)} AND now())"
             }
             val deviceColumn = if (platform == SourceDeviceType.Ios) ", random_device_id" else ""
             val stores = if (androidAppUsageOnly) ANDROID_APP_USAGE_STORES else RESEARCH_STORES.getValue(platform)
-            return stores.joinToString(" UNION ") { store ->
+            val stages = if (modern) stores.mapNotNull { it.modernStore() } else stores
+            return stages.joinToString(" UNION ") { store ->
                 """
                 SELECT DISTINCT study_id::text AS study_id, participant_id$deviceColumn
                 FROM ${store.table}
@@ -162,6 +183,14 @@ public open class StudyComplianceService(
                 .getValue(StudySettingType.Notifications) as StudyNotificationSettings).noDataUploaded
         }
     }
+
+    override fun getParticipantAlerts(studyId: UUID, limit: Int, offset: Int): ParticipantAlertPage? =
+        alerts.page(studyId, limit, offset)
+
+    override fun acknowledgeParticipantAlert(studyId: UUID, alertId: UUID, researcherId: String): Boolean =
+        alerts.acknowledge(studyId, alertId, researcherId)
+
+    override fun clearParticipantAlert(studyId: UUID, alertId: UUID): Boolean = alerts.clear(studyId, alertId)
 
     override fun getStudyCompliancePage(studyId: UUID, limit: Int, offset: Int): com.openlattice.chronicle.study.StudyCompliancePage {
         val safeLimit = com.openlattice.chronicle.util.PaginationDefaults.clampLimit(limit)
@@ -196,7 +225,8 @@ public open class StudyComplianceService(
             return mapOf()
         }
 
-        return complianceViolations(enabledStudiesSettings, getActiveStudyParticipants(enabledStudiesSettings))
+        return alerts.refresh(enabledStudiesSettings)
+            ?: complianceViolations(enabledStudiesSettings, getActiveStudyParticipants(enabledStudiesSettings))
     }
 
     private fun complianceViolations(
@@ -227,11 +257,15 @@ public open class StudyComplianceService(
         val platform = sources.firstOrNull()?.platform ?: return emptyList()
         val studyIds = sources.map { it.studyId }.toSet()
         val participants = sources.map { it.participantId }.toSet()
-        val sql = recentResearchUploadsSql(platform, settings.filterKeys { it in studyIds }, androidAppUsageOnly)
+        val policies = settings.filterKeys { it in studyIds }
+        fun receiptQuery(modern: Boolean): String {
+            val sql = recentResearchUploadsSql(platform, policies, androidAppUsageOnly, modern)
+            return "SELECT * FROM ($sql) receipts WHERE participant_id = ANY(?)"
+        }
         val recent = BasePostgresIterable(
-            PreparedStatementHolderSupplier(
-                storageResolver.getEventStorageWithFlavor(),
-                "SELECT * FROM ($sql) receipts WHERE participant_id = ANY(?)",
+            StreamingReadTransaction(
+                storageResolver.getEventStorageWithFlavor(), receiptQuery(false), 1024,
+                modernSql = receiptQuery(true),
             ) { statement -> statement.setArray(1, PostgresArrays.createTextArray(statement.connection, participants)) }
         ) { rows ->
             ReceiptScope(
@@ -260,7 +294,10 @@ public open class StudyComplianceService(
     private fun getActiveStudyParticipants(
         settings: Map<UUID, Map<StudySettingType, StudySetting>>, limit: Int = Int.MAX_VALUE, offset: Int = 0,
     ): List<ParticipantSource> = BasePostgresIterable(
-        StreamingReadTransaction(storageResolver.getPlatformStorage(), activeParticipantSourcesSql(settings), 1024) {
+        StreamingReadTransaction(
+            storageResolver.getPlatformStorage(), activeParticipantSourcesSql(settings), 1024,
+            modernSql = activeParticipantSourcesSql(settings, modern = true),
+        ) {
             it.setInt(1, limit)
             it.setInt(2, offset)
         }

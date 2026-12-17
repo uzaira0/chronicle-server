@@ -1,5 +1,6 @@
 package com.openlattice.chronicle.study
 
+import com.openlattice.chronicle.UsageEnrollmentFixtures.EnrollmentDevice
 import com.openlattice.chronicle.collection.IosCollectionSection
 import com.openlattice.chronicle.collection.AndroidCollectionSection
 import com.openlattice.chronicle.collection.CollectionSettings
@@ -114,7 +115,7 @@ class StudyTests : ChronicleServerTests() {
         prepareUsageFixture(chronicleClient, studyId)
         val participant = TestDataFactory.participant(ParticipationStatus.ENROLLED)
         studyApi.registerParticipant(studyId, participant)
-        val (replay, _) = newUsageEnrollment(studyId, participant.participantId, TestDataFactory.androidDevice())
+        val (replay, _) = newUsageEnrollment(studyId, participant.participantId)
         val attempts = 4
         val start = CountDownLatch(1)
         val pool = Executors.newFixedThreadPool(attempts)
@@ -430,10 +431,10 @@ class StudyTests : ChronicleServerTests() {
         val participant = TestDataFactory.participant(ParticipationStatus.ENROLLED)
         studyApi.registerParticipant(studyId, participant)
 
-        val sourceDevice = TestDataFactory.androidDevice()
+        val sourceDevice = EnrollmentDevice()
         val mobileApi = enrollUsageFixture(studyId, participant.participantId, sourceDevice).mobileApi
 
-        val chronicleData = TestDataFactory.chronicleUsageEvents(studyId, participant.participantId)
+        val chronicleData = TestDataFactory.chronicleUsageEvents()
         Assert.assertEquals(chronicleData.size, mobileApi.uploadAndroidUsageEventDataV4(
             studyId,
             participant.participantId,
@@ -449,8 +450,8 @@ class StudyTests : ChronicleServerTests() {
         prepareUsageFixture(chronicleClient, studyId)
         val participant = TestDataFactory.participant(ParticipationStatus.ENROLLED)
         studyApi.registerParticipant(studyId, participant)
-        val device = TestDataFactory.androidDevice()
-        val data = TestDataFactory.chronicleUsageEvents(studyId, participant.participantId, count = 1)
+        val device = EnrollmentDevice()
+        val data = TestDataFactory.chronicleUsageEvents(count = 1)
         val anonymousApi = RetrofitClientFactory.newClient(Environment.TESTING_CHRONICLE).create(StudyApi::class.java)
         Assert.assertEquals(HttpStatus.UNAUTHORIZED.value(), Assert.assertThrows(RhizomeRetrofitCallException::class.java) {
             anonymousApi.uploadAndroidUsageEventDataV4(studyId, participant.participantId, device.randomDeviceId, data)
@@ -465,7 +466,7 @@ class StudyTests : ChronicleServerTests() {
         val revised = usageSettingsWithoutUserIdentification(studyApi, studyId)
         // Another participant's acknowledgment cannot finish this pending attempt.
         val otherParticipant = TestDataFactory.participant().also { studyApi.registerParticipant(studyId, it) }
-        enrollUsageFixture(studyId, otherParticipant.participantId, TestDataFactory.androidDevice())
+        enrollUsageFixture(studyId, otherParticipant.participantId)
         val frozen = Assert.assertThrows(RhizomeRetrofitCallException::class.java) {
             studyApi.updateStudySettings(studyId, StudySettingType.DataCollection, revised)
         }
@@ -525,9 +526,9 @@ class StudyTests : ChronicleServerTests() {
         prepareUsageFixture(chronicleClient, studyId)
         val participant = TestDataFactory.participant(ParticipationStatus.ENROLLED)
         studyApi.registerParticipant(studyId, participant)
-        val device = TestDataFactory.androidDevice()
+        val device = EnrollmentDevice()
         val mobileApi = enrollUsageFixture(studyId, participant.participantId, device).mobileApi
-        val template = TestDataFactory.chronicleUsageEvents(studyId, participant.participantId, count = 1).single() as ChronicleUsageEvent
+        val template = TestDataFactory.chronicleUsageEvents(count = 1).single() as ChronicleUsageEvent
         val expected = linkedSetOf<java.time.Instant>()
         for ((index, status) in listOf(ParticipationStatus.PAUSED, ParticipationStatus.COLLECTION_COMPLETED).withIndex()) {
             studyApi.updateParticipationStatusAsRead(studyId, participant.participantId, status)
@@ -729,9 +730,9 @@ class StudyTests : ChronicleServerTests() {
         val participant = TestDataFactory.participant(ParticipationStatus.ENROLLED)
         studyApi.registerParticipant(studyId, participant)
 
-        val sourceDevice = TestDataFactory.androidDevice()
+        val sourceDevice = EnrollmentDevice()
         val mobileApi = enrollUsageFixture(studyId, participant.participantId, sourceDevice).mobileApi
-        val chronicleData = TestDataFactory.chronicleUsageEvents(studyId, participant.participantId)
+        val chronicleData = TestDataFactory.chronicleUsageEvents()
         Assert.assertEquals(chronicleData.size, mobileApi.uploadAndroidUsageEventDataV4(
             studyId, participant.participantId, sourceDevice.randomDeviceId, chronicleData,
         ).acceptedIds.size)

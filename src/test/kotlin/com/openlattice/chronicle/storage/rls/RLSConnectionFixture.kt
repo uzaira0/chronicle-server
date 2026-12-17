@@ -14,7 +14,7 @@ abstract class RLSConnectionFixture {
     companion object {
         @ClassRule
         @JvmField
-        val database = ChronicleContractTestSchema.prodPostgresContainer("chronicle_test")
+        val database = ChronicleContractTestSchema.legacyPostgresContainer("chronicle_test")
     }
 
     // JUnit creates one instance per test, inside the class rule, so the container is already up here.

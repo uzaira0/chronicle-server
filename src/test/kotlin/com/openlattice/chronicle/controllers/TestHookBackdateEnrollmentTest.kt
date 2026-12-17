@@ -58,7 +58,7 @@ class TestHookBackdateEnrollmentTest : ChronicleServerTests() {
         val (target, other) = List(2) {
             TestDataFactory.participant(ParticipationStatus.ENROLLED).also { participant ->
                 clientUser1.studyApi.registerParticipant(studyId, participant)
-                enrollUsageFixture(studyId, participant.participantId, TestDataFactory.androidDevice())
+                enrollUsageFixture(studyId, participant.participantId)
             }.participantId
         }
         val before = keyCreatedAt(studyId, target)
@@ -66,7 +66,7 @@ class TestHookBackdateEnrollmentTest : ChronicleServerTests() {
         val otherStudy = clientUser1.studyApi.createStudy(Study(title = "Other enrollment", contact = "tests@openlattice.com"))
         prepareUsageFixture(clientUser1, otherStudy)
         clientUser1.studyApi.registerParticipant(otherStudy, TestDataFactory.participant(ParticipationStatus.ENROLLED).copy(participantId = target))
-        enrollUsageFixture(otherStudy, target, TestDataFactory.androidDevice())
+        enrollUsageFixture(otherStudy, target)
         val otherStudyBefore = keyCreatedAt(otherStudy, target)
         assertEquals(1, before.size)
 

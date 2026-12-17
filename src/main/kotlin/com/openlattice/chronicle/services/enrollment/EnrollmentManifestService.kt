@@ -1,5 +1,7 @@
 package com.openlattice.chronicle.services.enrollment
 
+import com.openlattice.chronicle.storage.MODERN_STUDY_COLUMNS
+import com.openlattice.chronicle.storage.StorageLayout
 import com.fasterxml.jackson.databind.MapperFeature
 import com.fasterxml.jackson.databind.SerializationFeature
 import com.geekbeast.mappers.mappers.ObjectMappers
@@ -279,8 +281,9 @@ internal fun loadLockedStudy(connection: Connection, studyId: UUID): Study {
     // ResultSetAdapters.study expects the organization_ids projection used by StudyService queries.
     // Enrollment manifests do not consume organization membership, so project a typed empty set while
     // retaining a row lock on the authoritative studies row.
+    val columns = if (StorageLayout.isModern(connection)) MODERN_STUDY_COLUMNS else "studies.*"
     val sql = """
-        SELECT studies.*, ARRAY[]::uuid[] AS organization_ids
+        SELECT $columns, ARRAY[]::uuid[] AS organization_ids
         FROM studies
         WHERE study_id = ?
         FOR SHARE OF studies

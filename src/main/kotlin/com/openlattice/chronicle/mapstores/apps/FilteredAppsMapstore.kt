@@ -36,16 +36,19 @@ public open class FilteredAppsMapstore(
             SELECT ${STUDY_ID.name} FROM ${STUDIES.name}
         """.trimIndent()
 
+        // A cleared study needs an empty value so loadAll replaces the previous cached exclusions.
         private val LOAD_SQL = """
-            SELECT ${STUDY_ID.name}, array_agg(${PostgresEventColumns.APP_PACKAGE_NAME.name}) as $APP_PACKAGE_NAMES 
-            FROM ${FILTERED_APPS.name} WHERE ${STUDY_ID.name} = ANY(?)
-              AND chronicle_participant_data_visible(${STUDY_ID.name}, '')
+            SELECT s.${STUDY_ID.name}, ARRAY(
+                SELECT f.${PostgresEventColumns.APP_PACKAGE_NAME.name} FROM ${FILTERED_APPS.name} f
+                WHERE f.${STUDY_ID.name} = s.${STUDY_ID.name}
+            ) AS $APP_PACKAGE_NAMES
+            FROM ${STUDIES.name} s WHERE s.${STUDY_ID.name} = ANY(?)
+              AND chronicle_participant_data_visible(s.${STUDY_ID.name}, '')
               AND NOT EXISTS (
                   SELECT 1 FROM data_deletion_operations operation
-                  WHERE operation.study_id = ${FILTERED_APPS.name}.${STUDY_ID.name}
+                  WHERE operation.study_id = s.${STUDY_ID.name}
                     AND operation.mode = 'STUDY_ERASURE' AND operation.status = 'COMPLETED'
               )
-            GROUP BY ${STUDY_ID.name}
         """
 
         private val logger = LoggerFactory.getLogger(FilteredAppsMapstore::class.java)

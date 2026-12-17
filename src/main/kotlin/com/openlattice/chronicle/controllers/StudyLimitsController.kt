@@ -18,6 +18,7 @@ import com.openlattice.chronicle.study.StudyLimitsApi
 import com.openlattice.chronicle.study.StudyLimitsApi.Companion.STUDY
 import com.openlattice.chronicle.study.StudyLimitsApi.Companion.STUDY_ID
 import com.openlattice.chronicle.study.StudyLimitsApi.Companion.STUDY_ID_PATH
+import com.openlattice.chronicle.util.ifMatchHeader
 import jakarta.validation.Valid
 import org.springframework.http.MediaType
 import org.springframework.http.HttpHeaders
@@ -53,7 +54,7 @@ public open class StudyLimitsController @Inject constructor(
     override fun setStudyLimits(@PathVariable(STUDY_ID) studyId: UUID, @Valid @RequestBody studyLimits: StudyLimits) {
         ensureAdminAccess()
         val request = RequestContextHolder.getRequestAttributes() as? ServletRequestAttributes
-        val expectedRevision = parseSettingsRevisionPrecondition(request?.request?.getHeader(HttpHeaders.IF_MATCH))
+        val expectedRevision = parseSettingsRevisionPrecondition(request?.request?.ifMatchHeader())
         var nextRevision: Long? = null
         storageResolver.getPlatformStorage().connection.use { connection ->
             AuditedTransactionBuilder<Unit>(connection, auditingManager)

@@ -1,5 +1,6 @@
 package com.openlattice.chronicle.services.studies
 
+import com.openlattice.chronicle.auditing.AuditableEvent
 import com.openlattice.chronicle.auditing.AuditingManager
 import com.openlattice.chronicle.authorization.AclKey
 import com.openlattice.chronicle.authorization.AuthorizationManager
@@ -8,6 +9,8 @@ import com.openlattice.chronicle.authorization.Principal
 import com.openlattice.chronicle.authorization.PrincipalType
 import com.openlattice.chronicle.authorization.SecurableObjectType
 import com.openlattice.chronicle.authorization.SystemRole
+import com.openlattice.chronicle.authorization.SystemUser
+import com.openlattice.chronicle.ids.IdConstants
 import com.openlattice.chronicle.ids.HazelcastIdGenerationService
 import com.openlattice.chronicle.services.delete.DataDeletionOrchestrator
 import com.openlattice.chronicle.services.webhooks.WebhookService
@@ -30,6 +33,8 @@ import com.openlattice.chronicle.controllers.kAnyString
 import com.openlattice.chronicle.controllers.TestSecurityUtils
 import org.junit.After
 import org.mockito.Mockito.`when`
+import org.springframework.http.HttpStatus
+import org.springframework.web.server.ResponseStatusException
 import java.sql.Connection
 import java.sql.PreparedStatement
 import java.sql.ResultSet
@@ -68,6 +73,7 @@ class StudyLifecycleServiceTest {
         webhookService = Mockito.mock(WebhookService::class.java)
         mockHds = Mockito.mock(HikariDataSource::class.java)
         mockConnection = Mockito.mock(Connection::class.java)
+        com.openlattice.chronicle.services.upload.stubLegacyDatabase(mockConnection)
         mockPs = Mockito.mock(PreparedStatement::class.java)
         mockRs = Mockito.mock(ResultSet::class.java)
 
@@ -287,7 +293,9 @@ class StudyLifecycleServiceTest {
         service.archiveStudy(studyId, "test-user", expectedRevision = 0)
 
         Mockito.verify(mockConnection).prepareStatement(
-            Mockito.argThat<String> { sql -> sql.contains("FOR UPDATE") }
+            Mockito.argThat<String> { sql ->
+                sql.contains("FOR UPDATE") && sql.contains("AND NOT (NOT public.chronicle_participant_data_visible(s.study_id,")
+            }
         )
         // Verify the lifecycle event insert was executed
         Mockito.verify(insertPs).executeUpdate()
@@ -311,10 +319,15 @@ class StudyLifecycleServiceTest {
         `when`(mockConnection.prepareStatement(kAnyString())).thenReturn(statusPs)
         `when`(mockConnection.autoCommit).thenReturn(true)
 
-        // A stale revision does not matter: the archive it asked for already landed.
-        service.archiveStudy(UUID.randomUUID(), "test-user", expectedRevision = 41)
+        val studyId = UUID.randomUUID()
+        `when`(studyService.getStudySettingsRevision(mockConnection, studyId)).thenReturn(42L)
+        val stale = assertThrows(ResponseStatusException::class.java) {
+            service.archiveStudy(studyId, "test-user", expectedRevision = 41)
+        }
+        assertEquals(HttpStatus.PRECONDITION_FAILED, stale.statusCode)
+        service.archiveStudy(studyId, "test-user", expectedRevision = 42)
 
-        Mockito.verify(mockConnection, Mockito.times(1)).prepareStatement(kAnyString())
+        Mockito.verify(mockConnection, Mockito.times(2)).prepareStatement(kAnyString())
         Mockito.verifyNoInteractions(webhookService)
     }
 
@@ -379,9 +392,15 @@ class StudyLifecycleServiceTest {
         `when`(mockConnection.prepareStatement(kAnyString())).thenReturn(statusPs)
         `when`(mockConnection.autoCommit).thenReturn(true)
 
-        service.unarchiveStudy(UUID.randomUUID(), "test-user", expectedRevision = 41)
+        val studyId = UUID.randomUUID()
+        `when`(studyService.getStudySettingsRevision(mockConnection, studyId)).thenReturn(42L)
+        val stale = assertThrows(ResponseStatusException::class.java) {
+            service.unarchiveStudy(studyId, "test-user", expectedRevision = 41)
+        }
+        assertEquals(HttpStatus.PRECONDITION_FAILED, stale.statusCode)
+        service.unarchiveStudy(studyId, "test-user", expectedRevision = 42)
 
-        Mockito.verify(mockConnection, Mockito.times(1)).prepareStatement(kAnyString())
+        Mockito.verify(mockConnection, Mockito.times(2)).prepareStatement(kAnyString())
         Mockito.verifyNoInteractions(webhookService)
     }
 
@@ -434,12 +453,7 @@ class StudyLifecycleServiceTest {
         Mockito.verify(schedulePs).setObject(kEq(3), kAny<OffsetDateTime>())
         Mockito.verify(schedulePs).setObject(4, operationId)
         Mockito.verify(schedulePs).setString(5, StudyLifecycleStatus.ACTIVE.name)
-        Mockito.verify(webhookService).enqueueEvent(
-            kEq(mockConnection),
-            kEq(studyId),
-            kEq(WebhookEventType.STUDY_STATUS_CHANGED),
-            kAny(),
-        )
+        Mockito.verifyNoInteractions(webhookService)
     }
 
     @Test
@@ -591,9 +605,16 @@ class StudyLifecycleServiceTest {
             .labels(com.openlattice.chronicle.observability.ChronicleMetrics.BackgroundTask.AUTO_ARCHIVE.label)
         val before = failures.get()
 
+        TestSecurityUtils.clearSecurityContext()
         service.autoArchiveExpiredStudies()
 
         assertEquals(before + 1, failures.get(), 0.0)
+        val events = org.mockito.kotlin.argumentCaptor<List<AuditableEvent>>()
+        Mockito.verify(auditingManager).recordEvents(kEq(mockConnection), events.capture())
+        val audit = events.firstValue.single()
+        assertEquals(archived, audit.study)
+        assertEquals(IdConstants.CHRONICLE.id, audit.securablePrincipalId)
+        assertEquals(SystemUser.CHRONICLE.principal, audit.principal)
         Mockito.verify(webhookService).enqueueEvent(
             kEq(mockConnection), kEq(archived), kEq(WebhookEventType.STUDY_STATUS_CHANGED), kAny(),
         )

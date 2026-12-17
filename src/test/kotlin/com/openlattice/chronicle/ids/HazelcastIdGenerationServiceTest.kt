@@ -157,7 +157,7 @@ class HazelcastIdGenerationServiceTest {
     /** The study, participant and candidate ids a deployment issues come from the pod's bean, so that bean must be random. */
     @Test
     fun `the production bean issues random ids`() {
-        withService(create = { clients -> ChronicleServerServicesPod().idGenerationService(clients) }) { _, queue, block, available ->
+        withService(random = true, create = { clients -> ChronicleServerServicesPod().idGenerationService(clients) }) { _, queue, block, available ->
             Mockito.doAnswer { invocation ->
                 available.put(invocation.getArgument(0))
                 if (available.size >= 3) block.await()
@@ -181,7 +181,9 @@ class HazelcastIdGenerationServiceTest {
         val available = LinkedBlockingQueue<UUID>()
         val block = CountDownLatch(1)
         Mockito.`when`(clients.getClient("IDS")).thenReturn(instance)
-        Mockito.`when`(instance.getMap<Long, Range>("ID_GENERATION")).thenReturn(scrolls)
+        val ranges = Mockito.`when`(instance.getMap<Long, Range>("ID_GENERATION"))
+        if (random) ranges.thenThrow(AssertionError("Random UUIDs must not initialize the sequential map"))
+        else ranges.thenReturn(scrolls)
         Mockito.`when`(instance.getQueue<UUID>("ID_GENERATION")).thenReturn(queue)
         Mockito.`when`(scrolls.isEmpty).thenReturn(false)
         Mockito.`when`(queue.take()).thenAnswer { available.take() }

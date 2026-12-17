@@ -15,7 +15,7 @@ class AuditMutationPrivilegesTest {
     companion object {
         @ClassRule
         @JvmField
-        val postgres = ChronicleContractTestSchema.prodPostgresContainer("chronicle_legacy_audit_truncate")
+        val postgres = ChronicleContractTestSchema.legacyPostgresContainer("chronicle_legacy_audit_truncate")
     }
 
     @Test

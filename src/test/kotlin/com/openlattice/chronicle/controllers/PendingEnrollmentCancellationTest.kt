@@ -1,5 +1,6 @@
 package com.openlattice.chronicle.controllers
 
+import com.openlattice.chronicle.UsageEnrollmentFixtures.EnrollmentDevice
 import com.openlattice.chronicle.collection.CollectionPlatform
 import com.geekbeast.mappers.mappers.ObjectMappers
 import com.geekbeast.retrofit.RhizomeRetrofitCallException
@@ -85,9 +86,9 @@ class PendingEnrollmentCancellationTest : ChronicleServerTests() {
         val participant = TestDataFactory.participant(ParticipationStatus.ENROLLED)
         val participantId = participant.participantId
         api.registerParticipant(studyId, participant)
-        val device = TestDataFactory.androidDevice()
+        val device = EnrollmentDevice()
         val mobile = enrollUsageFixture(studyId, participantId, device).mobileApi
-        val template = TestDataFactory.chronicleUsageEvents(studyId, participantId, count = 1).single() as ChronicleUsageEvent
+        val template = TestDataFactory.chronicleUsageEvents(count = 1).single() as ChronicleUsageEvent
         val event = template.copy(timestamp = template.timestamp.withNano(0))
         val data = ChronicleData(listOf(event))
         assertEquals(1, mobile.uploadAndroidUsageEventDataV4(studyId, participantId, device.randomDeviceId, data).acceptedIds.size)
@@ -99,9 +100,9 @@ class PendingEnrollmentCancellationTest : ChronicleServerTests() {
             accessService.createAccessCode(studyId, pendingId, ParticipantFormKind.ENROLLMENT,
                 null, null, null, ParticipantAccessCodeIssuerType.RESEARCHER, "cancellation-test").accessCode
         }
-        val pendingDevice = TestDataFactory.androidDevice()
+        val pendingDevice = EnrollmentDevice()
         val pendingEnrollment = beginUsageEnrollmentFixture(studyId, pendingId, pendingDevice, accessCode = code)
-        val anotherPendingDevice = TestDataFactory.androidDevice()
+        val anotherPendingDevice = EnrollmentDevice()
         beginUsageEnrollmentFixture(studyId, pendingId, anotherPendingDevice)
         replayUsageEnrollmentFixture(pendingEnrollment)
         val base = "/study/$studyId"
@@ -148,7 +149,7 @@ class PendingEnrollmentCancellationTest : ChronicleServerTests() {
     @Test
     fun cancellationBeforeKeyInstallationPreventsLateInstall() {
         val (studyId, participantId) = registeredUsageParticipant("Cancel before key installation")
-        val replay = newUsageEnrollment(studyId, participantId, TestDataFactory.androidDevice()).first
+        val replay = newUsageEnrollment(studyId, participantId).first
         bindWithoutInstallingKey(replay)
 
         // Mere absence is never acknowledged: another device or an attempt never bound stays a permanent refusal.
@@ -176,9 +177,9 @@ class PendingEnrollmentCancellationTest : ChronicleServerTests() {
     @Test
     fun aFailedKeyInstallationDoesNotBlockANewInvitation() {
         val (studyId, participantId) = registeredUsageParticipant("Replacement after failed key installation")
-        val failed = newUsageEnrollment(studyId, participantId, TestDataFactory.androidDevice()).first
+        val failed = newUsageEnrollment(studyId, participantId).first
         bindWithoutInstallingKey(failed)
-        val retry = enrollUsageFixture(studyId, participantId, TestDataFactory.androidDevice())
+        val retry = enrollUsageFixture(studyId, participantId)
         assertEquals(1, liveKeysWithMaterialOf(retry.replay))
         // This exact attempt already passed the binding check, so installation has to check again.
         val delayedInstall = assertThrows(RhizomeRetrofitCallException::class.java) { submitUsageEnrollment(failed) }
@@ -192,7 +193,7 @@ class PendingEnrollmentCancellationTest : ChronicleServerTests() {
     @Test
     fun phoneCancelAfterTheKeyInstalledRevokesTheAttemptAndNeverWithdraws() {
         val (studyId, participantId) = registeredUsageParticipant("Install before cancellation")
-        val enrollment = beginUsageEnrollmentFixture(studyId, participantId, TestDataFactory.androidDevice())
+        val enrollment = beginUsageEnrollmentFixture(studyId, participantId)
         assertEquals(1, keysWithMaterialOf(enrollment.replay))
 
         val receipt = cancelAttempt(enrollment.replay)
@@ -208,7 +209,7 @@ class PendingEnrollmentCancellationTest : ChronicleServerTests() {
     @Test
     fun dashboardCancelAfterTheKeyInstalledRefusesThePhoneAsCancelled() {
         val (studyId, participantId) = registeredUsageParticipant("Dashboard cancel after key installation")
-        val enrollment = beginUsageEnrollmentFixture(studyId, participantId, TestDataFactory.androidDevice())
+        val enrollment = beginUsageEnrollmentFixture(studyId, participantId)
 
         assertEquals(204, request("/study/$studyId/participant/$participantId/pending-enrollment/cancel", "POST").statusCode())
 
@@ -228,7 +229,7 @@ class PendingEnrollmentCancellationTest : ChronicleServerTests() {
     fun aReinstalledPhoneEnrollsWithANewLinkAfterTheDashboardCancelsItsPendingAttempt() {
         val (studyId, participantId) = registeredUsageParticipant("Reinstall during a pending enrollment")
         val base = "/study/$studyId"
-        val lost = beginUsageEnrollmentFixture(studyId, participantId, TestDataFactory.androidDevice())
+        val lost = beginUsageEnrollmentFixture(studyId, participantId)
         assertEquals(listOf(participantId), pendingEnrollments(studyId))
 
         assertEquals(204, request("$base/participant/$participantId/pending-enrollment/cancel", "POST").statusCode())
@@ -239,13 +240,13 @@ class PendingEnrollmentCancellationTest : ChronicleServerTests() {
         assertEquals(invitation.body(), 200, invitation.statusCode())
         val code = mapper.readTree(invitation.body()).path("accessCode").asText()
         // The reinstalled app is a new installation: a new random device id and a new key.
-        val reinstalled = beginUsageEnrollmentFixture(studyId, participantId, TestDataFactory.androidDevice(), accessCode = code)
+        val reinstalled = beginUsageEnrollmentFixture(studyId, participantId, accessCode = code)
         assertEquals(listOf(participantId), pendingEnrollments(studyId))
         acknowledgeUsageFixture(reinstalled)
 
         assertEquals(emptyList<String>(), pendingEnrollments(studyId))
         assertEquals(1, liveKeysWithMaterialOf(reinstalled.replay))
-        val events = TestDataFactory.chronicleUsageEvents(studyId, participantId, count = 1)
+        val events = TestDataFactory.chronicleUsageEvents(count = 1)
         assertEquals(1, reinstalled.mobileApi.uploadAndroidUsageEventDataV4(
             studyId, participantId, reinstalled.replay.device.randomDeviceId, events).acceptedIds.size)
         assertRefusedAsCancelled(lost)
@@ -256,7 +257,7 @@ class PendingEnrollmentCancellationTest : ChronicleServerTests() {
     @Test
     fun cancelAfterTheEnrollmentAcknowledgmentIsRefused() {
         val (studyId, participantId) = registeredUsageParticipant("Cancel after acknowledgment")
-        val enrollment = enrollUsageFixture(studyId, participantId, TestDataFactory.androidDevice())
+        val enrollment = enrollUsageFixture(studyId, participantId)
 
         assertEquals(204, request("/study/$studyId/participant/$participantId/pending-enrollment/cancel", "POST").statusCode())
         val refused = cancelAttempt(enrollment.replay)
@@ -269,7 +270,7 @@ class PendingEnrollmentCancellationTest : ChronicleServerTests() {
     @Test
     fun aCancelledUnboundAttemptRefusesItsDelayedEnroll() {
         val (studyId, participantId) = registeredUsageParticipant("Cancel before the enroll arrives")
-        val replay = newUsageEnrollment(studyId, participantId, TestDataFactory.androidDevice()).first
+        val replay = newUsageEnrollment(studyId, participantId).first
 
         assertEquals(410, cancelAttempt(replay).statusCode())
         val delayed = assertThrows(RhizomeRetrofitCallException::class.java) { submitUsageEnrollment(replay) }
@@ -285,7 +286,7 @@ class PendingEnrollmentCancellationTest : ChronicleServerTests() {
     @Test
     fun anEnrollThatLosesTheDeviceLockToADashboardCancelIsAnsweredAsCancelled() {
         val (studyId, participantId) = registeredUsageParticipant("Cancel between bind and key installation")
-        val replay = newUsageEnrollment(studyId, participantId, TestDataFactory.androidDevice()).first
+        val replay = newUsageEnrollment(studyId, participantId).first
         val executor = Executors.newSingleThreadExecutor()
         try {
             hds.connection.use { barrier ->
@@ -329,7 +330,7 @@ class PendingEnrollmentCancellationTest : ChronicleServerTests() {
         )
         assertEquals(status.body(), 410, status.statusCode())
         assertEquals(EnrollmentAttemptContracts.ENROLLMENT_CANCELLED_CODE, mapper.readTree(status.body()).path("code").asText())
-        val events = TestDataFactory.chronicleUsageEvents(replay.studyId, replay.participantId, count = 1)
+        val events = TestDataFactory.chronicleUsageEvents(count = 1)
         assertCancelled(assertThrows(RhizomeRetrofitCallException::class.java) {
             enrollment.mobileApi.uploadAndroidUsageEventDataV4(
                 replay.studyId, replay.participantId, replay.device.randomDeviceId, events)
@@ -432,7 +433,7 @@ class PendingEnrollmentCancellationTest : ChronicleServerTests() {
         prepareUsageFixture(clientUser1, studyId)
         val participant = TestDataFactory.participant(ParticipationStatus.ENROLLED)
         api.registerParticipant(studyId, participant)
-        val device = TestDataFactory.androidDevice()
+        val device = EnrollmentDevice()
         val enrollment = beginUsageEnrollmentFixture(studyId, participant.participantId, device)
         hds.connection.use { barrier ->
             barrier.autoCommit = false

@@ -66,6 +66,7 @@ class PendingEnrollmentAuditTest {
         val pool = mock<HikariDataSource>()
         whenever(storage.getPlatformStorage()).thenReturn(pool)
         whenever(pool.connection).thenReturn(connection)
+        com.openlattice.chronicle.services.upload.stubLegacyDatabase(connection)
         var autoCommit = true
         whenever(connection.autoCommit).thenAnswer { autoCommit }
         doAnswer { autoCommit = it.getArgument(0); null }.whenever(connection).setAutoCommit(any())

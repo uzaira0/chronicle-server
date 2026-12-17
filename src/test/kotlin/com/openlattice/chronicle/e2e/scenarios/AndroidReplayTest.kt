@@ -1,5 +1,6 @@
 package com.openlattice.chronicle.e2e.scenarios
 
+import com.openlattice.chronicle.UsageEnrollmentFixtures.EnrollmentDevice
 import com.openlattice.chronicle.collection.AndroidCollectionSection
 import com.openlattice.chronicle.collection.CollectionSettings
 import com.openlattice.chronicle.collection.AndroidCollectionSource
@@ -209,9 +210,11 @@ class AndroidReplayTest : ChronicleServerTests() {
     /** Posts each usage body to the usage route; the receipt must accept every clientEventId it carries. */
     private fun ingestUsage(studyId: UUID, participantId: String, headers: Map<String, String>, bodies: Collection<ByteArray>) {
         for (body in bodies) {
+            val events = mapper.readTree(body)
+            assertTrue("Usage identity comes from the route", events.none { it.has("studyId") || it.has("participantId") })
             val response = post(participantPath(studyId, participantId, StudyApi.ANDROID_PATH), headers, body)
             assertEquals(response.body(), 200, response.statusCode())
-            assertReceipt("usage", mapper.readTree(body).map { it.path("clientEventId").asText() }.toSet(), response.body())
+            assertReceipt("usage", events.map { it.path("clientEventId").asText() }.toSet(), response.body())
         }
     }
 
@@ -240,12 +243,13 @@ class AndroidReplayTest : ChronicleServerTests() {
         val studyId = study(acknowledged + declined, DISCLOSURE_VERSION)
         // The capture's participant id is not one this server issues; a registered one takes its path segment.
         val participantId = register(studyId)
-        val (invitation, preview) = UsageEnrollmentFixtures.newUsageEnrollment(studyId, participantId, TestDataFactory.androidDevice())
+        val (invitation, preview) = UsageEnrollmentFixtures.newUsageEnrollment(studyId, participantId)
 
         // Device metadata is whatever the build reports (Robolectric here): the server must store what the phone sent.
         val expectedDevice = mapper.readTree(enroll.path("body").asText()) as ObjectNode
         assertEquals("com.openlattice.chronicle.sources.AndroidDevice", expectedDevice.path("@class").asText())
-        assertEquals(ENROLL_DEVICE, expectedDevice.path("randomDeviceId").asText())
+        assertTrue(!expectedDevice.has("randomDeviceId"))
+        assertTrue(expectedDevice.path("device").asText() != ENROLL_DEVICE)
         assertEquals(ENROLL_DEVICE, capturedHeader(enroll, ChronicleHeaders.RANDOM_DEVICE_ID_HEADER))
         assertEquals("00000000-0000-4000-8000-000000000008",
             capturedHeader(enroll, ChronicleHeaders.ENROLLMENT_ATTEMPT_ID_HEADER))
@@ -258,7 +262,7 @@ class AndroidReplayTest : ChronicleServerTests() {
         assertEquals("the issued key is the proposed one", PROPOSED_KEY,
             mapper.readTree(enrolled.body()).path("apiKey").asText())
         val device = researcher.studyApi.getStudyDevices(studyId).getValue(participantId).single()
-        expectedDevice.remove(listOf("randomDeviceId", "fcmRegistrationToken"))
+        expectedDevice.remove("fcmRegistrationToken")
         assertEquals(expectedDevice, mapper.valueToTree<JsonNode>(device.getValue("sourceDevice")))
 
         assertEquals(ENROLL_DEVICE, capturedHeader(ack, ChronicleHeaders.RANDOM_DEVICE_ID_HEADER))
@@ -291,7 +295,7 @@ class AndroidReplayTest : ChronicleServerTests() {
         val studyId = study(PILOT_MODULES)
         val participantId = register(studyId, PILOT_PARTICIPANT)
         val enrolled = UsageEnrollmentFixtures.enrollUsageFixture(studyId, participantId,
-            TestDataFactory.androidDevice().copy(randomDeviceId = PILOT_DEVICE))
+            EnrollmentDevice(randomDeviceId = PILOT_DEVICE))
         for ((route, body) in bodies) {
             val response = post(participantPath(studyId, participantId, ROUTES.getValue(route)), mobileHeaders(enrolled), body)
             assertEquals("$route ${response.body()}", 200, response.statusCode())
@@ -342,7 +346,7 @@ class AndroidReplayTest : ChronicleServerTests() {
         val studyId = study(PILOT_MODULES)
         val participantId = register(studyId)
         val deviceA = UsageEnrollmentFixtures.enrollUsageFixture(studyId, participantId,
-            TestDataFactory.androidDevice().copy(randomDeviceId = "usage-device-a"))
+            EnrollmentDevice(randomDeviceId = "usage-device-a"))
         ingestUsage(studyId, participantId, mobileHeaders(deviceA), listOf(deviceABody))
         val retried = mapper.writeValueAsBytes(deviceAEvents.take(1))
         ingestUsage(studyId, participantId, mobileHeaders(deviceA), listOf(retried))
@@ -352,7 +356,7 @@ class AndroidReplayTest : ChronicleServerTests() {
         val firstKey = keys.listApiKeys(studyId).single { it.participantId == participantId }
         keys.revokeApiKey(studyId, firstKey.keyId)
         val deviceB = UsageEnrollmentFixtures.enrollUsageFixture(studyId, participantId,
-            TestDataFactory.androidDevice().copy(randomDeviceId = "usage-device-b"))
+            EnrollmentDevice(randomDeviceId = "usage-device-b"))
         ingestUsage(studyId, participantId, mobileHeaders(deviceB), listOf(deviceBBody))
         val rejected = post(participantPath(studyId, participantId, StudyApi.ANDROID_PATH), mobileHeaders(deviceA), retried)
         assertEquals("ended device must not upload after replacement", 401, rejected.statusCode())
@@ -407,7 +411,7 @@ class AndroidReplayTest : ChronicleServerTests() {
         val studyId = study(PILOT_MODULES)
         // The journey uses AuditStores' fixed participant; this server mints the study id.
         val participantId = register(studyId, "participant-001")
-        val enrolled = UsageEnrollmentFixtures.enrollUsageFixture(studyId, participantId, TestDataFactory.androidDevice())
+        val enrolled = UsageEnrollmentFixtures.enrollUsageFixture(studyId, participantId)
         ingestUsage(studyId, participantId, mobileHeaders(enrolled), bodies)
         flush()
         val times = rows.map { OffsetDateTime.parse(it.path("timestamp").asText()).toInstant() }

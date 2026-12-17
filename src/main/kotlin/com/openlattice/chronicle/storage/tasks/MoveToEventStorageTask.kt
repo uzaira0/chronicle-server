@@ -10,6 +10,7 @@ import com.openlattice.chronicle.services.upload.UploadType
 import com.openlattice.chronicle.storage.ChroniclePostgresTables
 import com.openlattice.chronicle.storage.UsageEventStorageWriter
 import com.openlattice.chronicle.storage.PinnedPlatformConnection
+import com.openlattice.chronicle.storage.StorageLayout
 import com.openlattice.chronicle.storage.DeletionTableLockOrder
 import com.openlattice.chronicle.storage.rls.RLSRequestContext
 import org.slf4j.LoggerFactory
@@ -62,6 +63,7 @@ public open class MoveToEventStorageTask : HazelcastFixedRateTask<MoveToEventSto
                 val platformStorage = storageResolver.getPlatformStorage()
                 storageResolver.requireDefaultDeletionStorageColocated()
                 platformStorage.connection.use { platform ->
+                    if (StorageLayout.isModern(platform)) return
                     platform.autoCommit = false
                     PinnedPlatformConnection.committing(platformStorage, platform) {
                         val fencedStudies = DeletionTableLockOrder.lockDrain(platform, "chronicle_usage_events")

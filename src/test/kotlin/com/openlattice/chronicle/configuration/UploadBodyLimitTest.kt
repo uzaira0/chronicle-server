@@ -1,5 +1,6 @@
 package com.openlattice.chronicle.configuration
 
+import com.geekbeast.mappers.mappers.ObjectMappers
 import com.openlattice.chronicle.auditing.AuditingManager
 import com.openlattice.chronicle.controllers.ChronicleServerExceptionHandler
 import com.openlattice.chronicle.controllers.StudyController
@@ -30,6 +31,34 @@ import org.springframework.web.context.support.AnnotationConfigWebApplicationCon
 import org.springframework.web.servlet.config.annotation.EnableWebMvc
 
 class UploadBodyLimitTest {
+    private fun assertUploadOverflow(response: MockHttpServletResponse) {
+        assertEquals(413, response.status)
+        val json = ObjectMappers.getJsonMapper().readTree(response.contentAsByteArray)
+        assertEquals(413, json.required("status").intValue())
+        assertEquals("tag:chronicle.internal,2026:REQUEST_TOO_LARGE", json.required("type").textValue())
+        assertEquals("Request body too large", json.required("message").textValue())
+        assertEquals(3, json.size())
+    }
+
+    @Test fun onlyServerSizeRefusalsOnMobileUploadRoutesAreTyped() {
+        val filter = SecurityHardeningConfig().requestSizeLimitFilter()
+        fun request(path: String, method: String = "POST", oversized: Boolean = true): MockHttpServletResponse {
+            val request = object : MockHttpServletRequest(method, "/chronicle/v4/study/test/participant/test/$path") {
+                override fun getContentLengthLong(): Long = if (oversized) UploadLimits.MAX_REQUEST_SIZE_BYTES + 1 else 0
+            }
+            val response = MockHttpServletResponse()
+            filter.doFilter(request, response) { _, res -> (res as MockHttpServletResponse).sendError(413) }
+            return response
+        }
+        for (path in listOf("android", "android/sensors/receipt", "android/release-diagnostics", "ios/upload-diagnostics",
+            "ios/screen-time", "ios/collection-ack")) assertUploadOverflow(request(path))
+        for (response in listOf(request("enroll"), request("ios/unknown"), request("android", "GET"),
+            request("android", oversized = false))) {
+            assertEquals(413, response.status)
+            assertEquals(0, response.contentAsByteArray.size)
+        }
+    }
+
     @Test fun mvcConversionReturns413ForStreamingMobileUploadOverflow() {
         AnnotationConfigApplicationContext(SecurityHardeningConfig::class.java, ParameterPollutionConfig::class.java).use { context ->
             context.beanFactory.registerSingleton("studyController", mock(StudyController::class.java))
@@ -63,6 +92,7 @@ class UploadBodyLimitTest {
                 .with { it.protocol = protocol; it }).andReturn().response
             assertEquals("protocol=$protocol extra=$extra",
                 if (extra == 0) HttpStatus.OK.value() else HttpStatus.CONTENT_TOO_LARGE.value(), response.status)
+            if (extra > 0) assertUploadOverflow(response)
         }
     }
 
@@ -90,7 +120,7 @@ class UploadBodyLimitTest {
 
     private fun assertWireBodyBoundary(contentType: String?, streaming: Boolean, extra: Int) {
         val body = ByteArray(UploadLimits.MAX_REQUEST_SIZE_BYTES.toInt() + extra)
-        val request = object : MockHttpServletRequest("POST", "/upload") {
+        val request = object : MockHttpServletRequest("POST", "/chronicle/v4/study/test/participant/test/ios/battery") {
             override fun getContentLengthLong(): Long = if (streaming) -1 else body.size.toLong()
         }
         request.contentType = contentType
@@ -102,6 +132,7 @@ class UploadBodyLimitTest {
         }
         assertEquals("contentType=$contentType streaming=$streaming extra=$extra",
             if (extra == 0) HttpStatus.NO_CONTENT.value() else HttpStatus.CONTENT_TOO_LARGE.value(), response.status)
+        if (extra > 0) assertUploadOverflow(response)
     }
 
     @Test fun decodedBoundaryIncludesExactLimit() {
@@ -120,6 +151,7 @@ class UploadBodyLimitTest {
                 (res as MockHttpServletResponse).status = 204
             }
             assertEquals(if (extra == 0) HttpStatus.NO_CONTENT.value() else HttpStatus.CONTENT_TOO_LARGE.value(), response.status)
+            if (extra > 0) assertUploadOverflow(response)
         }
     }
 

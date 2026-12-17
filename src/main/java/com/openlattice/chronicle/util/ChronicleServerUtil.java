@@ -30,6 +30,8 @@ public final class ChronicleServerUtil {
         return PARTICIPANTS_PREFIX.concat( studyId.toString() );
     }
 
+    public static final String PARQUET = "application/vnd.apache.parquet";
+
     public static void setDownloadContentType( HttpServletResponse response, FileType fileType ) {
 
         if ( fileType == null ) {
@@ -40,6 +42,9 @@ public final class ChronicleServerUtil {
         switch ( fileType ) {
             case csv:
                 response.setContentType( CustomMediaType.TEXT_CSV_VALUE );
+                break;
+            case parquet:
+                response.setContentType( PARQUET );
                 break;
             case yaml:
                 response.setContentType( CustomMediaType.TEXT_YAML_VALUE );
@@ -53,7 +58,7 @@ public final class ChronicleServerUtil {
 
     public static void setContentDisposition( HttpServletResponse response, String fileName, FileType fileType ) {
 
-        if ( fileType == FileType.csv || fileType == FileType.json ) {
+        if ( fileType == FileType.csv || fileType == FileType.json || fileType == FileType.parquet ) {
             // Sanitize fileName to prevent CRLF header injection (CWE-113)
             String safeName = fileName.replaceAll("[\\r\\n\"\\\\/]", "_");
             response.setHeader(

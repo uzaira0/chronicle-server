@@ -1,8 +1,15 @@
 package com.openlattice.chronicle.services.upload
 
+import com.openlattice.chronicle.services.studies.CollectionUploadAuthorization
+import com.openlattice.chronicle.services.studies.CollectionUploadRequest
+import com.openlattice.chronicle.storage.PinnedPlatformConnection
+import com.openlattice.chronicle.storage.ParticipantPurgeCutoff
+import com.openlattice.chronicle.storage.SensorBurstWriter
+import com.openlattice.chronicle.storage.SensorCapture
 import com.openlattice.chronicle.storage.withTransaction
 import com.openlattice.chronicle.storage.ParticipantCollectionGate
 
+import com.fasterxml.jackson.annotation.JsonInclude
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.geekbeast.mappers.mappers.ObjectMappers
 import com.geekbeast.util.StopWatch
@@ -14,7 +21,51 @@ import com.openlattice.chronicle.storage.StorageResolver
 import com.openlattice.chronicle.util.LogSanitizer
 import org.slf4j.LoggerFactory
 import org.slf4j.event.Level
+import java.sql.Connection
 import java.util.*
+
+public data class BurstEntry(val source: String, val captureSeq: Long, val trimmed: Int)
+public data class DiscardedBurst(val source: String, val captureSeq: Long, val reason: String)
+public data class SensorReceipt(
+    val accepted: List<BurstEntry>,
+    val discarded: List<DiscardedBurst>,
+    val settingsVersion: Int,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val decisionSeq: Long? = null,
+)
+
+/** Older servers also sent NOT_CONSENTED for unresolved sources. Only a proved discard carries its sequence. */
+internal fun CollectionUploadAuthorization.burstReceipt(
+    accepted: List<BurstEntry>, discarded: List<DiscardedBurst>,
+): SensorReceipt = SensorReceipt(accepted, discarded, settingsVersion,
+    if (discarded.isEmpty()) null else checkNotNull(provedDecisionSeq))
+
+internal fun writeSensorBursts(
+    connection: Connection, request: CollectionUploadRequest, captures: List<SensorCapture>,
+    authorization: CollectionUploadAuthorization, bodyBytes: Int, wireBytes: Int, notifySubmission: (Int) -> Unit,
+): SensorReceipt {
+    val (studyId, participantId, device) = request
+    val decision = checkNotNull(request.decisionSeq)
+    val cutoff = ParticipantPurgeCutoff.sensorCutoff(connection, request)
+    val tombstones = ParticipantPurgeCutoff.erasedBursts(connection, request, captures)
+    val (erased, live) = captures.partition { it.id in tombstones }
+    val (accepted, discarded) = live.partition { it.source in authorization.acceptedSources }
+    check(discarded.isEmpty() || authorization.provedDecisionSeq == decision && discarded.all { it.source in authorization.discardedSources })
+    val rows = accepted.map { it.forUpload(cutoff) }
+    val inserted = SensorBurstWriter(connection).write(
+        studyId, participantId, device, rows, captures.size, authorization.settingsVersion, decision, bodyBytes, wireBytes,
+    )
+    if (inserted > 0) notifySubmission(inserted)
+    val receipt = authorization.burstReceipt(
+        rows.map { BurstEntry(it.capture.source.id, it.capture.burst.captureSeq, it.trimmed) },
+        discarded.map { DiscardedBurst(it.source.id, it.burst.captureSeq, "NOT_CONSENTED") },
+    )
+    if (erased.isEmpty()) return receipt
+    return receipt.copy(
+        discarded = receipt.discarded + erased.map { DiscardedBurst(it.source.id, it.burst.captureSeq, "ERASED") },
+        decisionSeq = decision,
+    )
+}
 
 public open class AndroidSensorDataUploadService(
     private val storageResolver: StorageResolver,
@@ -24,6 +75,27 @@ public open class AndroidSensorDataUploadService(
         private const val MAX_SENSOR_VALUES = 16
         private val logger = LoggerFactory.getLogger(AndroidSensorDataUploadService::class.java)
         internal val mapper: ObjectMapper = ObjectMappers.newJsonMapper()
+    }
+
+    internal fun uploadBursts(
+        request: CollectionUploadRequest, captures: List<SensorCapture>,
+        authorization: CollectionUploadAuthorization, bodyBytes: Int, wireBytes: Int,
+        notifySubmission: (Int) -> Unit,
+    ): SensorReceipt {
+        val connection = checkNotNull(PinnedPlatformConnection.owningConnection(storageResolver.getPlatformStorage()))
+        return writeSensorBursts(connection, request, captures, authorization, bodyBytes, wireBytes, notifySubmission)
+    }
+
+    internal fun ensureWeek(studyKey: Int) {
+        storageResolver.getPlatformStorage().connection.use { connection ->
+            connection.withTransaction {
+                connection.prepareStatement("SELECT chronicle_sensor_partitions_ensure(?)").use {
+                    it.setInt(1, studyKey)
+                    it.execute()
+                }
+                connection.commit()
+            }
+        }
     }
 
     public fun upload(

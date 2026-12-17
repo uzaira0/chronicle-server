@@ -267,16 +267,13 @@ public class TestDataFactory private constructor() {
                 randomAlphanumeric(5),
                 randomAlphanumeric(5),
                 randomAlphanumeric(5),
-                randomAlphanumeric(5),
                 randomAlphanumeric(5)
             )
         }
 
-        public fun chronicleUsageEvents(studyId: UUID, participantId: String, count: Int = 10): ChronicleData {
+        public fun chronicleUsageEvents(count: Int = 10): ChronicleData {
             val usageEvents = (0 until count).map {
                 ChronicleUsageEvent(
-                    studyId,
-                    participantId,
                     RandomStringUtils.randomAlphanumeric(5),
                     RandomStringUtils.randomAlphanumeric(5),
                     RandomUtils.nextInt(0,100),

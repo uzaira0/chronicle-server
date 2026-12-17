@@ -24,7 +24,9 @@ import com.openlattice.chronicle.storage.PostgresColumns.Companion.SCREEN_TIME_T
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.SCREEN_TIME_UPDATED_AT
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.SCREEN_TIME_WEB_DOMAIN
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.STUDY_ID
+import java.sql.PreparedStatement
 import java.time.OffsetDateTime
+import java.time.temporal.ChronoUnit
 
 /**
  * The capture rules of [IOS_SCREEN_TIME_USAGE]. Apple reports a cumulative total for each app, web
@@ -126,22 +128,55 @@ internal object ScreenTimeUsageCaptures {
         GROUP BY ${STUDY_ID.name}, ${PARTICIPANT_ID.name}
     """.trimIndent()
 
+    // The V17-compatible display columns can differ by a microsecond for the very same instant.
+    // Compare the stored floor and remaining nanoseconds together, including at both range bounds.
+    const val STARTS_IN_RANGE = """
+        (observation_start_at, observation_start_ns) >= (?, ?)
+        AND (observation_start_at, observation_start_ns) < (?, ?)
+    """
+    const val ENDS_IN_RANGE = """
+        (observation_end_at, observation_end_ns) > (?, ?)
+        AND (observation_end_at, observation_end_ns) <= (?, ?)
+    """
+
+    fun bindModernRange(ps: PreparedStatement, first: Int, start: OffsetDateTime, end: OffsetDateTime) {
+        fun bind(index: Int, time: OffsetDateTime) {
+            // Keep JDBC's sentinel for an unbounded upper end.
+            ps.setObject(index, if (time == OffsetDateTime.MAX) time else time.truncatedTo(ChronoUnit.MICROS))
+            ps.setInt(index + 1, time.nano % 1000)
+        }
+        bind(first, start)
+        bind(first + 2, end)
+    }
+
     /**
      * Newest capture of each window entry among rows matching [where]. Sequence orders revisions inside one
      * generation. Cross-generation and legacy chronology is unknown, so their candidates use capture time.
      */
     fun newestCapturesSql(
         where: String, columns: String = IOS_SCREEN_TIME_USAGE.columns.joinToString(", ") { it.name },
+        modern: Boolean = false,
     ): String {
-        val window = WINDOW_ENTRY_SQL
-        val legacyOrder = "${SCREEN_TIME_CAPTURED_AT.name} DESC, $CAPTURE_ORDER_COLUMN DESC"
+        val source = if (modern) "public.export_ios_screen_time_usage" else IOS_SCREEN_TIME_USAGE.name
+        val window = if (modern) WINDOW_ENTRY.joinToString(", ") {
+            when (it) {
+                SCREEN_TIME_OBSERVATION_START -> "observation_start_at, observation_start_ns"
+                SCREEN_TIME_OBSERVATION_END -> "observation_end_at, observation_end_ns"
+                else -> windowEntryValue(it)
+            }
+        } else WINDOW_ENTRY_SQL
+        val clock = if (modern) "recorded_at DESC, recorded_ns DESC" else "${SCREEN_TIME_CAPTURED_AT.name} DESC"
+        val legacyOrder = "$clock, $CAPTURE_ORDER_COLUMN DESC"
+        val candidates = if (modern) {
+            "$columns, recorded_at, recorded_ns, observation_start_at, observation_start_ns, observation_end_at, observation_end_ns"
+        } else columns
         return """
             WITH generation_candidates AS (
-                SELECT $columns, $CAPTURE_ORDER_COLUMN, row_number() OVER (
+                SELECT $candidates, $CAPTURE_ORDER_COLUMN, row_number() OVER (
                     PARTITION BY $window, $CAPTURE_SEQUENCE_GENERATION_COLUMN
                     ORDER BY $CAPTURE_SEQUENCE_COLUMN DESC NULLS LAST, $legacyOrder
                 ) AS generation_rank
-                FROM ${IOS_SCREEN_TIME_USAGE.name}
+                FROM $source
                 WHERE $where
             )
             SELECT $columns FROM (

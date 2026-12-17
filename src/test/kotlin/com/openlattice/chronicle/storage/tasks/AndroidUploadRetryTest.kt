@@ -75,7 +75,7 @@ class AndroidUploadRetryTest {
     companion object {
         @ClassRule
         @JvmField
-        val postgres = ChronicleContractTestSchema.prodPostgresContainer("android_upload_retry")
+        val postgres = ChronicleContractTestSchema.legacyPostgresContainer("android_upload_retry")
         private lateinit var manager: DataSourceManager
         private lateinit var storage: StorageResolver
         private val mapper = ObjectMappers.newJsonMapper()
@@ -140,7 +140,7 @@ class AndroidUploadRetryTest {
             .insertOrUpdateParticipantStats(org.mockito.kotlin.any())
         val upload = AppDataUploadService(storage, studies)
         val received = OffsetDateTime.parse("2026-09-01T12:00:00Z")
-        val event = ChronicleUsageEvent(studyId = study, participantId = participant, appPackageName = "com.example.receipt",
+        val event = ChronicleUsageEvent(appPackageName = "com.example.receipt",
             interactionType = "Move to Foreground", timestamp = received.minusDays(1),
             timezone = "UTC", user = "", applicationLabel = "Receipt", clientEventId = UUID.randomUUID(),
             usageIdentityVersion = 2, uncertainReread = false)
@@ -206,7 +206,7 @@ class AndroidUploadRetryTest {
     @Test
     fun usageRetryAfterALostResponseStoresEachClientEventOnce() {
         val upload = AppDataUploadService(storage, Mockito.mock(StudyManager::class.java))
-        val event = ChronicleUsageEvent(studyId = study, participantId = participant, appPackageName = "com.example.retry",
+        val event = ChronicleUsageEvent(appPackageName = "com.example.retry",
             interactionType = "Move to Foreground", timestamp = OffsetDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.MICROS),
             timezone = "UTC", user = "", applicationLabel = "Retry", clientEventId = UUID.randomUUID(),
             usageIdentityVersion = 2, uncertainReread = false)
@@ -223,7 +223,7 @@ class AndroidUploadRetryTest {
     @Test
     fun logicalDuplicatesAreCountedWhenRemoved() {
         val upload = AppDataUploadService(storage, Mockito.mock(StudyManager::class.java))
-        val event = ChronicleUsageEvent(studyId = study, participantId = participant, appPackageName = "com.example.twice",
+        val event = ChronicleUsageEvent(appPackageName = "com.example.twice",
             interactionType = "Move to Foreground", timestamp = OffsetDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.MICROS),
             timezone = "UTC", user = "", applicationLabel = "Twice", clientEventId = UUID.randomUUID(),
             usageIdentityVersion = 2, uncertainReread = false)
@@ -401,7 +401,7 @@ class AndroidUploadRetryTest {
 
     private fun usageJson(at: String, id: UUID, zoneMember: String) = """[{
         "@class":"com.openlattice.chronicle.android.ChronicleUsageEvent",
-        "studyId":"$study","participantId":"$participant","appPackageName":"com.example.travel",
+        "appPackageName":"com.example.travel",
         "interactionType":"Move to Foreground","eventType":1,"timestamp":"$at",$zoneMember
         "user":"","applicationLabel":"Travel","clientEventId":"$id",
         "usageIdentityVersion":2,"uncertainReread":false
@@ -496,7 +496,7 @@ class AndroidUploadRetryTest {
         assertTrue(near(received).isEmpty())
     }
 
-    private fun usageEvent(packageName: String) = ChronicleUsageEvent(studyId = study, participantId = participant,
+    private fun usageEvent(packageName: String) = ChronicleUsageEvent(
         appPackageName = packageName, interactionType = "Move to Foreground",
         timestamp = OffsetDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.MICROS), timezone = "UTC", user = "",
         applicationLabel = packageName, clientEventId = UUID.randomUUID(),
@@ -626,7 +626,7 @@ class AndroidUploadRetryTest {
             override fun getDependency() = MoveToEventStorageTaskDependencies(storage, studies)
         }
         val start = OffsetDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.MICROS)
-        fun event(n: Long) = ChronicleUsageEvent(studyId = study, participantId = participant, appPackageName = "com.example.logs",
+        fun event(n: Long) = ChronicleUsageEvent(appPackageName = "com.example.logs",
             interactionType = "Move to Foreground", timestamp = start.plusSeconds(n), timezone = "UTC", user = "",
             applicationLabel = "Logs", clientEventId = UUID.randomUUID(),
             usageIdentityVersion = 2, uncertainReread = false)
@@ -643,22 +643,20 @@ class AndroidUploadRetryTest {
         assertEquals(emptyList<String>(), logs.filter { it.contains(participant) })
     }
 
-    /** An event naming another study and participant is stored only under the authenticated URL subject. */
     @Test
-    fun anEventNamingAnotherSubjectIsStoredUnderTheAuthenticatedSubject() {
+    fun usageWireDiscardsOldSubjectFieldsAndStoresTheAuthenticatedSubject() {
+        val mapper = JacksonSecurityConfig().secureObjectMapper()
+        val id = UUID.randomUUID()
+        val body = usageJson("2026-11-29T14:18:40.335Z", id,
+            """"timezone":"UTC","studyId":"${UUID.randomUUID()}","participantId":"someone-else",""")
+        val event = mapper.readValue(body, ChronicleData::class.java).single() as ChronicleUsageEvent
+        assertEquals(id, event.clientEventId)
         val upload = AppDataUploadService(storage, Mockito.mock(StudyManager::class.java))
-        val foreignStudy = UUID.randomUUID()
-        val event = ChronicleUsageEvent(studyId = foreignStudy, participantId = "someone-else", appPackageName = "com.example.subject",
-            interactionType = "Move to Foreground", timestamp = OffsetDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.MICROS),
-            timezone = "UTC", user = "", applicationLabel = "Subject", clientEventId = UUID.randomUUID(),
-            usageIdentityVersion = 2, uncertainReread = false)
         upload.uploadAndroidUsageEvents(study, participant, device, listOf(event))
+        assertEquals(listOf(participant), column("upload_buffer", "participant_id"))
         upload.drainEventStorage()
         assertEquals(listOf(participant), column("chronicle_usage_events", "participant_id"))
-        for (table in listOf("chronicle_usage_events", "upload_buffer")) {
-            assertEquals(table, 0, count("SELECT count(*) FROM $table WHERE study_id::text = ? OR participant_id = ?",
-                foreignStudy.toString(), "someone-else"))
-        }
+        assertEquals(listOf(event.clientEventId.toString()), column("chronicle_usage_events", "client_event_id"))
     }
 
     /** The scheduled mover and the admin drain queue behind one running batch, then both run; each event lands once. */
@@ -680,7 +678,7 @@ class AndroidUploadRetryTest {
             val start = OffsetDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.MICROS).minusDays(1)
             // More than one 128-row batch, so both drains find work once the running batch ends.
             val events = (0 until 300).map { n ->
-                ChronicleUsageEvent(studyId = study, participantId = participant, appPackageName = "com.example.overlap",
+                ChronicleUsageEvent(appPackageName = "com.example.overlap",
                     interactionType = "Move to Foreground", timestamp = start.plusSeconds(n.toLong()),
                     timezone = "UTC", user = "", applicationLabel = "Overlap", clientEventId = UUID.randomUUID(),
                     usageIdentityVersion = 2, uncertainReread = false)

@@ -1,5 +1,6 @@
 package com.openlattice.chronicle.filters
 
+import com.geekbeast.mappers.mappers.ObjectMappers
 import com.openlattice.chronicle.authorization.StudyAuthorizationService
 import com.openlattice.chronicle.storage.StorageResolver
 import com.openlattice.chronicle.storage.PinnedPlatformConnection
@@ -51,9 +52,7 @@ class ConcurrentEditFilterTest {
 
     @Test fun compressedEntityTagsMatchOnlyTheirOwnRevision() {
         for (resource in listOf("participant/P-1/annotations", "questionnaire/${UUID.randomUUID()}")) {
-            for (suffix in listOf("--gzip", "-gzip", "--br", "-br", "--zstd", "-zstd", "--deflate")) {
-                twoTabs(resource) { revision -> "W/\"${revision.trim('"')}$suffix\"" }
-            }
+            twoTabs(resource, compressed = true)
         }
     }
 
@@ -95,11 +94,12 @@ class ConcurrentEditFilterTest {
         resource: String,
         studyPath: String = UUID.randomUUID().toString(),
         pathTransform: (String) -> String = { it },
-        ifMatch: (String) -> String = { it },
+        compressed: Boolean = false,
     ) {
         val storage = mock(StorageResolver::class.java)
         val pool = mock(HikariDataSource::class.java)
         val connection = mock(Connection::class.java)
+        com.openlattice.chronicle.services.upload.stubLegacyDatabase(connection)
         val statement = mock(PreparedStatement::class.java)
         val rows = mock(ResultSet::class.java)
         `when`(storage.getPlatformStorage()).thenReturn(pool)
@@ -127,13 +127,38 @@ class ConcurrentEditFilterTest {
         assertEquals(persisted, loaded.contentAsString)
         assertEquals(revision, loaded.getHeader("ETag"))
         verify(connection).commit()
+        val digest = revision.removeSurrounding("\"")
+        val ifMatch = if (compressed) "\"$digest-gzip\"" else revision
+        if (compressed) {
+            fun refused(vararg tags: String): MockHttpServletResponse {
+                val request = MockHttpServletRequest("PATCH", path)
+                for (tag in tags) request.addHeader("If-Match", tag)
+                val result = MockHttpServletResponse()
+                filter.doFilter(request, result, FilterChain { _, _ -> fail("Unexpected edit for ${tags.toList()}") })
+                assertEquals(revision, result.getHeader("ETag"))
+                return result
+            }
+            val wildcard = refused("*")
+            assertEquals(400, wildcard.status)
+            assertEquals("application/problem+json", wildcard.contentType)
+            val problem = ObjectMappers.getJsonMapper().readTree(wildcard.contentAsByteArray)
+            assertEquals("tag:chronicle.internal,2026:PRECONDITION_WILDCARD_REFUSED", problem.path("type").asText())
+            assertEquals(400, problem.path("status").intValue())
+            for (suffix in listOf("--gzip", "-gzip-gzip", "-GZIP", "-br", "--br", "-zstd", "--zstd", "-deflate", "--deflate")) {
+                assertEquals(suffix, 412, refused("\"$digest$suffix\"").status)
+            }
+            assertEquals(412, refused("W/$revision").status)
+            assertEquals(412, refused("W/$ifMatch").status)
+            assertEquals(412, refused(digest).status)
+            assertEquals(412, refused(revision, ifMatch).status)
+        }
         var writes = 0
         val first = MockHttpServletResponse()
-        filter.doFilter(MockHttpServletRequest("PATCH", path).apply { addHeader("If-Match", ifMatch(revision)) }, first,
+        filter.doFilter(MockHttpServletRequest("PATCH", path).apply { addHeader("If-Match", ifMatch) }, first,
             FilterChain { _, _ -> persisted = "{\"title\":\"first tab\"}"; writes++ })
         assertEquals(200, first.status)
         val stale = MockHttpServletResponse()
-        filter.doFilter(MockHttpServletRequest("PATCH", path).apply { addHeader("If-Match", ifMatch(revision)) }, stale,
+        filter.doFilter(MockHttpServletRequest("PATCH", path).apply { addHeader("If-Match", ifMatch) }, stale,
             FilterChain { _, _ -> persisted = "second tab"; writes++ })
         assertEquals(412, stale.status)
         assertFilterError(stale, 412, "This resource changed; reload and merge before saving")

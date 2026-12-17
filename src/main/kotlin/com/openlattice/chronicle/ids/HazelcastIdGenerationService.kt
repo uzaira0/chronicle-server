@@ -46,7 +46,7 @@ public open class HazelcastIdGenerationService(
      * Each range owns a portion of the keyspace.
      */
     private val hazelcastInstance = clients.getClient(HazelcastClient.IDS.name)
-    private val scrolls = HazelcastMap.ID_GENERATION.getMap(hazelcastInstance)
+    private val scrolls by lazy { HazelcastMap.ID_GENERATION.getMap(hazelcastInstance) }
     private val idsQueue = HazelcastQueue.ID_GENERATION.getQueue(hazelcastInstance)
     private val localQueue = Queues.newArrayBlockingQueue<UUID>(NUM_PARTITIONS) as BlockingQueue<UUID>
     private val executor = Executors.newSingleThreadExecutor()

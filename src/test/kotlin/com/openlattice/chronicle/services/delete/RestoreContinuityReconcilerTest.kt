@@ -915,7 +915,7 @@ internal class RestoreContinuityReconcilerTest : RestoreContinuityTestFixture() 
 internal class RestoreContinuityCheckpointTest : RestoreContinuityTestFixture() {
     @Test
     fun `unsupported checkpoint contracts fail before any recovery mutation`() {
-        for (version in 2 until RestoreContinuityReconciler.CONTRACT_VERSION) {
+        for (version in (2 until RestoreContinuityReconciler.LEGACY_CONTRACT_VERSION) + RestoreContinuityReconciler.CONTRACT_VERSION) {
             fixture.seedRestoredOlderState()
             fixture.seedContinuityCheckpoint()
             bootstrapConnection().use { connection ->

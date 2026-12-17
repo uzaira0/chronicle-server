@@ -7,7 +7,7 @@ import com.openlattice.chronicle.auditing.AuditingComponent
 import com.openlattice.chronicle.auditing.AuditingManager
 import com.openlattice.chronicle.authorization.AclKey
 import com.openlattice.chronicle.data.ParticipationStatus
-import com.openlattice.chronicle.storage.PostgresColumns.Companion.REVOKED
+import com.openlattice.chronicle.storage.prepareCredentialStatement
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.STUDY_ID
 import com.openlattice.chronicle.storage.rls.RLSConnectionCustomizer
 import java.sql.Connection
@@ -225,7 +225,7 @@ internal class MobileWithdrawalIntentBinder(
         randomDeviceId: UUID,
         keyId: UUID,
     ) {
-        connection.prepareStatement(REVOKE_WITHDRAWAL_KEY_SQL).use { statement ->
+        connection.prepareCredentialStatement(REVOKE_WITHDRAWAL_KEY_SQL).use { statement ->
             statement.setObject(1, keyId)
             statement.setObject(2, studyId)
             statement.setString(3, participantId)
@@ -240,18 +240,18 @@ internal class MobileWithdrawalIntentBinder(
         participantId: String,
         randomDeviceId: UUID,
         keyId: UUID,
-    ): Boolean = connection.prepareStatement(LOCK_WITHDRAWAL_KEY_SQL).use { statement ->
+    ): Boolean = connection.prepareCredentialStatement(LOCK_WITHDRAWAL_KEY_SQL).use { statement ->
         statement.setObject(1, keyId)
         statement.setObject(2, studyId)
         statement.setString(3, participantId)
         statement.setObject(4, randomDeviceId)
         statement.executeQuery().use { resultSet ->
-            if (resultSet.next()) resultSet.getBoolean(REVOKED.name) else invalidWithdrawal()
+            if (resultSet.next()) resultSet.getBoolean(1) else invalidWithdrawal()
         }
     }
 
     private fun loadIntent(connection: Connection, keyId: UUID): WithdrawalIntentRecord? =
-        connection.prepareStatement(LOAD_WITHDRAWAL_INTENT_SQL).use { statement ->
+        connection.prepareCredentialStatement(LOAD_WITHDRAWAL_INTENT_SQL).use { statement ->
             statement.setObject(1, keyId)
             statement.executeQuery().use { resultSet ->
                 if (resultSet.next()) {
@@ -260,7 +260,7 @@ internal class MobileWithdrawalIntentBinder(
                         studyId = resultSet.getObject(STUDY_ID.name, UUID::class.java),
                         participantId = resultSet.getString("participant_id"),
                         randomDeviceId = resultSet.getObject("random_device_id", UUID::class.java),
-                        alreadyWithdrawn = resultSet.getBoolean("already_withdrawn"),
+                        alreadyWithdrawn = resultSet.getBoolean(5),
                     )
                 } else {
                     null
@@ -273,7 +273,7 @@ internal class MobileWithdrawalIntentBinder(
         intent: WithdrawalIntentRecord,
         keyId: UUID,
     ): WithdrawalIntentRecord {
-        connection.prepareStatement(INSERT_WITHDRAWAL_INTENT_SQL).use { statement ->
+        connection.prepareCredentialStatement(INSERT_WITHDRAWAL_INTENT_SQL).use { statement ->
             statement.setObject(1, intent.requestId)
             statement.setObject(2, keyId)
             statement.setObject(3, intent.studyId)

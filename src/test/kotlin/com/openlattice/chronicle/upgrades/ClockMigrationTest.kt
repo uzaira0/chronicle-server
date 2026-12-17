@@ -12,7 +12,7 @@ import java.util.UUID
 class ClockMigrationTest {
     @Test fun upgradingThePopulatedReleaseRetainsRawCapturesAndPendingUploads() {
         val schema = ChronicleContractTestSchema
-        schema.prodPostgresContainer("clock_migration").use { database ->
+        schema.legacyPostgresContainer("clock_migration").use { database ->
             database.start()
             database.createConnection("").use(schema::applyFrameworkBootstrap)
             FlywayMigrationService.baseConfiguration()
@@ -26,7 +26,7 @@ class ClockMigrationTest {
     /** Usage rows Android build 92 uploaded with a blank zone take the nearest recorded zone, else the study zone. */
     @Test fun blankUsageZonesTakeTheParticipantsNearestRecordedZoneElseTheStudyZone() {
         val schema = ChronicleContractTestSchema
-        schema.prodPostgresContainer("blank_zone_migration").use { database ->
+        schema.legacyPostgresContainer("blank_zone_migration").use { database ->
             database.start()
             database.createConnection("").use(schema::applyFrameworkBootstrap)
             FlywayMigrationService.baseConfiguration()
@@ -48,7 +48,7 @@ class ClockMigrationTest {
         val schema = ChronicleContractTestSchema
         val study = UUID.randomUUID()
         val dispute = UUID.randomUUID()
-        schema.prodPostgresContainer("remove_clock_dispute").use { database ->
+        schema.legacyPostgresContainer("remove_clock_dispute").use { database ->
             database.start()
             database.createConnection("").use(schema::applyFrameworkBootstrap)
             FlywayMigrationService.baseConfiguration()

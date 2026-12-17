@@ -2,6 +2,9 @@ package com.openlattice.chronicle.services.studies
 
 import com.openlattice.chronicle.collection.AndroidFlavour
 import com.openlattice.chronicle.collection.AndroidCollectionAcknowledgment
+import com.openlattice.chronicle.collection.AndroidCollectionSection
+import com.openlattice.chronicle.collection.AndroidSourceSetting
+import com.openlattice.chronicle.collection.IosCollectionSection
 import com.openlattice.chronicle.collection.CollectionSettings
 import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.geekbeast.mappers.mappers.ObjectMappers
@@ -484,6 +487,186 @@ class CollectionHaltWriteAtomicityTest {
         }
         assertEquals(listOf(setOf(module) to emptySet(), emptySet<AndroidCollectionSource>() to setOf(module),
             setOf(module) to emptySet()), outcomes)
+    }
+
+    @Test fun missingRequiredChoiceBlocksAdmissionUntilAnExplicitAnswer() {
+        val study = db.newStudy(required = true, settingsVersion = 1, sharedDevices = true)
+        val device = UUID.randomUUID()
+        val key = UUID.randomUUID()
+        val battery = setOf(AndroidCollectionSource.BATTERY)
+        postgres.createConnection("").use { connection ->
+            fun record(seq: Long, accepted: Set<AndroidCollectionSource>, declined: Set<AndroidCollectionSource> = emptySet()) =
+                db.seedDecision(connection, study, device, key, AndroidCollectionAcknowledgment(
+                    AndroidFlavour.research, accepted, OffsetDateTime.now(), declined, settingsVersion = 1,
+                    trigger = if (declined.isEmpty()) ConsentTrigger.PARTICIPANT_TOGGLE else ConsentTrigger.SETTINGS_CHANGE,
+                    decisionSeq = seq,
+                ))
+            record(3L, setOf(AndroidCollectionSource.USER_IDENTIFICATION))
+            assertThrows(CollectionHistoryIncomplete::class.java) {
+                guarded(study, device, battery, 1, 3L, allowPartial = true) { error("unexpected write") }
+            }
+            record(1L, battery)
+
+            fun admitted() = postgres.createConnection("").use { db ->
+                db.autoCommit = false
+                com.openlattice.chronicle.storage.ParticipantCollectionGate(db).isActive(study, PARTICIPANT_ID)
+            }
+            assertThrows(CollectionHistoryIncomplete::class.java) { admitted() }
+            assertThrows(CollectionHistoryIncomplete::class.java) { service.isCollectionHalted(study, PARTICIPANT_ID, device) }
+            assertFalse(service.isCollectionHalted(study, PARTICIPANT_ID, device, beforeUpload = true))
+            assertThrows(CollectionDecisionPendingException::class.java) { guarded(study, device, battery, 1, 2L) { } }
+            assertThrows(CollectionHistoryIncomplete::class.java) { guarded(study, device, battery, 1, 1L) { } }
+            record(2L, emptySet(), battery)
+            assertTrue(service.isCollectionHalted(study, PARTICIPANT_ID, device))
+            assertThrows(CollectionDecisionPendingException::class.java) { guarded(study, device, battery, 1, 4L) { } }
+            assertThrows(CollectionHaltedException::class.java) { guarded(study, device, battery, 1, 3L) { } }
+            record(5L, setOf(AndroidCollectionSource.USER_IDENTIFICATION))
+            assertFalse(service.isCollectionHalted(study, PARTICIPANT_ID, device, beforeUpload = true))
+            assertThrows(CollectionDecisionPendingException::class.java) { guarded(study, device, battery, 1, 4L) { } }
+            assertThrows(CollectionHistoryIncomplete::class.java) { guarded(study, device, battery, 1, 5L) { } }
+            assertThrows(CollectionHistoryIncomplete::class.java) { service.isCollectionHalted(study, PARTICIPANT_ID, device) }
+            assertThrows(CollectionHistoryIncomplete::class.java) { admitted() }
+            record(6L, battery)
+            assertTrue(admitted())
+            assertThrows(CollectionHistoryIncomplete::class.java) { guarded(study, device, battery, 1, 5L) { } }
+            assertEquals(battery, guarded(study, device, battery, 1, 6L) { it.acceptedSources })
+            record(4L, battery)
+            assertFalse(service.isCollectionHalted(study, PARTICIPANT_ID, device))
+            assertEquals(battery, guarded(study, device, battery, 1, 4L) { it.acceptedSources })
+        }
+    }
+
+    @Test fun optionalDeclineInAGapCanBecomeRequiredAfterCapture() {
+        val battery = AndroidCollectionSource.BATTERY
+        val lifecycle = AndroidCollectionSource.DEVICE_LIFECYCLE
+        fun settings(version: Int) = CollectionSettings(
+            android = AndroidCollectionSection(mapOf(
+                battery to AndroidSourceSetting(enabled = true, required = version == 2),
+                lifecycle to AndroidSourceSetting(enabled = true),
+            )), ios = IosCollectionSection(), settingsVersion = version,
+        )
+        val study = db.newStudy(required = false, settingsVersion = 1, collection = settings(1))
+        val device = UUID.randomUUID()
+        val key = UUID.randomUUID()
+        postgres.createConnection("").use { connection ->
+            fun record(seq: Long, version: Int, source: AndroidCollectionSource, decline: Boolean = false) =
+                db.seedDecision(connection, study, device, key, AndroidCollectionAcknowledgment(
+                    AndroidFlavour.research, if (decline) emptySet() else setOf(source), OffsetDateTime.now(),
+                    if (decline) setOf(source) else emptySet(), settingsVersion = version,
+                    trigger = ConsentTrigger.PARTICIPANT_TOGGLE, decisionSeq = seq,
+                ))
+            record(1L, 1, lifecycle)
+            record(3L, 1, lifecycle)
+            fun upload() = guarded(study, device, setOf(lifecycle), 1, 3L) { it.acceptedSources }
+            assertEquals(setOf(lifecycle), upload())
+            db.updateCollectionSettings(connection, study, required = true, settingsVersion = 2, collection = settings(2))
+            // No recorded battery choice precedes the gap. The missing event can still be a decline.
+            assertThrows(CollectionHistoryIncomplete::class.java) { upload() }
+            record(2L, 1, battery, decline = true)
+            assertThrows(CollectionHaltedException::class.java) { upload() }
+            record(4L, 2, battery)
+            assertEquals(setOf(lifecycle), upload())
+        }
+    }
+
+    @Test fun aLaterPartialDecisionCannotBridgeAMissingDecline() {
+        val battery = AndroidCollectionSource.BATTERY
+        val lifecycle = AndroidCollectionSource.DEVICE_LIFECYCLE
+        val sources = setOf(battery, lifecycle)
+        val settings = CollectionSettings(
+            android = AndroidCollectionSection(sources.associateWith { AndroidSourceSetting(enabled = true) }),
+            ios = IosCollectionSection(), settingsVersion = 1,
+        )
+        val study = db.newStudy(required = false, settingsVersion = 1, collection = settings)
+        val device = UUID.randomUUID()
+        val key = UUID.randomUUID()
+        val probe = UUID.randomUUID()
+        fun record(seq: Long, accepted: Set<AndroidCollectionSource>, declined: Set<AndroidCollectionSource> = emptySet()) =
+            postgres.createConnection("").use { connection ->
+                db.seedDecision(connection, study, device, key, AndroidCollectionAcknowledgment(
+                    AndroidFlavour.research, accepted, OffsetDateTime.now(), declined, settingsVersion = 1,
+                    trigger = ConsentTrigger.PARTICIPANT_TOGGLE, decisionSeq = seq,
+                ))
+            }
+        record(1L, setOf(battery))
+        record(3L, setOf(lifecycle))
+        assertEquals(setOf(battery), guarded(study, device, setOf(battery), 1, 1L) { it.acceptedSources })
+        assertEquals(setOf(lifecycle), guarded(study, device, setOf(lifecycle), 1, 3L) { it.acceptedSources })
+        for (seq in listOf(3L, null)) {
+            assertThrows(CollectionHistoryIncomplete::class.java) {
+                guarded(study, device, sources, 1, seq, allowPartial = true) { db.insertProbe(probe, study) }
+            }
+            assertFalse(db.probeExists(probe))
+        }
+        record(4L, sources)
+        // Uncited requests use the current choice. They cannot establish a capture-time decision.
+        assertEquals(sources, guarded(study, device, sources, 1, null, allowPartial = true) { it.acceptedSources })
+        assertEquals(sources, guarded(study, device, sources, 1, 4L) { it.acceptedSources })
+        assertThrows(CollectionHistoryIncomplete::class.java) {
+            guarded(study, device, sources, 1, 3L, allowPartial = true) { db.insertProbe(probe, study) }
+        }
+        assertFalse(db.probeExists(probe))
+        record(2L, emptySet(), setOf(battery))
+        val result = guarded(study, device, sources, 1, 3L, allowPartial = true) { it }
+        assertEquals(setOf(lifecycle), result.acceptedSources)
+        assertEquals(setOf(battery), result.discardedSources)
+    }
+
+    @Test fun anUnrecordedCaptureDecisionDefersTheEntireBatchUntilItsAcknowledgmentArrives() {
+        val usage = AndroidCollectionSource.USAGE_EVENTS
+        val added = setOf(AndroidCollectionSource.DEVICE_LIFECYCLE, AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS)
+        val sources = added + usage
+        val settings = CollectionSettings(
+            android = AndroidCollectionSection(sources.associateWith { AndroidSourceSetting(enabled = true) }),
+            ios = IosCollectionSection(),
+            settingsVersion = 1,
+        )
+        val study = db.newStudy(required = false, settingsVersion = 1, collection = settings)
+        val device = UUID.randomUUID()
+        val key = UUID.randomUUID()
+        fun record(seq: Long, accepted: Set<AndroidCollectionSource>, recordedDevice: UUID = device, recordedKey: UUID = key) =
+            postgres.createConnection("").use { connection ->
+                db.seedDecision(connection, study, recordedDevice, recordedKey, AndroidCollectionAcknowledgment(
+                    AndroidFlavour.research, accepted, OffsetDateTime.now(), settingsVersion = 1,
+                    trigger = ConsentTrigger.PARTICIPANT_TOGGLE, decisionSeq = seq,
+                ))
+            }
+        val request = CollectionUploadRequest(study, PARTICIPANT_ID, device, 1, 2L, key)
+        val probe = UUID.randomUUID()
+        val upload = {
+            service.withCollectionUploadRecheck(request, sources, allowPartial = true) { authorization ->
+                db.insertProbe(probe, study)
+                authorization
+            }
+        }
+
+        record(1L, setOf(usage))
+        assertThrows(CollectionDecisionPendingException::class.java) { upload() }
+        assertFalse(db.probeExists(probe))
+        // A restored backup can predate both the settings revision and the decision.
+        val laterRevision = request.copy(settingsVersion = 2)
+        assertThrows(CollectionDecisionPendingException::class.java) {
+            service.withCollectionUploadRecheck(laterRevision, sources, allowPartial = true) { db.insertProbe(probe, study) }
+        }
+        assertFalse(db.probeExists(probe))
+        record(3L, setOf(usage))
+        assertThrows(CollectionDecisionPendingException::class.java) { upload() }
+        assertFalse(db.probeExists(probe))
+        record(2L, added, recordedDevice = UUID.randomUUID(), recordedKey = UUID.randomUUID())
+        assertThrows(CollectionDecisionPendingException::class.java) { upload() }
+        assertFalse(db.probeExists(probe))
+
+        record(2L, added)
+        assertThrows(CollectionHaltedException::class.java) {
+            service.withCollectionUploadRecheck(laterRevision, sources, allowPartial = true) { db.insertProbe(probe, study) }
+        }
+        assertFalse(db.probeExists(probe))
+        val result = upload()
+        assertEquals(sources, result.acceptedSources)
+        assertTrue(result.discardedSources.isEmpty())
+        assertTrue(db.probeExists(probe))
+        assertEquals(setOf(usage), guarded(study, device, sources, 1, 1L, allowPartial = true) { it.acceptedSources })
+        assertEquals(sources, guarded(study, device, sources, 1, allowPartial = true) { it.acceptedSources })
     }
 
     /** The upload recheck as a device write calls it: every module must be accepted unless [allowPartial]. */

@@ -1,7 +1,6 @@
 package com.openlattice.chronicle.client
 
 import com.openlattice.chronicle.EditRevisionApi
-import com.openlattice.chronicle.base.OK
 import com.openlattice.chronicle.data.ParticipationStatus
 import com.openlattice.chronicle.filters.CreateReceiptFilter
 import com.openlattice.chronicle.filters.ParticipantFormAccessFilter
@@ -47,7 +46,7 @@ internal fun StudyApi.updateParticipationStatusAsRead(
     studyId: UUID,
     participantId: String,
     status: ParticipationStatus,
-): OK {
+) {
     val revision = getStudyParticipants(studyId).single { it.participantId == participantId }.statusRevision
-    return updateParticipationStatus(studyId, participantId, status, "\"$revision\"")
+    updateParticipationStatus(studyId, participantId, status, "\"$revision\"")
 }

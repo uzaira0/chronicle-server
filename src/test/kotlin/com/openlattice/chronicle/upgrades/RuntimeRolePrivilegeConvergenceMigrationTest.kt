@@ -15,7 +15,7 @@ class RuntimeRolePrivilegeConvergenceMigrationTest {
     companion object {
         @ClassRule
         @JvmField
-        val postgres = ChronicleContractTestSchema.prodPostgresContainer("chronicle_runtime_privilege_convergence")
+        val postgres = ChronicleContractTestSchema.legacyPostgresContainer("chronicle_runtime_privilege_convergence")
     }
 
     @Test

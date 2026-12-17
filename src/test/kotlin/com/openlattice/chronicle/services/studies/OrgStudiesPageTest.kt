@@ -17,7 +17,7 @@ class OrgStudiesPageTest {
     companion object {
         @ClassRule
         @JvmField
-        val postgres = ChronicleContractTestSchema.prodPostgresContainer("org_studies_page")
+        val postgres = ChronicleContractTestSchema.legacyPostgresContainer("org_studies_page")
 
         @BeforeClass
         @JvmStatic

@@ -18,7 +18,7 @@ class DeviceScope(
     val mobileApi: StudyApi,
 ) {
     fun upload(
-        data: ChronicleData = ctx.providers.data.usageEvents(studyId, participantId),
+        data: ChronicleData = ctx.providers.data.usageEvents(),
         block: DataScope.() -> Unit,
     ) {
         val rowsWritten = mobileApi.uploadAndroidUsageEventDataV4(studyId, participantId, randomDeviceId, data).acceptedIds.size

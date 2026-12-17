@@ -623,13 +623,16 @@ public class ChroniclePostgresTables private constructor() {
             .addColumns(PARTITION_INDEX, MSB, LSB)
 
         @JvmField
-        public val PERMISSIONS = PostgresTableDefinition("permissions")
+        public val PERMISSIONS = permissionsTable(EXPIRATION_DATE)
+
+        internal fun permissionsTable(expiry: PostgresColumnDefinition): PostgresTableDefinition =
+            PostgresTableDefinition("permissions")
             .addColumns(
                 ACL_KEY,
                 PRINCIPAL_TYPE,
                 PRINCIPAL_ID,
                 PostgresColumns.PERMISSIONS,
-                PostgresColumns.EXPIRATION_DATE
+                expiry
             )
             .primaryKey(ACL_KEY, PRINCIPAL_TYPE, PRINCIPAL_ID)
 

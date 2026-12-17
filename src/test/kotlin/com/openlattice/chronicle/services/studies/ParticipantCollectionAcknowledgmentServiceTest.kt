@@ -11,6 +11,7 @@ import com.openlattice.chronicle.collection.CollectionSource
 import com.openlattice.chronicle.collection.IosBuild
 import com.openlattice.chronicle.collection.IosCollectionAcknowledgment
 import com.openlattice.chronicle.collection.IosCollectionSource
+import com.openlattice.chronicle.storage.MobileCoverage
 import com.openlattice.chronicle.storage.StorageResolver
 import com.zaxxer.hikari.HikariDataSource
 import org.junit.Assert.assertEquals
@@ -21,6 +22,9 @@ import org.junit.Test
 import org.mockito.Mockito
 import org.mockito.Mockito.never
 import org.mockito.Mockito.verify
+import org.springframework.mock.web.MockHttpServletRequest
+import org.springframework.web.context.request.RequestContextHolder
+import org.springframework.web.context.request.ServletRequestAttributes
 import java.sql.Connection
 import java.sql.PreparedStatement
 import java.sql.ResultSet
@@ -169,10 +173,25 @@ class ParticipantCollectionAcknowledgmentServiceTest {
         )
         val fixture = fixture(authority(), existing)
 
-        val replay = fixture.service.recordAcknowledgment(
-            studyId, participantId, sourceRandomDeviceId, apiKeyId, acknowledgment,
-        )
-
+        val mark = Mockito.mock(ResultSet::class.java)
+        Mockito.`when`(mark.next()).thenReturn(true)
+        Mockito.`when`(mark.getBoolean(1)).thenReturn(true)
+        Mockito.`when`(mark.getString("system_identifier")).thenReturn("1234")
+        Mockito.`when`(mark.getString("timeline")).thenReturn("1")
+        Mockito.`when`(mark.getString("current_lsn")).thenReturn("0/ABC")
+        Mockito.`when`(fixture.context.executeQuery(Mockito.anyString())).thenReturn(mark)
+        val request = MockHttpServletRequest()
+        RequestContextHolder.setRequestAttributes(ServletRequestAttributes(request))
+        val replay = try {
+            fixture.service.recordAcknowledgment(studyId, participantId, sourceRandomDeviceId, apiKeyId, acknowledgment)
+        } finally {
+            RequestContextHolder.resetRequestAttributes()
+        }
+        Mockito.inOrder(fixture.connection, fixture.context).apply {
+            verify(fixture.connection).commit()
+            verify(fixture.context).executeQuery("SELECT * FROM public.chronicle_coverage()")
+        }
+        assertEquals("0/ABC", (request.getAttribute(MobileCoverage.attribute) as MobileCoverage).accepted)
         assertEquals(existing, replay)
         verify(fixture.statement, never()).executeUpdate()
     }
@@ -626,6 +645,9 @@ class ParticipantCollectionAcknowledgmentServiceTest {
         val storageResolver = Mockito.mock(StorageResolver::class.java)
         val dataSource = Mockito.mock(HikariDataSource::class.java)
         val connection = Mockito.mock(Connection::class.java)
+        val metadata = Mockito.mock(java.sql.DatabaseMetaData::class.java)
+        Mockito.`when`(connection.metaData).thenReturn(metadata)
+        Mockito.`when`(metadata.databaseMajorVersion).thenReturn(18)
         val statement = Mockito.mock(PreparedStatement::class.java)
         val contextStatement = Mockito.mock(Statement::class.java)
         Mockito.`when`(storageResolver.getPlatformStorage()).thenReturn(dataSource)
@@ -660,12 +682,14 @@ class ParticipantCollectionAcknowledgmentServiceTest {
                 existingEnrollment
             },
         )
-        return Fixture(service, statement, loadedSettingsVersions)
+        return Fixture(service, statement, loadedSettingsVersions, connection, contextStatement)
     }
 
     private data class Fixture(
         val service: ParticipantCollectionAcknowledgmentService,
         val statement: PreparedStatement,
         val loadedSettingsVersions: List<Int>,
+        val connection: Connection,
+        val context: Statement,
     )
 }

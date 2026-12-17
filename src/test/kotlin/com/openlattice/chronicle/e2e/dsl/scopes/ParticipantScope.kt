@@ -1,5 +1,6 @@
 package com.openlattice.chronicle.e2e.dsl.scopes
 
+import com.openlattice.chronicle.UsageEnrollmentFixtures.EnrollmentDevice
 import com.openlattice.chronicle.UsageEnrollmentFixtures.enrollUsageFixture
 import com.openlattice.chronicle.client.ChronicleClient
 import com.openlattice.chronicle.e2e.dsl.ChronicleTestDsl
@@ -20,7 +21,7 @@ class ParticipantScope(
         block: DeviceScope.() -> Unit,
     ) {
         val randomDeviceId = "e2e-${device.model}-${UUID.randomUUID()}"
-        val enrollmentDevice = device.copy(randomDeviceId = randomDeviceId)
+        val enrollmentDevice = EnrollmentDevice(randomDeviceId, device)
         val mobileApi = enrollUsageFixture(studyId, participantId, enrollmentDevice).mobileApi
         DeviceScope(ctx, userId, client, studyId, participantId, randomDeviceId, mobileApi).block()
     }

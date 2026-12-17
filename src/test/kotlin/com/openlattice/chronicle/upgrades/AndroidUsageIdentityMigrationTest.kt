@@ -39,7 +39,7 @@ class AndroidUsageIdentityMigrationTest {
     @Test
     fun encryptedUpgradeFromPublished2026127RetainsRowsAndDrainsOldBuffers() {
         val schema = ChronicleContractTestSchema
-        schema.prodPostgresContainer("android_usage_identity_upgrade", preload = "pg_tde").use { database ->
+        schema.legacyPostgresContainer("android_usage_identity_upgrade", preload = "pg_tde").use { database ->
             database.start()
             schema.waitForQueryReady(database)
             prepareEncryptedPublishedDatabase(database)
@@ -63,7 +63,7 @@ class AndroidUsageIdentityMigrationTest {
     @Test
     fun failedIdentityMigrationRestoresThePreviousUniquenessRules() {
         val schema = ChronicleContractTestSchema
-        schema.prodPostgresContainer("android_usage_identity_ddl_rollback").use { database ->
+        schema.legacyPostgresContainer("android_usage_identity_ddl_rollback").use { database ->
             database.start()
             schema.waitForQueryReady(database)
             database.createConnection("").use(schema::applyFrameworkBootstrap)

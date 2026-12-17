@@ -7,6 +7,7 @@ import com.geekbeast.controllers.exceptions.ForbiddenException
 import com.google.common.base.MoreObjects
 import com.openlattice.chronicle.auditing.AuditEventType
 import com.openlattice.chronicle.audit.AuditService
+import com.openlattice.chronicle.audit.auditDownload
 import com.openlattice.chronicle.audit.logWithContext
 import com.openlattice.chronicle.auditing.AuditableEvent
 import com.openlattice.chronicle.auditing.AuditedTransactionBuilder
@@ -16,6 +17,7 @@ import com.openlattice.chronicle.authorization.AuthorizationManager
 import com.openlattice.chronicle.authorization.AuthorizingComponent
 import com.openlattice.chronicle.authorization.Permission
 import com.openlattice.chronicle.authorization.principals.Principals
+import com.openlattice.chronicle.constants.CustomMediaType
 import com.openlattice.chronicle.data.FileType
 import com.openlattice.chronicle.filters.ParticipantFormAccessFilter
 import com.openlattice.chronicle.generated.SynchronousExportBounds
@@ -23,7 +25,6 @@ import com.openlattice.chronicle.i18n.Messages
 import com.openlattice.chronicle.ids.HazelcastIdGenerationService
 import com.openlattice.chronicle.participantaccess.ParticipantFormKind
 import com.openlattice.chronicle.services.enrollment.EnrollmentManager
-import com.openlattice.chronicle.services.participantaccess.IdempotentSubmissionResult
 import com.openlattice.chronicle.services.participantaccess.ParticipantFormAccessScope
 import com.openlattice.chronicle.services.participantaccess.ParticipantFormSubmissionReceiptService
 import com.openlattice.chronicle.services.participantaccess.ParticipantFormWindow
@@ -120,17 +121,13 @@ public open class TimeUseDiaryController(
         }
         return try {
             val participantScope = ParticipantFormAccessFilter.currentScope()
-            val submissionResult = if (participantScope == null) {
+            val submissionId = if (participantScope == null) {
                 // Authenticated caller rather than a participant capability: authentication alone
                 // is not authorization to write another study's PHI.
                 ensureWriteAccess(AclKey(realStudyId))
-                IdempotentSubmissionResult(submitAuthenticatedDiary(realStudyId, participantId, responses), replayed = false)
+                submitAuthenticatedDiary(realStudyId, participantId, responses)
             } else {
                 submitParticipantDiary(participantScope, realStudyId, participantId, responses)
-            }
-            val submissionId = submissionResult.value
-            if (participantScope != null && !submissionResult.replayed) {
-                recordCommittedEvent(tudSubmissionEvent(realStudyId, participantId, submissionId))
             }
             auditService.logWithContext {
                 action(AuditEventType.DATA_SUBMISSION)
@@ -181,7 +178,7 @@ public open class TimeUseDiaryController(
         studyId: UUID,
         participantId: String,
         responses: List<TimeUseDiaryResponse>,
-    ): IdempotentSubmissionResult<UUID> {
+    ): UUID {
         val scopedResponses = responsesForDiaryScope(participantScope, studyId, participantId, responses)
         return participantFormSubmissionReceiptService.executeWithSubmissionId(
             receiptScope = SubmissionReceiptScope(
@@ -194,8 +191,11 @@ public open class TimeUseDiaryController(
             ),
             payload = responses,
         ) { connection ->
-            timeUseDiaryService.submitTimeUseDiary(connection, studyId, participantId, scopedResponses)
-        }
+            val id = timeUseDiaryService.submitTimeUseDiary(connection, studyId, participantId, scopedResponses)
+            // Only a new receipt runs this callback. Commit its audit and diary on the same connection.
+            auditingManager.recordEvents(connection, listOf(tudSubmissionEvent(studyId, participantId, id)))
+            id
+        }.value
     }
 
     private fun responsesForDiaryScope(
@@ -206,7 +206,7 @@ public open class TimeUseDiaryController(
     ): List<TimeUseDiaryResponse> {
         fun forbid(): Nothing = throw ForbiddenException(Messages.get(ParticipantFormAccessFilter.INVALID_SESSION_MESSAGE_KEY))
         if (!scope.permits(ParticipantFormKind.TIME_USE_DIARY, studyId, participantId, null)) forbid()
-        val day = scope.logicalDate ?: return responses
+        val day = scope.logicalDate ?: ParticipantFormAccessFilter.requireSubmissionDate()
         val dates = responses.filter { it.code == TimeUseDiaryQuestionCodes.ACTIVITY_DATE }
         val dayStart = responses.singleOrNull { it.code == TimeUseDiaryQuestionCodes.DAY_START_TIME }?.startDateTime
         if (dates.size > 1 || dates.any { it.response.singleOrNull() != day.toString() } ||
@@ -365,11 +365,9 @@ public open class TimeUseDiaryController(
             startDateTime,
             endDateTime
         )
-        auditService.logWithContext {
-            action(AuditEventType.DOWNLOAD)
+        auditService.auditDownload {
             resourceType("TimeUseDiary")
             studyId(studyId)
-            success(true)
             accessedPHI(true)
             phiFields(listOf("participantId", "timeUseDiaryData"))
             additionalData(mapOf("dataType" to dataType.name))
@@ -380,7 +378,7 @@ public open class TimeUseDiaryController(
     @Timed
     @GetMapping(
         path = [STUDY_ID_PATH + DATA_PATH],
-        produces = [MediaType.APPLICATION_JSON_VALUE]
+        produces = [MediaType.APPLICATION_JSON_VALUE, CustomMediaType.TEXT_CSV_VALUE]
     )
     public fun getStudyTUDSubmissions(
         @PathVariable(STUDY_ID) studyId: UUID,
@@ -413,7 +411,7 @@ public open class TimeUseDiaryController(
     @Timed
     @PostMapping(
         path = [STUDY_ID_PATH + DATA_PATH],
-        produces = [MediaType.APPLICATION_JSON_VALUE]
+        produces = [MediaType.APPLICATION_JSON_VALUE, CustomMediaType.TEXT_CSV_VALUE]
     )
     public fun postStudyTUDSubmissions(
         @PathVariable(STUDY_ID) studyId: UUID,
@@ -436,11 +434,9 @@ public open class TimeUseDiaryController(
             startDateTime,
             endDateTime
         )
-        auditService.logWithContext {
-            action(AuditEventType.DOWNLOAD)
+        auditService.auditDownload {
             resourceType("TimeUseDiary")
             studyId(studyId)
-            success(true)
             accessedPHI(true)
             phiFields(listOf("participantId", "timeUseDiaryData"))
             additionalData(mapOf("dataType" to dataType.name, "participantCount" to participantIds.size))
@@ -451,7 +447,7 @@ public open class TimeUseDiaryController(
     @Timed
     @GetMapping(
         path = [STUDY_ID_PATH + PARTICIPANTS_PATH + DATA_PATH],
-        produces = [MediaType.APPLICATION_JSON_VALUE]
+        produces = [MediaType.APPLICATION_JSON_VALUE, CustomMediaType.TEXT_CSV_VALUE]
     )
     public fun getParticipantsTudSubmissions(
         @PathVariable(STUDY_ID) studyId: UUID,
@@ -499,7 +495,7 @@ public open class TimeUseDiaryController(
     @Timed
     @PostMapping(
         path = [STUDY_ID_PATH + PARTICIPANTS_PATH + DATA_PATH],
-        produces = [MediaType.APPLICATION_JSON_VALUE]
+        produces = [MediaType.APPLICATION_JSON_VALUE, CustomMediaType.TEXT_CSV_VALUE]
     )
     public fun postParticipantsTudSubmissions(
         @PathVariable(STUDY_ID) studyId: UUID,

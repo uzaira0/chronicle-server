@@ -8,6 +8,8 @@ import com.openlattice.chronicle.storage.PostgresEventColumns
 import com.openlattice.chronicle.storage.PostgresEventTables
 import com.openlattice.chronicle.storage.ScreenTimeUsageCaptures
 import java.sql.PreparedStatement
+import java.sql.Connection
+import com.openlattice.chronicle.storage.StorageLayout
 import java.sql.Types
 import java.util.UUID
 
@@ -169,6 +171,27 @@ public object ChronicleDataAssetRegistry {
         ParticipantDataAsset("devices", ChroniclePostgresTables.DEVICES.name),
         ParticipantDataAsset("purge-cutoffs", "participant_purge_cutoffs", ParticipantScope.BLOCK_TOKEN_COLUMN),
     )
+
+    // V7 erases these 22 families, their stream children, receipts and restricted
+    // originals under the same lease. Their old table names cannot be used for counts.
+    private val streamAssets = setOf(
+        "usage-events", "ios-screen-time-usage", "android-sensor", "battery-telemetry", "interaction-events",
+        "app-audio-activity", "app-audio-content", "notification-activity", "sleep-events", "activity-recognition",
+        "health-metrics", "connectivity-state", "app-network-usage", "device-settings", "upload-diagnostics",
+    ) + IosSourceTables.BY_SOURCE.values.map { it.source.id.replace('_', '-') }
+
+    internal fun assetsFor(mode: DataDeletionMode, connection: Connection): List<ParticipantDataAsset> {
+        val assets = assetsFor(mode)
+        if (!StorageLayout.isModern(connection)) return assets
+        return assets.filterNot { it.id in streamAssets }.map {
+            when (it.id) {
+                "app-usage-survey" -> it.copy(tableName = "app_usage_survey_answers", captureTimeSql = "submitted_at")
+                "tud-submissions" -> it.copy(captureTimeSql = "submitted_at")
+                "android-device-sensor-availability" -> it.copy(tableName = "android_device_capabilities")
+                else -> it
+            }
+        }
+    }
 
     internal fun assetsFor(mode: DataDeletionMode): List<ParticipantDataAsset> = when (mode) {
         DataDeletionMode.WITHDRAW_AND_ERASE -> participantAssets + withdrawalAssets

@@ -1,5 +1,6 @@
 package com.openlattice.chronicle.study
 
+import com.openlattice.chronicle.UsageEnrollmentFixtures.EnrollmentDevice
 import com.openlattice.chronicle.ChronicleServerTests
 import com.openlattice.chronicle.auditing.AuditEventType
 import com.openlattice.chronicle.authorization.AclKey
@@ -27,7 +28,7 @@ class StudyComplianceTests : ChronicleServerTests() {
         val participant = TestDataFactory.participant(ParticipationStatus.ENROLLED)
         clientUser1.studyApi.registerParticipant(studyId, participant)
 
-        val device = TestDataFactory.androidDevice()
+        val device = EnrollmentDevice()
         val enrolled = enrollUsageFixture(studyId, participant.participantId, device)
 
         Assert.assertTrue(clientUser1.studyComplianceApi.getStudyComplianceViolations(studyId).isEmpty())
@@ -47,7 +48,7 @@ class StudyComplianceTests : ChronicleServerTests() {
         // A phone back from 30 days offline drains old captures today: the server's receipt makes it compliant,
         // from the accepted response on, whether the upload still waits in the buffer or the mover stored it.
         val captured = OffsetDateTime.now().minusDays(30)
-        val backlog = TestDataFactory.chronicleUsageEvents(studyId, participant.participantId, 3)
+        val backlog = TestDataFactory.chronicleUsageEvents(3)
             .map { (it as ChronicleUsageEvent).copy(timestamp = captured) }
         fun assertNoNoDataViolation(stage: String) {
             val afterBacklog = clientUser1.studyComplianceApi.getStudyComplianceViolations(studyId)

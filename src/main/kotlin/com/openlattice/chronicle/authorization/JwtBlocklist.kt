@@ -5,6 +5,7 @@ import com.hazelcast.core.HazelcastInstance
 import com.hazelcast.map.IMap
 import com.openlattice.chronicle.hazelcast.HazelcastMap
 import com.openlattice.chronicle.storage.StorageResolver
+import com.openlattice.chronicle.storage.StorageLayout
 import com.openlattice.chronicle.storage.rls.RLSRequestContext
 import org.slf4j.LoggerFactory
 import java.security.MessageDigest
@@ -74,13 +75,17 @@ public class JwtBlocklist(hazelcastInstance: HazelcastInstance,
 
     private fun principalRevocationKey(principalId: String): String = "PRINCIPAL_REVOCATION:" + sha256(principalId)
 
+    private fun sessionTable(connection: java.sql.Connection): String =
+        if (StorageLayout.isModern(connection)) "public.jwt_session_states" else "jwt_session_state"
+
     private fun readState(map: IMap<String, Long>, key: String): Long? {
         val storage = storageResolver ?: return map[key]
         return RLSRequestContext.withSystemContext {
             storage.getDefaultPlatformStorage().dataSource.connection.use { connection ->
+                val table = sessionTable(connection)
                 connection.prepareStatement(
                     """
-                    SELECT state_value FROM jwt_session_state
+                    SELECT state_value FROM $table
                     WHERE state_group = ? AND state_key = ?
                       AND (expires_at IS NULL OR expires_at > now())
                     """.trimIndent(),
@@ -96,14 +101,15 @@ public class JwtBlocklist(hazelcastInstance: HazelcastInstance,
         storageResolver?.let { storage ->
             return RLSRequestContext.withSystemContext {
                 storage.getDefaultPlatformStorage().dataSource.connection.use { connection ->
+                    val table = sessionTable(connection)
                     val written = connection.prepareStatement("""
-                        INSERT INTO jwt_session_state (state_group, state_key, state_value, expires_at)
+                        INSERT INTO $table (state_group, state_key, state_value, expires_at)
                         SELECT ?, ?, ?, expiry.at FROM (VALUES (?::timestamptz)) expiry(at)
                         WHERE expiry.at IS NULL OR expiry.at > now()
                         ON CONFLICT (state_group, state_key) DO UPDATE SET
-                            state_value = GREATEST(jwt_session_state.state_value, EXCLUDED.state_value),
-                            expires_at = CASE WHEN jwt_session_state.expires_at IS NULL OR EXCLUDED.expires_at IS NULL
-                                THEN NULL ELSE GREATEST(jwt_session_state.expires_at, EXCLUDED.expires_at) END
+                            state_value = GREATEST($table.state_value, EXCLUDED.state_value),
+                            expires_at = CASE WHEN $table.expires_at IS NULL OR EXCLUDED.expires_at IS NULL
+                                THEN NULL ELSE GREATEST($table.expires_at, EXCLUDED.expires_at) END
                     """.trimIndent()).use { statement ->
                         statement.setString(1, map.name); statement.setString(2, key); statement.setLong(3, value)
                         statement.setObject(4, expiresAt?.atOffset(ZoneOffset.UTC))
@@ -111,8 +117,8 @@ public class JwtBlocklist(hazelcastInstance: HazelcastInstance,
                     }
                     if (!written) return@use false
                     connection.prepareStatement("""
-                        DELETE FROM jwt_session_state WHERE (state_group, state_key) IN (
-                            SELECT state_group, state_key FROM jwt_session_state
+                        DELETE FROM $table WHERE (state_group, state_key) IN (
+                            SELECT state_group, state_key FROM $table
                             WHERE expires_at <= now() ORDER BY expires_at
                             LIMIT ? FOR UPDATE SKIP LOCKED
                         )

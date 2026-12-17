@@ -17,6 +17,7 @@ internal const val ERASED_DEVICE_KEY_TOMBSTONE_DAYS = 365
 internal const val DELETION_LEASE_MINUTES = 30L
 
 private val STUDY_ERASURE_EXCLUSIONS = setOf(
+    "consent_recovery_outbox",
     "audit",
     "audit_buffer",
     "study_settings_audit",
@@ -85,7 +86,7 @@ internal fun refreshFinalVerification(
 
     val subjectId = requireNotNull(participantId)
     val cutoff = purgeCutoff(connection, operation)
-    ChronicleDataAssetRegistry.assetsFor(operation.mode).forEach { asset ->
+    ChronicleDataAssetRegistry.assetsFor(operation.mode, connection).forEach { asset ->
         renewDeletionLease(connection, claim)
         val deletedRows = deleteParticipantRows(connection, asset, operation.studyId, subjectId, cutoff)
         val residualRows = countParticipantRows(connection, asset, operation.studyId, subjectId, cutoff)
@@ -207,6 +208,7 @@ private fun readStudyStepTables(connection: Connection, operationId: UUID): Set<
         SELECT asset_id
         FROM data_deletion_steps
         WHERE operation_id = ?
+          AND (asset_id LIKE 'storage:%' AND status = 'VERIFIED' AND residual_rows = 0) IS NOT TRUE
         """.trimIndent(),
     ).use { statement ->
         statement.setObject(1, operationId)

@@ -1,5 +1,6 @@
 package com.openlattice.chronicle.services.webhooks
 
+import com.openlattice.chronicle.storage.StorageLayout
 import com.openlattice.chronicle.storage.withTransaction
 import com.openlattice.chronicle.util.RetryBackoff
 import com.openlattice.chronicle.observability.ChronicleMetrics
@@ -13,6 +14,7 @@ import com.openlattice.chronicle.services.participantaccess.EnrollmentAccessCode
 import com.openlattice.chronicle.storage.DeletionStudyFence
 import com.openlattice.chronicle.storage.StorageResolver
 import com.openlattice.chronicle.storage.PinnedPlatformConnection
+import com.openlattice.chronicle.services.upload.StorageIngest
 import com.openlattice.chronicle.study.ParticipantDataType
 import com.openlattice.chronicle.storage.rls.RLSRequestContext
 import com.openlattice.chronicle.util.LogSanitizer
@@ -55,6 +57,28 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import com.openlattice.chronicle.util.hmacSha256
 import javax.net.ssl.SSLException
+
+private fun Connection.prepareWebhookStatement(sql: String) = prepareStatement(
+    if (StorageLayout.isModern(this)) sql
+        .replace("enabled,", "is_enabled AS enabled,")
+        .replace("enabled = true", "is_enabled = true")
+        .replace("d.status,", "d.http_status AS status,")
+        .replace("status =", "http_status =")
+    else sql,
+)
+
+/** Exact retries still acknowledge every accepted ID. Only new records belong in the outbox. */
+internal fun WebhookService.withStoredSubmission(
+    ingest: StorageIngest?, studyId: UUID, participantId: String, dataType: ParticipantDataType, write: () -> Int,
+): Int {
+    if (ingest == null) return withDataSubmission(studyId, participantId, dataType, write)
+    var accepted = 0
+    withDataSubmission(studyId, participantId, dataType) {
+        accepted = write()
+        ingest.freshCount
+    }
+    return accepted
+}
 
 public class WebhookNotFoundException : RuntimeException("Webhook is unavailable")
 
@@ -391,7 +415,7 @@ public open class WebhookService(
     public fun listWebhooks(studyId: UUID): List<WebhookRegistration> {
         val webhooks = mutableListOf<WebhookRegistration>()
         storageResolver.getPlatformStorage().connection.use { connection ->
-            connection.prepareStatement(LIST_WEBHOOKS_SQL).use { ps ->
+            connection.prepareWebhookStatement(LIST_WEBHOOKS_SQL).use { ps ->
                 ps.setObject(1, studyId)
                 val rs = ps.executeQuery()
                 while (rs.next()) {
@@ -421,7 +445,7 @@ public open class WebhookService(
     public fun getDeliveries(studyId: UUID, webhookId: UUID): List<WebhookDeliveryInfo> {
         val deliveries = mutableListOf<WebhookDeliveryInfo>()
         storageResolver.getPlatformStorage().connection.use { connection ->
-            connection.prepareStatement(LIST_DELIVERIES_SQL).use { ps ->
+            connection.prepareWebhookStatement(LIST_DELIVERIES_SQL).use { ps ->
                 ps.setObject(1, webhookId)
                 ps.setObject(2, studyId)
                 val rs = ps.executeQuery()
@@ -477,7 +501,7 @@ public open class WebhookService(
     ): Int {
         if (!settings.enabled) return 0
         val payload = eventPayload(studyId, eventType, data)
-        connection.prepareStatement(ENQUEUE_EVENT_SQL).use { statement ->
+        connection.prepareWebhookStatement(ENQUEUE_EVENT_SQL).use { statement ->
             statement.setString(1, eventType.name)
             statement.setString(2, payload)
             val participant = when (data) {
@@ -497,7 +521,7 @@ public open class WebhookService(
         val eventType = WebhookEventType.STUDY_STATUS_CHANGED
         val payload = eventPayload(studyId, eventType, WebhookPayload.Test())
         val inserted = storageResolver.getPlatformStorage().connection.use { connection ->
-            connection.prepareStatement(ENQUEUE_TEST_SQL).use { statement ->
+            connection.prepareWebhookStatement(ENQUEUE_TEST_SQL).use { statement ->
                 statement.setString(1, eventType.name)
                 statement.setString(2, payload)
                 statement.setObject(3, webhookId)
@@ -616,7 +640,7 @@ public open class WebhookService(
     }
 
     private fun completeDelivery(connection: Connection, claim: ClaimedDelivery, status: Int): Int {
-        connection.prepareStatement(COMPLETE_DELIVERY_SQL).use { statement ->
+        connection.prepareWebhookStatement(COMPLETE_DELIVERY_SQL).use { statement ->
             statement.setInt(1, status)
             statement.setObject(2, claim.deliveryId)
             statement.setObject(3, claim.leaseToken)
@@ -630,7 +654,7 @@ public open class WebhookService(
         outcome: DeliveryOutcome,
     ): Int {
         val consumed = if (outcome.consumeAttempt) 1 else 0
-        connection.prepareStatement(FAIL_DELIVERY_SQL).use { statement ->
+        connection.prepareWebhookStatement(FAIL_DELIVERY_SQL).use { statement ->
             statement.setInt(1, outcome.status)
             statement.setInt(2, consumed)
             statement.setInt(3, consumed)
@@ -651,7 +675,7 @@ public open class WebhookService(
         val delaySeconds = outcome.retryDelaySeconds
             ?.coerceIn(1L, MAX_RETRY_AFTER_SECONDS)
             ?: RetryBackoff.delaySeconds(claim.attemptCount)
-        connection.prepareStatement(RESCHEDULE_DELIVERY_SQL).use { statement ->
+        connection.prepareWebhookStatement(RESCHEDULE_DELIVERY_SQL).use { statement ->
             statement.setInt(1, outcome.status)
             statement.setString(2, outcome.outcomeCode)
             statement.setLong(3, delaySeconds)
@@ -666,7 +690,7 @@ public open class WebhookService(
         claim: ClaimedDelivery,
         outcomeCode: String?,
     ): Int {
-        connection.prepareStatement(RELEASE_DELIVERY_SQL).use { statement ->
+        connection.prepareWebhookStatement(RELEASE_DELIVERY_SQL).use { statement ->
             statement.setString(1, outcomeCode)
             statement.setObject(2, claim.deliveryId)
             statement.setObject(3, claim.leaseToken)

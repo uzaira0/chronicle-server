@@ -97,7 +97,7 @@ open class ChronicleServerTests {
         val testHttpPort: Int
         private val testHazelcastGroup = "chronicle-test-${UUID.randomUUID()}"
 
-        private val postgres = ChronicleContractTestSchema.prodPostgresContainer("chronicle").apply {
+        private val postgres = ChronicleContractTestSchema.legacyPostgresContainer("chronicle").apply {
             withUsername("oltest")
             withPassword("test")
         }

@@ -3,9 +3,9 @@ package com.openlattice.chronicle.contract
 import com.openlattice.chronicle.collection.CollectionSettings
 import com.fasterxml.jackson.databind.node.ObjectNode
 import com.geekbeast.mappers.mappers.ObjectMappers
-import com.openlattice.chronicle.android.AndroidDeviceSensorAvailability
 import com.openlattice.chronicle.android.AndroidSensorType
 import com.openlattice.chronicle.android.InteractionPointerCaptureCapability
+import com.openlattice.chronicle.android.StudySensorAvailability
 import com.openlattice.chronicle.candidates.Candidate
 import com.openlattice.chronicle.data.ParticipationStatus
 import com.openlattice.chronicle.participants.Participant
@@ -54,7 +54,7 @@ class WebGoldenSerializationTest {
                 "Daily Check-In", created, "A daily check-in survey", true,
                 listOf(Question("How are you feeling?", linkedSetOf("Good", "Fair", "Poor")), Question("Any concerns?")), "FREQ=DAILY"),
             "study-duration" to StudyDuration(years = 1, months = 6),
-            "android-sensor-availability" to AndroidDeviceSensorAvailability(participantId, "device-abc-123",
+            "android-sensor-availability" to StudySensorAvailability(participantId, "device-abc-123",
                 linkedSetOf(AndroidSensorType.accelerometer, AndroidSensorType.gyroscope),
                 1080, 2340, 440, 0, 403.411f, 403.041f, InteractionPointerCaptureCapability.REQUIRES_INPUT_INTERCEPTION, reported),
             "study" to Study(studyId = studyId, title = "Sleep Study 2024", description = "A longitudinal study on sleep patterns",

@@ -26,7 +26,6 @@ class SourceDeviceSerializationTest {
                 osVersion = "21",
                 sdkVersion = "21",
                 product = "product",
-                randomDeviceId = "random-device-id"
             )
         )
 
@@ -43,12 +42,10 @@ class SourceDeviceSerializationTest {
     fun testIosSourceDeviceOptionalRoundTrip() {
         val original: Optional<SourceDevice> = Optional.of(
             IOSDevice(
-                name = "iPhone",
                 systemName = "iOS",
                 model = "iPhone 15",
                 localizedModel = "iPhone",
                 version = "17.2",
-                randomDeviceId = "ios-random-device-id",
                 apnDeviceToken = "apn-token"
             )
         )

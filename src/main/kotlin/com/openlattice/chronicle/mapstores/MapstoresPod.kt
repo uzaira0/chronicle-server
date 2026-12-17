@@ -46,6 +46,7 @@ import com.openlattice.chronicle.mapstores.ids.Range
 import com.openlattice.chronicle.mapstores.stats.ParticipantStatsMapstore
 import com.openlattice.chronicle.mapstores.storage.StudyLimitsMapstore
 import com.openlattice.chronicle.mapstores.storage.StudyMapstore
+import com.openlattice.chronicle.storage.StorageLayout
 import com.openlattice.chronicle.storage.StorageResolver
 import com.openlattice.chronicle.storage.rls.RLSDataSources
 import org.springframework.context.annotation.Bean
@@ -112,10 +113,12 @@ public open class MapstoresPod @Inject constructor(private val storageResolver: 
         return PrincipalMapstore(systemStorage)
     }
 
+    // A registered range map eagerly loads its table even when the UUID producer only uses the queue.
+    private val legacyIdStorage get() = systemStorage.takeUnless { it.connection.use(StorageLayout::isModern) }
+
     @Bean
-    public fun longIdsMapstore(): SelfRegisteringMapStore<String, Long> {
-        return LongIdsMapstore(systemStorage)
-    }
+    public fun longIdsMapstore(): SelfRegisteringMapStore<String, Long>? =
+        legacyIdStorage?.let(::LongIdsMapstore)
 
     @Bean
     public fun userMapstore(): SelfRegisteringMapStore<String, ChronicleUserProfile> {
@@ -128,9 +131,8 @@ public open class MapstoresPod @Inject constructor(private val storageResolver: 
     //        return new OrganizationsMapstore( systemStorage );
     //    }
     @Bean
-    public fun idGenerationMapstore(): SelfRegisteringMapStore<Long, Range> {
-        return IdGenerationMapstore(systemStorage)
-    }
+    public fun idGenerationMapstore(): SelfRegisteringMapStore<Long, Range>? =
+        legacyIdStorage?.let(::IdGenerationMapstore)
 
     @Bean
     public fun principalTreesMapstore(): PrincipalTreesMapstore {

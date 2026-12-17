@@ -24,7 +24,7 @@ internal class RestoreContinuityFixture {
         private var dataSourceManager: DataSourceManager? = null
 
         fun start() {
-            postgres = ChronicleContractTestSchema.prodPostgresContainer("chronicle_restore_continuity")
+            postgres = ChronicleContractTestSchema.legacyPostgresContainer("chronicle_restore_continuity")
             postgres.start()
             ChronicleContractTestSchema.waitForQueryReady(postgres)
             ChronicleContractTestSchema.applyFrameworkSchemaAndMigrations(postgres)
@@ -301,7 +301,7 @@ internal class RestoreContinuityFixture {
                 collection_revision_count, published_collection_settings_count,
                 enrollment_invitation_count, erased_device_key_tombstone_count,
                 restricted_participant_count, archived_study_count, purge_cutoff_count, collection_acknowledgment_count
-            ) SELECT ${RestoreContinuityReconciler.CONTRACT_VERSION}, ?, '2026-08-20T12:02:00Z', '1', ?,
+            ) SELECT ${RestoreContinuityReconciler.LEGACY_CONTRACT_VERSION}, ?, '2026-08-20T12:02:00Z', '1', ?,
                      (SELECT count(*) FROM chronicle_restore_continuity.withdrawal_requests),
                      (SELECT count(*) FROM chronicle_restore_continuity.revoked_api_keys),
                      (SELECT count(*) FROM chronicle_restore_continuity.withdrawn_participants),

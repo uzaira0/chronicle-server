@@ -41,7 +41,7 @@ class StudyErasureFinalizerConcurrencyTest {
         @BeforeClass
         @JvmStatic
         fun start() {
-            postgres = ChronicleContractTestSchema.prodPostgresContainer("chronicle_finalizer_concurrency")
+            postgres = ChronicleContractTestSchema.legacyPostgresContainer("chronicle_finalizer_concurrency")
             postgres.start()
             ChronicleContractTestSchema.waitForQueryReady(postgres)
             ChronicleContractTestSchema.applyFrameworkSchemaAndMigrations(postgres)
@@ -141,8 +141,8 @@ class StudyErasureFinalizerConcurrencyTest {
                 Clock.systemUTC())
             val operation = finalizer.quarantineStudy(erasedStudy, "order-test", UUID.randomUUID())
             val drain = com.openlattice.chronicle.services.upload.AppDataUploadService(resolver(drainPool), mock())
-            val event = com.openlattice.chronicle.android.ChronicleUsageEvent(studyId = bufferedStudy,
-                participantId = participant, appPackageName = "com.example.order", interactionType = "Move to Foreground",
+            val event = com.openlattice.chronicle.android.ChronicleUsageEvent(
+                appPackageName = "com.example.order", interactionType = "Move to Foreground",
                 timestamp = java.time.OffsetDateTime.now(), timezone = "UTC", user = "", applicationLabel = "Order",
                 clientEventId = UUID.randomUUID(), usageIdentityVersion = 2, uncertainReread = false)
             assertEquals(setOf(event.clientEventId),

@@ -67,6 +67,10 @@ class FlywayMigrationCommandTest {
                     "must identify a mounted regular file"),
                 Triple(valid + ("POSTGRES_MIGRATION_PASSWORD_FILE" to emptyPassword.toString()), emptyList(),
                     "PostgreSQL migration password file is empty"),
+                Triple(valid + ("POSTGRES_MIGRATION_MODE" to "approve"), emptyList(), "Invalid POSTGRES_MIGRATION_MODE"),
+                Triple(valid + ("POSTGRES_MIGRATION_MODE" to "install-v17"), emptyList(), "CHRONICLE_RESTORE_SOURCE is required"),
+                Triple(valid + mapOf("POSTGRES_MIGRATION_MODE" to "convert-v17", "CHRONICLE_RESTORE_SOURCE" to "1"),
+                    emptyList(), "CHRONICLE_RESTORE_TARGET is required"),
                 Triple(valid + ("POSTGRES_MIGRATION_PROFILE" to "kubernetes"), emptyList(),
                     "POSTGRES_MIGRATION_PROFILE is not a configured deployment profile"),
             )
@@ -95,7 +99,7 @@ class FlywayMigrationCommandTest {
             listOf(Path.of(System.getProperty("java.home"), "bin", "java").toString()) + agents +
                 listOf("-cp", System.getProperty("java.class.path"), FlywayMigrationCommand::class.java.name) + args,
         ).redirectErrorStream(true)
-        command.environment().keys.removeAll { it.startsWith("POSTGRES_MIGRATION_") }
+        command.environment().keys.removeAll { it.startsWith("POSTGRES_MIGRATION_") || it.startsWith("CHRONICLE_RESTORE_") }
         command.environment().putAll(environment)
         val output = Files.createTempFile(workDirectory, "migration-", ".log")
         try {

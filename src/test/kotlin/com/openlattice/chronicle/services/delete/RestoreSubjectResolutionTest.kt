@@ -21,6 +21,7 @@ class RestoreSubjectResolutionTest {
         val storage = mock(StorageResolver::class.java)
         val pool = mock(HikariDataSource::class.java)
         val connection = mock(Connection::class.java)
+        com.openlattice.chronicle.services.upload.stubLegacyDatabase(connection)
         val query = mock(PreparedStatement::class.java)
         val rows = mock(ResultSet::class.java)
         `when`(storage.getPlatformStorage()).thenReturn(pool)

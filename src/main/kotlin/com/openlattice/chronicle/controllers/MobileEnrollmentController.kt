@@ -35,7 +35,7 @@ public open class MobileEnrollmentController(
         val token = authentication as? ApiKeyAuthenticationToken
             ?: error("A mobile API key is required")
         val requestId = requireNotNull(MobileWithdrawalRequestIds.parse(withdrawalRequestId)) {
-            "Withdrawal request id must be a canonical lowercase UUID"
+            "Withdrawal request id must be a hyphenated UUID"
         }
         // Erasure already deleted this key's participant: acknowledge so the phone finishes its local erasure.
         if (token.erased) {

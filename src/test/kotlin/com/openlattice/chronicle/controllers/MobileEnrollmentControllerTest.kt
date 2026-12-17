@@ -78,8 +78,8 @@ class MobileEnrollmentControllerTest {
     }
 
     @Test
-    fun repeatedWithdrawalReturnsStableRequestWithoutStartingAnotherDeletion() {
-        val requestId = UUID.randomUUID()
+    fun uppercaseRetryReturnsStableRequestWithoutStartingAnotherDeletion() {
+        val requestId = UUID.fromString("abcdef12-3456-4789-abcd-123456789abc")
         Mockito.`when`(
             participantPurgeService.executeSelfWithdrawal(
                 studyId,
@@ -97,7 +97,7 @@ class MobileEnrollmentControllerTest {
         )
 
         val first = controller.withdrawCurrentEnrollment(requestId.toString(), token)
-        val second = controller.withdrawCurrentEnrollment(requestId.toString(), token)
+        val second = controller.withdrawCurrentEnrollment(requestId.toString().uppercase(), token)
 
         assertTrue(first.alreadyWithdrawn)
         assertTrue(second.alreadyWithdrawn)
@@ -206,7 +206,8 @@ class MobileEnrollmentControllerTest {
     @Test
     fun nonCanonicalWithdrawalRequestIdIsRejectedBeforeAnyDestructiveWork() {
         assertThrows(IllegalArgumentException::class.java) {
-            controller.withdrawCurrentEnrollment(UUID.randomUUID().toString().uppercase(), token)
+            controller.withdrawCurrentEnrollment("1-2-3-4-5", token)
         }
+        Mockito.verifyNoInteractions(participantPurgeService)
     }
 }

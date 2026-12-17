@@ -36,7 +36,7 @@ class SensorIndexMigrationTest {
 
     @Test
     fun sensorReadsAndErasurePlanThroughTheStudyParticipantTimeIndex() {
-        ChronicleContractTestSchema.prodPostgresContainer("sensor_index_plans").use { postgres ->
+        ChronicleContractTestSchema.legacyPostgresContainer("sensor_index_plans").use { postgres ->
             postgres.start()
             ChronicleContractTestSchema.waitForQueryReady(postgres)
             postgres.createConnection("").use(ChronicleContractTestSchema::bootstrapApplicationRoles)
@@ -99,7 +99,7 @@ class SensorIndexMigrationTest {
      */
     @Test
     fun v16RefusesToDropTheStudyIndexWithoutTheStudyParticipantTimeIndex() {
-        ChronicleContractTestSchema.prodPostgresContainer("sensor_index_precondition").use { postgres ->
+        ChronicleContractTestSchema.legacyPostgresContainer("sensor_index_precondition").use { postgres ->
             postgres.start()
             ChronicleContractTestSchema.waitForQueryReady(postgres)
             postgres.createConnection("").use(ChronicleContractTestSchema::applyFrameworkTablesWithoutIndexes)
@@ -189,7 +189,7 @@ class SensorIndexMigrationTest {
     }
 
     private fun assertRecoveryAfterOccupiedFrameworkName(frameworkName: String, case: String, statements: List<String>) {
-        ChronicleContractTestSchema.prodPostgresContainer("sensor_index_recovery").use { postgres ->
+        ChronicleContractTestSchema.legacyPostgresContainer("sensor_index_recovery").use { postgres ->
             postgres.start()
             ChronicleContractTestSchema.waitForQueryReady(postgres)
             postgres.createConnection("").use(ChronicleContractTestSchema::applyFrameworkTablesWithoutIndexes)

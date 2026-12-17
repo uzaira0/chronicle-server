@@ -103,6 +103,8 @@ class PostgresAuditingManagerTest {
         private val staged = mock<PreparedStatement>()
         private val delivered = mock<PreparedStatement>()
         init {
+            com.openlattice.chronicle.services.upload.stubLegacyDatabase(owner)
+            com.openlattice.chronicle.services.upload.stubLegacyDatabase(independent)
             whenever(resolver.getPlatformStorage()).thenReturn(platform)
             whenever(resolver.getAuditStorage()).thenReturn(ResolvedStorage(PostgresFlavor.VANILLA, audit))
             whenever(audit.connection).thenReturn(independent)

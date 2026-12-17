@@ -18,6 +18,24 @@
   "auth" : "AUTHENTICATED"
 }, {
   "method" : "GET",
+  "path" : "/chronicle/compliance/study/{studyId}/alerts",
+  "operation" : "StudyComplianceController.getParticipantAlerts",
+  "studyPermission" : null,
+  "auth" : "AUTHENTICATED"
+}, {
+  "method" : "POST",
+  "path" : "/chronicle/compliance/study/{studyId}/alerts/{alertId}/acknowledge",
+  "operation" : "StudyComplianceController.acknowledgeParticipantAlert",
+  "studyPermission" : null,
+  "auth" : "AUTHENTICATED"
+}, {
+  "method" : "POST",
+  "path" : "/chronicle/compliance/study/{studyId}/alerts/{alertId}/clear",
+  "operation" : "StudyComplianceController.clearParticipantAlert",
+  "studyPermission" : null,
+  "auth" : "AUTHENTICATED"
+}, {
+  "method" : "GET",
   "path" : "/chronicle/internal/health/encryption",
   "operation" : "EncryptionHealthService.encryptionHealth",
   "studyPermission" : null,
@@ -200,6 +218,24 @@
   "method" : "GET",
   "path" : "/chronicle/v3/compliance/study/{studyId}",
   "operation" : "StudyComplianceController.getStudyComplianceViolations",
+  "studyPermission" : null,
+  "auth" : "AUTHENTICATED"
+}, {
+  "method" : "GET",
+  "path" : "/chronicle/v3/compliance/study/{studyId}/alerts",
+  "operation" : "StudyComplianceController.getParticipantAlerts",
+  "studyPermission" : null,
+  "auth" : "AUTHENTICATED"
+}, {
+  "method" : "POST",
+  "path" : "/chronicle/v3/compliance/study/{studyId}/alerts/{alertId}/acknowledge",
+  "operation" : "StudyComplianceController.acknowledgeParticipantAlert",
+  "studyPermission" : null,
+  "auth" : "AUTHENTICATED"
+}, {
+  "method" : "POST",
+  "path" : "/chronicle/v3/compliance/study/{studyId}/alerts/{alertId}/clear",
+  "operation" : "StudyComplianceController.clearParticipantAlert",
   "studyPermission" : null,
   "auth" : "AUTHENTICATED"
 }, {
@@ -566,7 +602,7 @@
   "method" : "GET",
   "path" : "/chronicle/v3/study/{studyId}/settings/audit",
   "operation" : "StudyController.getStudySettingsAudit",
-  "studyPermission" : null,
+  "studyPermission" : "VIEW_AUDIT_LOG",
   "auth" : "AUTHENTICATED"
 }, {
   "method" : "GET",
@@ -846,6 +882,12 @@
   "auth" : "AUTHENTICATED"
 }, {
   "method" : "POST",
+  "path" : "/chronicle/v4/study/{studyId}/participant/{participantId}/android/collection-ack",
+  "operation" : "StudyV4Controller.restoreAndroidDecisionV4",
+  "studyPermission" : null,
+  "auth" : "AUTHENTICATED"
+}, {
+  "method" : "POST",
   "path" : "/chronicle/v4/study/{studyId}/participant/{participantId}/android/connectivity-state",
   "operation" : "StudyV4Controller.uploadConnectivityStateEventsV4",
   "studyPermission" : null,
@@ -876,8 +918,20 @@
   "auth" : "AUTHENTICATED"
 }, {
   "method" : "POST",
+  "path" : "/chronicle/v4/study/{studyId}/participant/{participantId}/android/release-diagnostics",
+  "operation" : "StudyV4Controller.uploadAndroidReleaseDiagnosticsV4",
+  "studyPermission" : null,
+  "auth" : "AUTHENTICATED"
+}, {
+  "method" : "POST",
   "path" : "/chronicle/v4/study/{studyId}/participant/{participantId}/android/sensors/availability",
   "operation" : "StudyV4Controller.reportAndroidSensorAvailabilityV4",
+  "studyPermission" : null,
+  "auth" : "AUTHENTICATED"
+}, {
+  "method" : "POST",
+  "path" : "/chronicle/v4/study/{studyId}/participant/{participantId}/android/sensors/receipt",
+  "operation" : "StudyV4Controller.uploadAndroidSensorBurstsV4",
   "studyPermission" : null,
   "auth" : "AUTHENTICATED"
 }, {
@@ -919,6 +973,12 @@
 }, {
   "method" : "POST",
   "path" : "/chronicle/v4/study/{studyId}/participant/{participantId}/ios/battery",
+  "operation" : "StudyV4Controller.uploadIosBatteryProtobufV4",
+  "studyPermission" : null,
+  "auth" : "AUTHENTICATED"
+}, {
+  "method" : "POST",
+  "path" : "/chronicle/v4/study/{studyId}/participant/{participantId}/ios/battery",
   "operation" : "StudyV4Controller.uploadIosBatteryV4",
   "studyPermission" : null,
   "auth" : "AUTHENTICATED"
@@ -926,6 +986,12 @@
   "method" : "POST",
   "path" : "/chronicle/v4/study/{studyId}/participant/{participantId}/ios/collection-ack",
   "operation" : "StudyV4Controller.reportCollectionAcknowledgmentIosV4",
+  "studyPermission" : null,
+  "auth" : "AUTHENTICATED"
+}, {
+  "method" : "POST",
+  "path" : "/chronicle/v4/study/{studyId}/participant/{participantId}/ios/collection-ack",
+  "operation" : "StudyV4Controller.restoreIosDecisionV4",
   "studyPermission" : null,
   "auth" : "AUTHENTICATED"
 }, {
@@ -966,6 +1032,12 @@
   "auth" : "AUTHENTICATED"
 }, {
   "method" : "POST",
+  "path" : "/chronicle/v4/study/{studyId}/participant/{participantId}/ios/upload-diagnostics",
+  "operation" : "StudyV4Controller.uploadIosDiagnosticsV4",
+  "studyPermission" : null,
+  "auth" : "AUTHENTICATED"
+}, {
+  "method" : "POST",
   "path" : "/chronicle/v4/study/{studyId}/participant/{participantId}/ios/user-identification",
   "operation" : "StudyV4Controller.uploadIosUserIdentificationV4",
   "studyPermission" : null,
@@ -998,6 +1070,24 @@
   "method" : "GET",
   "path" : "/compliance/study/{studyId}",
   "operation" : "StudyComplianceController.getStudyComplianceViolations",
+  "studyPermission" : null,
+  "auth" : "DENY"
+}, {
+  "method" : "GET",
+  "path" : "/compliance/study/{studyId}/alerts",
+  "operation" : "StudyComplianceController.getParticipantAlerts",
+  "studyPermission" : null,
+  "auth" : "DENY"
+}, {
+  "method" : "POST",
+  "path" : "/compliance/study/{studyId}/alerts/{alertId}/acknowledge",
+  "operation" : "StudyComplianceController.acknowledgeParticipantAlert",
+  "studyPermission" : null,
+  "auth" : "DENY"
+}, {
+  "method" : "POST",
+  "path" : "/compliance/study/{studyId}/alerts/{alertId}/clear",
+  "operation" : "StudyComplianceController.clearParticipantAlert",
   "studyPermission" : null,
   "auth" : "DENY"
 }, {
@@ -1184,6 +1274,24 @@
   "method" : "GET",
   "path" : "/v3/compliance/study/{studyId}",
   "operation" : "StudyComplianceController.getStudyComplianceViolations",
+  "studyPermission" : null,
+  "auth" : "DENY"
+}, {
+  "method" : "GET",
+  "path" : "/v3/compliance/study/{studyId}/alerts",
+  "operation" : "StudyComplianceController.getParticipantAlerts",
+  "studyPermission" : null,
+  "auth" : "DENY"
+}, {
+  "method" : "POST",
+  "path" : "/v3/compliance/study/{studyId}/alerts/{alertId}/acknowledge",
+  "operation" : "StudyComplianceController.acknowledgeParticipantAlert",
+  "studyPermission" : null,
+  "auth" : "DENY"
+}, {
+  "method" : "POST",
+  "path" : "/v3/compliance/study/{studyId}/alerts/{alertId}/clear",
+  "operation" : "StudyComplianceController.clearParticipantAlert",
   "studyPermission" : null,
   "auth" : "DENY"
 }, {
@@ -1544,7 +1652,7 @@
   "method" : "GET",
   "path" : "/v3/study/{studyId}/settings/audit",
   "operation" : "StudyController.getStudySettingsAudit",
-  "studyPermission" : null,
+  "studyPermission" : "VIEW_AUDIT_LOG",
   "auth" : "DENY"
 }, {
   "method" : "GET",
@@ -1818,6 +1926,12 @@
   "auth" : "DENY"
 }, {
   "method" : "POST",
+  "path" : "/v4/study/{studyId}/participant/{participantId}/android/collection-ack",
+  "operation" : "StudyV4Controller.restoreAndroidDecisionV4",
+  "studyPermission" : null,
+  "auth" : "DENY"
+}, {
+  "method" : "POST",
   "path" : "/v4/study/{studyId}/participant/{participantId}/android/connectivity-state",
   "operation" : "StudyV4Controller.uploadConnectivityStateEventsV4",
   "studyPermission" : null,
@@ -1848,8 +1962,20 @@
   "auth" : "DENY"
 }, {
   "method" : "POST",
+  "path" : "/v4/study/{studyId}/participant/{participantId}/android/release-diagnostics",
+  "operation" : "StudyV4Controller.uploadAndroidReleaseDiagnosticsV4",
+  "studyPermission" : null,
+  "auth" : "DENY"
+}, {
+  "method" : "POST",
   "path" : "/v4/study/{studyId}/participant/{participantId}/android/sensors/availability",
   "operation" : "StudyV4Controller.reportAndroidSensorAvailabilityV4",
+  "studyPermission" : null,
+  "auth" : "DENY"
+}, {
+  "method" : "POST",
+  "path" : "/v4/study/{studyId}/participant/{participantId}/android/sensors/receipt",
+  "operation" : "StudyV4Controller.uploadAndroidSensorBurstsV4",
   "studyPermission" : null,
   "auth" : "DENY"
 }, {
@@ -1891,6 +2017,12 @@
 }, {
   "method" : "POST",
   "path" : "/v4/study/{studyId}/participant/{participantId}/ios/battery",
+  "operation" : "StudyV4Controller.uploadIosBatteryProtobufV4",
+  "studyPermission" : null,
+  "auth" : "DENY"
+}, {
+  "method" : "POST",
+  "path" : "/v4/study/{studyId}/participant/{participantId}/ios/battery",
   "operation" : "StudyV4Controller.uploadIosBatteryV4",
   "studyPermission" : null,
   "auth" : "DENY"
@@ -1898,6 +2030,12 @@
   "method" : "POST",
   "path" : "/v4/study/{studyId}/participant/{participantId}/ios/collection-ack",
   "operation" : "StudyV4Controller.reportCollectionAcknowledgmentIosV4",
+  "studyPermission" : null,
+  "auth" : "DENY"
+}, {
+  "method" : "POST",
+  "path" : "/v4/study/{studyId}/participant/{participantId}/ios/collection-ack",
+  "operation" : "StudyV4Controller.restoreIosDecisionV4",
   "studyPermission" : null,
   "auth" : "DENY"
 }, {
@@ -1934,6 +2072,12 @@
   "method" : "POST",
   "path" : "/v4/study/{studyId}/participant/{participantId}/ios/sound-classification",
   "operation" : "StudyV4Controller.uploadIosSoundClassificationV4",
+  "studyPermission" : null,
+  "auth" : "DENY"
+}, {
+  "method" : "POST",
+  "path" : "/v4/study/{studyId}/participant/{participantId}/ios/upload-diagnostics",
+  "operation" : "StudyV4Controller.uploadIosDiagnosticsV4",
   "studyPermission" : null,
   "auth" : "DENY"
 }, {

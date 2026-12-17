@@ -1,6 +1,7 @@
 package com.openlattice.chronicle.services.timeusediary
 
 import com.geekbeast.mappers.mappers.ObjectMappers
+import com.openlattice.chronicle.data.FileType
 import com.openlattice.chronicle.services.delete.ServerSweepTestFixture
 import com.openlattice.chronicle.services.download.DataDownloadService
 import com.openlattice.chronicle.timeusediary.TimeUseDiaryColumnTitles
@@ -63,9 +64,13 @@ class DownloadRowOrderTest : ServerSweepTestFixture() {
                     "question_title, response) VALUES (?, ?, ?, ?, ?, ?, ARRAY[?])", id, study, participant, questionnaire, at, title, "$id")
             }
         }
-        val rows = DataDownloadService(storage).getQuestionnaireResponses(study, questionnaire)
+        val service = DataDownloadService(storage)
+        val rows = service.getQuestionnaireResponses(study, questionnaire)
             .map { it["response"] to it["question_title"] }
         assertEquals((listOf(first) + ids).flatMap { id -> listOf("{$id}" to "a", "{$id}" to "b") }, rows)
+        val grouped = service.getQuestionnaireResponses(study, questionnaire, FileType.csv)
+            .map { it["submission_id"] to it["question_title"] }
+        assertEquals((listOf(first) + ids).flatMap { id -> listOf("$id" to "a", "$id" to "b") }, grouped)
     }
 
     private fun insert(pool: HikariDataSource, sql: String, vararg values: Any) = pool.connection.use { connection ->

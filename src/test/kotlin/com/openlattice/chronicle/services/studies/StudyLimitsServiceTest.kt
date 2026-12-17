@@ -43,6 +43,7 @@ class StudyLimitsServiceTest {
         studyLimitsMap = Mockito.mock(IMap::class.java) as IMap<UUID, StudyLimits>
         mockHds = Mockito.mock(HikariDataSource::class.java)
         mockConnection = Mockito.mock(Connection::class.java)
+        com.openlattice.chronicle.services.upload.stubLegacyDatabase(mockConnection)
         mockPs = Mockito.mock(PreparedStatement::class.java)
         mockRs = Mockito.mock(ResultSet::class.java)
 

@@ -1,6 +1,7 @@
 package com.openlattice.chronicle.services.delete
 
 import com.openlattice.chronicle.storage.withTransaction
+import com.openlattice.chronicle.storage.ConsentCopyPending
 import com.openlattice.chronicle.storage.DeletionStudyFence
 import com.openlattice.chronicle.storage.StorageResolver
 import com.openlattice.chronicle.util.LogSanitizer
@@ -14,8 +15,8 @@ internal class DeletionErasureOperations(
     private val now: () -> OffsetDateTime,
     private val logger: Logger,
 ) {
-    fun reconcileParticipantSteps(claim: ClaimedDeletion, participantId: String) {
-        storageResolver.getPlatformStorage().connection.use { connection ->
+    fun reconcileParticipantSteps(claim: ClaimedDeletion, participantId: String): List<ParticipantDataAsset> {
+        return storageResolver.getPlatformStorage().connection.use { connection ->
             connection.withTransaction {
                 DeletionStudyFence.exclusive(connection, claim.operation.studyId)
                 renewDeletionLease(connection, claim)
@@ -26,12 +27,14 @@ internal class DeletionErasureOperations(
                     statement.executeQuery().use { result -> buildSet { while (result.next()) add(result.getString(1)) } }
                 }
                 val nextOrdinal = nextStepOrdinal(connection, claim.operation.operationId)
-                ChronicleDataAssetRegistry.assetsFor(claim.operation.mode).filterNot { it.id in existing }
+                val assets = ChronicleDataAssetRegistry.assetsFor(claim.operation.mode, connection)
+                assets.filterNot { it.id in existing }
                     .forEachIndexed { index, asset ->
                         insertStep(connection, claim.operation.operationId, claim.operation.studyId, asset, nextOrdinal + index,
                             countParticipantRows(connection, asset, claim.operation.studyId, participantId))
                     }
                 connection.commit()
+                assets
             }
         }
     }
@@ -44,6 +47,7 @@ internal class DeletionErasureOperations(
                 SELECT asset_id
                 FROM data_deletion_steps
                 WHERE operation_id = ?
+                  AND (asset_id LIKE 'storage:%' AND status = 'VERIFIED' AND residual_rows = 0) IS NOT TRUE
                 ORDER BY ordinal
                 """.trimIndent()
             ).use { statement ->
@@ -57,9 +61,10 @@ internal class DeletionErasureOperations(
         }
         steps.forEach { assetId ->
             check(assetId.startsWith("study-table:")) { "Invalid study erasure asset" }
-            val tableName = assetId.removePrefix("study-table:")
-            requireTrustedStudyTable(tableName)
-            eraseStudyTable(claim, assetId, tableName)
+            requireTrustedStudyTable(assetId.removePrefix("study-table:"))
+        }
+        steps.forEach { assetId ->
+            eraseStudyTable(claim, assetId, assetId.removePrefix("study-table:"))
         }
     }
 
@@ -222,23 +227,29 @@ internal class DeletionErasureOperations(
     private fun markFailed(claim: ClaimedDeletion, exception: Exception) {
         val operationId = claim.operation.operationId
         val failureCode = exception::class.simpleName?.take(120) ?: "DeletionFailure"
+        val retrySeconds = if (exception is ConsentCopyPending) 5 else 3600
         storageResolver.getPlatformStorage().connection.use { connection ->
             connection.prepareStatement(
                 """
                 UPDATE data_deletion_operations
                 SET status = 'FAILED', failure_code = ?, updated_at = now(),
-                    next_attempt_at = now() + interval '1 hour',
+                    next_attempt_at = now() + (? * interval '1 second'),
                     worker_lease_token = NULL, worker_lease_expires_at = NULL
                 WHERE operation_id = ? AND worker_lease_token = ?
                 """.trimIndent()
             ).use { statement ->
                 statement.setString(1, failureCode)
-                statement.setObject(2, operationId)
-                statement.setObject(3, claim.leaseToken)
+                statement.setInt(2, retrySeconds)
+                statement.setObject(3, operationId)
+                statement.setObject(4, claim.leaseToken)
                 if (statement.executeUpdate() != 1) {
                     throw DeletionLeaseLostException(operationId)
                 }
             }
+        }
+        if (exception is ConsentCopyPending) {
+            logger.info("data_deletion outcome=consent_copy_pending operation_id={} retry_seconds={}", operationId, retrySeconds)
+            return
         }
         logger.error(
             "data_deletion outcome=failed operation_id={} failure_code={} retry_delay=PT1H",

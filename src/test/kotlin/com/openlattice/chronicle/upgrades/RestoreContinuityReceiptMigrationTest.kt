@@ -16,7 +16,7 @@ class RestoreContinuityReceiptMigrationTest {
     companion object {
         @ClassRule
         @JvmField
-        val postgres = ChronicleContractTestSchema.prodPostgresContainer("chronicle_restore_receipt")
+        val postgres = ChronicleContractTestSchema.legacyPostgresContainer("chronicle_restore_receipt")
     }
 
     @Test
@@ -40,7 +40,7 @@ class RestoreContinuityReceiptMigrationTest {
                     withdrawn_participant_count, deletion_operation_count,
                     source_tombstone_count, already_protected_deletion_count,
                     replayed_completed_deletion_count
-                ) VALUES (?, ${RestoreContinuityReconciler.CONTRACT_VERSION}, '1', ?, 1, 1, 1, 1, 1, 0, 1)
+                ) VALUES (?, ${RestoreContinuityReconciler.LEGACY_CONTRACT_VERSION}, '1', ?, 1, 1, 1, 1, 1, 0, 1)
                 """.trimIndent(),
             ).use {
                 it.setObject(1, checkpointId)

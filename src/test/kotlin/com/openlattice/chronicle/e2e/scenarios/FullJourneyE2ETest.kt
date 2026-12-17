@@ -35,7 +35,7 @@ class FullJourneyE2ETest : ChronicleServerTests() {
 
                     device(providers.data.androidDevice()) {
                         assertUsageStats(studyManager.getParticipantStats(theStudyId, theParticipantId))
-                        val events = providers.data.usageEvents(theStudyId, theParticipantId, count = 25)
+                        val events = providers.data.usageEvents(count = 25)
                         upload(events) {
                             // Verify upload landed (stats update synchronously in Hazelcast)
                             val stats = studyManager.getParticipantStats(theStudyId, theParticipantId)

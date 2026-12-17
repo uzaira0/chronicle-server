@@ -17,8 +17,6 @@ import org.springframework.web.bind.annotation.RequestHeader
 import org.springframework.web.bind.annotation.RequestMapping
 import org.springframework.web.bind.annotation.RestController
 
-private const val INVALID_STATUS_REVISION = "error.participant.invalidStatusRevision"
-
 @RestController
 @RequestMapping(path = [StudyApi.BASE, StudyApi.CONTROLLER])
 public open class ParticipantProcessingController(private val service: ParticipantProcessingService) : ParticipantProcessingApi {
@@ -29,7 +27,7 @@ public open class ParticipantProcessingController(private val service: Participa
         @PathVariable(StudyApi.PARTICIPANT_ID) participantId: String,
         @Valid @RequestBody request: ParticipantProcessingBlockRequest,
         @RequestHeader(EditRevisionApi.IF_MATCH, required = false) revision: String?,
-    ): Unit = service.block(studyId, participantId, request.reason, parseRevisionPrecondition(revision, INVALID_STATUS_REVISION))
+    ): Unit = service.block(studyId, participantId, request.reason, parseStatusRevisionPrecondition(revision))
 
     @RequiresStudyAccess(StudyPermission.MANAGE_PARTICIPANTS)
     @DeleteMapping(ParticipantProcessingApi.PATH)
@@ -37,5 +35,5 @@ public open class ParticipantProcessingController(private val service: Participa
         @PathVariable(StudyApi.STUDY_ID) studyId: UUID,
         @PathVariable(StudyApi.PARTICIPANT_ID) participantId: String,
         @RequestHeader(EditRevisionApi.IF_MATCH, required = false) revision: String?,
-    ): Unit = service.unblock(studyId, participantId, parseRevisionPrecondition(revision, INVALID_STATUS_REVISION))
+    ): Unit = service.unblock(studyId, participantId, parseStatusRevisionPrecondition(revision))
 }

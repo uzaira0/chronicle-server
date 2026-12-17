@@ -2,6 +2,7 @@ package com.openlattice.chronicle.services.surveys
 
 import com.geekbeast.postgres.PostgresArrays
 import com.openlattice.chronicle.storage.ChroniclePostgresTables.Companion.APP_USAGE_SURVEY
+import com.openlattice.chronicle.storage.StorageLayout
 import com.openlattice.chronicle.storage.StorageResolver
 import com.openlattice.chronicle.util.SqlFailures
 import java.sql.Connection
@@ -73,6 +74,19 @@ internal class AppUsageSurveyStore(private val storageResolver: StorageResolver)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         """.trimIndent()
 
+        private val MODERN_ANSWERS_SQL = """
+            SELECT app_package_name, event_at AS event_timestamp, survey_date, time_zone AS timezone,
+                   device_user_names AS users FROM public.app_usage_survey_answers
+            WHERE study_id = ? AND participant_id = ?
+        """.trimIndent()
+
+        private val MODERN_INSERT_SQL = """
+            INSERT INTO public.app_usage_survey_answers
+                (study_id, participant_id, submitted_at, application_label, app_package_name, event_at,
+                 time_zone, device_user_names, survey_date)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """.trimIndent()
+
         private const val UNIQUE_VIOLATION = "23505"
 
         private fun kind(rows: ResultSet): UsageTransitionKind? = when (rows.getInt("event_type")) {
@@ -92,11 +106,13 @@ internal class AppUsageSurveyStore(private val storageResolver: StorageResolver)
     fun transitions(studyId: UUID, participantId: String, span: OpenEndRange<Instant>, excluded: Collection<String>): List<UsageTransition> {
         val events = storageResolver.resolveAndGetFlavor(studyId).dataSource
         return events.connection.use { connection ->
+            val modern = StorageLayout.isModern(connection)
             val start = span.start.atOffset(ZoneOffset.UTC)
             val end = span.endExclusive.atOffset(ZoneOffset.UTC)
             listOf(IN_SPAN_SQL to listOf(start, end), CARRIED_SQL to listOf(start), LAST_RESTART_SQL to listOf(start),
                 NEXT_SQL to listOf(end), NEXT_RESTART_SQL to listOf(end)).flatMap { (sql, bounds) ->
-                connection.prepareStatement(sql).use { statement ->
+                val query = if (modern) sql.replace("FROM chronicle_usage_events", "FROM public.export_chronicle_usage_events") else sql
+                connection.prepareStatement(query).use { statement ->
                     statement.setString(1, studyId.toString())
                     statement.setString(2, participantId)
                     bounds.forEachIndexed { index, bound -> statement.setObject(index + 3, bound) }
@@ -114,7 +130,7 @@ internal class AppUsageSurveyStore(private val storageResolver: StorageResolver)
     }
 
     fun answers(connection: Connection, studyId: UUID, participantId: String): List<StoredAnswer> =
-        connection.prepareStatement(ANSWERS_SQL).use { statement ->
+        connection.prepareStatement(if (StorageLayout.isModern(connection)) MODERN_ANSWERS_SQL else ANSWERS_SQL).use { statement ->
             statement.setObject(1, studyId)
             statement.setString(2, participantId)
             statement.executeQuery().use { rows ->
@@ -138,7 +154,7 @@ internal class AppUsageSurveyStore(private val storageResolver: StorageResolver)
         answeredAt: OffsetDateTime,
         rows: List<AppUsageAnswerRow>,
     ): Boolean = try {
-        connection.prepareStatement(INSERT_SQL).use { statement ->
+        connection.prepareStatement(if (StorageLayout.isModern(connection)) MODERN_INSERT_SQL else INSERT_SQL).use { statement ->
             rows.forEach { row ->
                 statement.setObject(1, studyId)
                 statement.setString(2, participantId)

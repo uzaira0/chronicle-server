@@ -44,6 +44,9 @@ import com.openlattice.chronicle.authorization.SecurableObjectType
 import com.openlattice.chronicle.hazelcast.HazelcastMap
 import com.openlattice.chronicle.postgres.ResultSetAdapters
 import com.openlattice.chronicle.storage.ChroniclePostgresTables.Companion.PERMISSIONS
+import com.openlattice.chronicle.storage.ChroniclePostgresTables.Companion.permissionsTable
+import com.openlattice.chronicle.storage.PostgresColumns
+import com.openlattice.chronicle.storage.StorageLayout
 import com.openlattice.chronicle.storage.ChroniclePostgresTables.Companion.SECURABLE_OBJECTS
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.ACL_KEY
 import com.openlattice.chronicle.util.tests.TestDataFactory
@@ -66,10 +69,16 @@ import java.util.stream.Collectors
     value = ["NP_PARAMETER_MUST_BE_NONNULL_BUT_MARKED_AS_NULLABLE"],
     justification = "https://github.com/spotbugs/spotbugs/issues/927"
 )
-public open class PermissionMapstore(
+public open class PermissionMapstore private constructor(
     hds: HikariDataSource,
-    private val eventBus: EventBus
-) : AbstractBasePostgresMapstore<AceKey, AceValue>(HazelcastMap.PERMISSIONS, PERMISSIONS, hds) {
+    private val eventBus: EventBus,
+    private val expiry: PostgresColumnDefinition,
+) : AbstractBasePostgresMapstore<AceKey, AceValue>(HazelcastMap.PERMISSIONS, permissionsTable(expiry), hds) {
+    public constructor(hds: HikariDataSource, eventBus: EventBus) : this(
+        hds, eventBus, hds.connection.use {
+            if (StorageLayout.isModern(it)) PostgresColumns.EXPIRES_AT else PostgresColumns.EXPIRATION_DATE
+        },
+    )
 
     @Throws(SQLException::class)
     override fun bind(
@@ -103,7 +112,7 @@ public open class PermissionMapstore(
     @Throws(SQLException::class)
     override fun mapToValue(rs: ResultSet): AceValue {
         val permissions: EnumSet<Permission> = ResultSetAdapters.permissions(rs)
-        val expirationDate: OffsetDateTime = ResultSetAdapters.expirationDate(rs)
+        val expirationDate: OffsetDateTime = rs.getObject(expiry.name, OffsetDateTime::class.java)
         /*
          * There is small risk of deadlock here if all readers get stuck waiting for connection from the connection pool
          * we should keep an eye out to make sure there aren't an unusual number of TimeoutExceptions being thrown.

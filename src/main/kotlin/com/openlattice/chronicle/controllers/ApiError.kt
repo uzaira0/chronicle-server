@@ -86,6 +86,9 @@ public data class ApiError(
 
     @param:JsonProperty("rejectedRows")
     val rejectedRows: List<RejectedUploadRow>? = null,
+
+    @param:JsonProperty("type")
+    val type: String? = null,
 ) {
     internal companion object {
         /**

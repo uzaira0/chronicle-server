@@ -28,7 +28,7 @@ class UsageExportBufferTest : ServerSweepTestFixture() {
             whenever(storage.getEventStorageWithFlavor(PostgresFlavor.VANILLA)).thenReturn(pool)
             val upload = AppDataUploadService(storage, mock())
             val now = OffsetDateTime.now().withNano(0)
-            val event = (TestDataFactory.chronicleUsageEvents(study, participant, 1).single() as ChronicleUsageEvent).copy(
+            val event = (TestDataFactory.chronicleUsageEvents(1).single() as ChronicleUsageEvent).copy(
                 timestamp = now, timezone = "America/Santiago", clientEventId = UUID.randomUUID(),
             )
             assertEquals(setOf(event.clientEventId), upload.uploadAndroidUsageEvents(study, participant, UUID.randomUUID(), listOf(event)))

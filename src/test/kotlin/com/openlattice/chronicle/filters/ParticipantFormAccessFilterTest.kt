@@ -239,6 +239,22 @@ class ParticipantFormAccessFilterTest {
     }
 
     @Test
+    fun incompleteHistoryDefersFormAccessWithoutInvalidatingTheSession() {
+        whenever(service.resolveSession(any(), eq(null), eq(false)))
+            .thenThrow(com.openlattice.chronicle.services.studies.CollectionHistoryIncomplete())
+        val request = request("GET", surveyPath()).apply {
+            setCookies(Cookie(ParticipantFormAccessFilter.SESSION_COOKIE, "session-token-value-that-is-long-enough"))
+        }
+        val response = MockHttpServletResponse()
+        val chain = MockFilterChain()
+        filter.doFilter(request, response, chain)
+        assertEquals(503, response.status)
+        assertEquals("5", response.getHeader("Retry-After"))
+        assertNull(response.getHeader("Set-Cookie"))
+        assertNull(chain.request)
+    }
+
+    @Test
     fun encodedParticipantPathPreservesLiteralPlusAndValidCapability() {
         val participant = "participant+test"
         whenever(service.resolveSession(any(), eq(null), eq(false)))

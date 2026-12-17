@@ -327,7 +327,7 @@ class IosSourceUploadRouteTest : ChronicleServerTests() {
             studyId = studyId,
             participantId = participant.participantId,
             sourceRandomDeviceId = sourceRandomDeviceId,
-            datasource = IOSDevice("iPhone", "iOS", "iPhone16,1", "iPhone", "18.1", sourceRandomDeviceId),
+            datasource = IOSDevice("iOS", "iPhone16,1", "iPhone", "18.1"),
             enrollmentCode = code,
             manifestDigest = preview.manifestDigest,
             enrollmentAttemptId = UUID.randomUUID().toString(),

@@ -6,7 +6,14 @@ import com.openlattice.chronicle.storage.ParticipantPurgeCutoff
 
 import com.openlattice.chronicle.android.UploadReceipt
 import com.openlattice.chronicle.collection.AndroidCaptureHoldReason
+import com.openlattice.chronicle.collection.AndroidReleaseDiagnostics
 import com.openlattice.chronicle.collection.AndroidUploadDiagnosticEvent
+import com.openlattice.chronicle.collection.CollectionPlatform
+import com.openlattice.chronicle.collection.IosUploadDiagnostics
+import com.openlattice.chronicle.collection.UploadDiagnosticEvent
+import com.openlattice.chronicle.collection.UploadLossCount
+import com.openlattice.chronicle.collection.UploadReleaseSpan
+import com.openlattice.chronicle.services.studies.CollectionHaltedException
 import com.openlattice.chronicle.storage.StorageResolver
 import com.openlattice.chronicle.storage.DeletionStudyFence
 import java.sql.Connection
@@ -15,7 +22,7 @@ import java.sql.Types
 import java.time.OffsetDateTime
 import java.util.UUID
 
-/** Durable, idempotent storage for redacted Android diagnostic occurrences, filtered one instant at a time. */
+/** Durable, idempotent storage for redacted point events and interval aggregates. */
 public open class UploadDiagnosticsUploadService(
     private val storageResolver: StorageResolver,
 ) {
@@ -109,6 +116,61 @@ public open class UploadDiagnosticsUploadService(
         }
         val accepted = stored.mapTo(linkedSetOf()) { UUID.fromString(it.id) }
         return UploadReceipt(accepted, submitted - accepted, 0)
+    }
+
+    internal fun uploadModern(ingest: StorageIngest, data: List<AndroidUploadDiagnosticEvent>): UploadReceipt {
+        val submitted = data.mapTo(linkedSetOf()) { UUID.fromString(it.id) }
+        require(data.size <= MAX_EVENTS && data.size == submitted.size)
+        val (study, participant) = ingest.request
+        val erased = ingest.query("""
+            SELECT event_id FROM upload_diagnostic_erasures WHERE study_id = ?
+            AND participant_block_token = chronicle_participant_block_token(?::uuid, ?::text) AND event_id = ANY(?)
+        """, study, study, participant, submitted.toTypedArray()) { it.getObject(1, UUID::class.java) }.toSet()
+        val retained = data.filterNot { UUID.fromString(it.id) in erased }
+        val cutoff = ingest.query(ERASURE_CUTOFF_SQL.replace("purge.cutoff", "purge.cutoff_at"), study, study, participant) {
+            it.getObject(1, OffsetDateTime::class.java)
+        }.single()
+        ParticipantPurgeCutoff.requireResolvedCutoff(retained.count {
+            !ParticipantPurgeCutoff.permits(cutoff, it.firstOccurredAt)
+        }, "upload_diagnostics")
+        ingest.write(24, "android_upload_diagnostics", TABLE, retained.map { e ->
+            IngestRow(e.id, e.firstOccurredAt).apply {
+                fields.remove("offset_seconds")
+                clock("first_occurred", e.firstOccurredAt, offset = false)
+                clock("last_occurred", e.lastOccurredAt, offset = false)
+                fields["build_id"] = ingest.build("android", null)
+                fields["diagnostic_day"] = e.day.toString()
+                fields["occurrence_count"] = e.count
+                fields["module_family"] = ingest.code("V17DiagnosticModule", e.moduleFamily)
+                fields["issue_code"] = ingest.code("V17DiagnosticIssue", e.recognizedIssueCode().name)
+                fields["http_status"] = e.httpStatus
+                fields["error_type"] = e.errorType?.takeIf { ERROR_TYPE.matches(it) }
+                fields["capture_hold_reason"] = ingest.code("V17DiagnosticHold",
+                    e.captureHoldReason?.takeUnless { it == AndroidCaptureHoldReason.CAPTURE_CLOCK_DISPUTED }?.name)
+            }
+        }, data.size)
+        return UploadReceipt(submitted - erased, erased, 0)
+    }
+
+    internal fun uploadIos(ingest: StorageIngest, data: IosUploadDiagnostics): UploadReceipt =
+        uploadOperational(ingest, CollectionPlatform.ios, data.events, data.lossCounts, data.releaseSpans)
+
+    internal fun uploadAndroidRelease(ingest: StorageIngest, data: AndroidReleaseDiagnostics): UploadReceipt =
+        uploadOperational(ingest, CollectionPlatform.android, emptyList(), data.lossCounts, data.releaseSpans)
+
+    private fun uploadOperational(
+        ingest: StorageIngest, platform: CollectionPlatform, events: List<UploadDiagnosticEvent>,
+        lossCounts: List<UploadLossCount>, releaseSpans: List<UploadReleaseSpan>,
+    ): UploadReceipt {
+        val (study, participant) = ingest.request
+        val activation = ingest.query("""
+            SELECT activated_at FROM devices WHERE device_id = ? AND device_type = ?
+        """, ingest.device, platform.sourceDeviceType.name) { it.getObject(1, OffsetDateTime::class.java) }.singleOrNull()
+            ?: throw CollectionHaltedException(study, participant, ingest.request.randomDeviceId)
+        val cutoff = ingest.query(ERASURE_CUTOFF_SQL.replace("purge.cutoff", "purge.cutoff_at"), study, study, participant) {
+            it.getObject(1, OffsetDateTime::class.java)
+        }.single()
+        return ingest.persistDiagnostics(platform, events, lossCounts, releaseSpans, activation, cutoff)
     }
 
     private fun erasureCutoff(connection: Connection, studyId: UUID, participantId: String): OffsetDateTime? =

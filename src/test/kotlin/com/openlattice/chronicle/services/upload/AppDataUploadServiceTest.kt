@@ -49,8 +49,6 @@ class AppDataUploadServiceTest {
     }
 
     private fun usageEvent(): ChronicleUsageEvent = ChronicleUsageEvent(
-        studyId = UUID.randomUUID(),
-        participantId = "p1",
         appPackageName = "com.example.app",
         interactionType = "Move to Foreground",
         timestamp = OffsetDateTime.now(),

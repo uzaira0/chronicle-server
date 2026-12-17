@@ -1,5 +1,6 @@
 package com.openlattice.chronicle.e2e.scenarios
 
+import com.openlattice.chronicle.UsageEnrollmentFixtures.EnrollmentDevice
 import com.openlattice.chronicle.collection.AndroidCollectionSection
 import com.openlattice.chronicle.collection.CollectionSettings
 import com.openlattice.chronicle.collection.AndroidCollectionSource
@@ -23,7 +24,6 @@ import com.openlattice.chronicle.data.ParticipationStatus
 import com.openlattice.chronicle.e2e.dsl.chronicleScenario
 import com.openlattice.chronicle.e2e.dsl.di.ProvidersBundle
 import com.openlattice.chronicle.e2e.dsl.scopes.StudyScope
-import com.openlattice.chronicle.sources.AndroidDevice
 import com.openlattice.chronicle.generated.ChronicleHeaders
 import com.openlattice.chronicle.services.upload.AppDataUploadService
 import com.openlattice.chronicle.storage.rls.RLSRequestContext
@@ -61,10 +61,10 @@ class PilotE2ETest : ChronicleServerTests() {
                 configurePilot(allRequired = false)
                 val subject = TestDataFactory.participant()
                 client.studyApi.registerParticipant(studyId, subject)
-                val device = TestDataFactory.androidDevice()
+                val device = EnrollmentDevice()
                 val enrolled = UsageEnrollmentFixtures.enrollUsageFixture(studyId, subject.participantId, device)
                 val captured = OffsetDateTime.parse("2026-04-04T23:30:00-03:00")
-                val event = usageEvent(studyId, subject.participantId, captured)
+                val event = usageEvent(captured)
                 val usage = ChronicleData(listOf(event, event.copy(timestamp = captured.plusMinutes(60), user = "Other",
                     clientEventId = UUID.randomUUID())))
                 repeat(2) { enrolled.mobileApi.uploadAndroidUsageEventDataV4(studyId, subject.participantId, device.randomDeviceId, usage) }
@@ -127,9 +127,9 @@ class PilotE2ETest : ChronicleServerTests() {
                 val participants = (1..25).map { index ->
                     val subject = TestDataFactory.participant().copy(participantId = "pilot-$index")
                     client.studyApi.registerParticipant(studyId, subject)
-                    val device = TestDataFactory.androidDevice()
+                    val device = EnrollmentDevice()
                     val enrolled = UsageEnrollmentFixtures.enrollUsageFixture(studyId, subject.participantId, device)
-                    val events = (0 until samples).map { n -> usageEvent(studyId, subject.participantId, start.plusSeconds(n * cadence)) }
+                    val events = (0 until samples).map { n -> usageEvent(start.plusSeconds(n * cadence)) }
                     val lifecycle = events.map(::lifecycleEvent)
                     enrolled.mobileApi.uploadAndroidUsageEventDataV4(studyId, subject.participantId,
                         device.randomDeviceId, ChronicleData(events + lifecycle))
@@ -143,7 +143,7 @@ class PilotE2ETest : ChronicleServerTests() {
                     // Past the retired 25-per-study enrollment cap and the 100-participant export ceiling.
                     val subject = TestDataFactory.participant().copy(participantId = "pilot-$index")
                     client.studyApi.registerParticipant(studyId, subject)
-                    if (index == 26) UsageEnrollmentFixtures.enrollUsageFixture(studyId, subject.participantId, TestDataFactory.androidDevice())
+                    if (index == 26) UsageEnrollmentFixtures.enrollUsageFixture(studyId, subject.participantId)
                     subject.participantId
                 }
                 // Each upload contains both app-usage and lifecycle rows.
@@ -188,7 +188,7 @@ class PilotE2ETest : ChronicleServerTests() {
                 configurePilot(allRequired = true)
                 val subject = TestDataFactory.participant()
                 client.studyApi.registerParticipant(studyId, subject)
-                val device = TestDataFactory.androidDevice()
+                val device = EnrollmentDevice()
                 val enrolled = UsageEnrollmentFixtures.enrollUsageFixture(studyId, subject.participantId, device)
                 for (status in listOf(ParticipationStatus.PAUSED, ParticipationStatus.ENROLLED, ParticipationStatus.NOT_ENROLLED)) {
                     client.studyApi.updateParticipationStatusAsRead(studyId, subject.participantId, status)
@@ -212,7 +212,7 @@ class PilotE2ETest : ChronicleServerTests() {
                 configurePilot(allRequired = false)
                 val subject = TestDataFactory.participant()
                 client.studyApi.registerParticipant(studyId, subject)
-                val device = TestDataFactory.androidDevice()
+                val device = EnrollmentDevice()
                 val enrolled = UsageEnrollmentFixtures.enrollUsageFixture(studyId, subject.participantId, device)
                 fun lastUpload() = client.studyApi.getParticipantStats(studyId)[subject.participantId]?.androidLastPing
                 assertEquals("enrollment is not an upload", null, lastUpload())
@@ -263,9 +263,9 @@ class PilotE2ETest : ChronicleServerTests() {
     private fun StudyScope.seed(participantId: String, tag: String, captured: OffsetDateTime, level: Int): Seeded {
         val subject = TestDataFactory.participant().copy(participantId = participantId)
         client.studyApi.registerParticipant(studyId, subject)
-        val device = TestDataFactory.androidDevice()
+        val device = EnrollmentDevice()
         val enrolled = UsageEnrollmentFixtures.enrollUsageFixture(studyId, participantId, device)
-        val usage = usageEvent(studyId, participantId, captured).copy(appPackageName = "org.example.$tag",
+        val usage = usageEvent(captured).copy(appPackageName = "org.example.$tag",
             applicationLabel = "=HYPERLINK(\"x\"), $tag \"quoted\"\nsecond line", user = "Child, \"$tag\"",
             activityClass = "org.example.$tag.Main", clientEventId = UUID.randomUUID())
         val lifecycle = lifecycleEvent(usage).copy(timestamp = captured.plusMinutes(1))
@@ -506,7 +506,7 @@ class PilotE2ETest : ChronicleServerTests() {
                 val phones = (1..25).map { index ->
                     val subject = TestDataFactory.participant().copy(participantId = "burst-$index")
                     client.studyApi.registerParticipant(studyId, subject)
-                    val device = TestDataFactory.androidDevice()
+                    val device = EnrollmentDevice()
                     Triple(subject.participantId, device, UsageEnrollmentFixtures.enrollUsageFixture(studyId, subject.participantId, device))
                 }
                 val accepted = java.util.concurrent.ConcurrentHashMap.newKeySet<UUID>()
@@ -516,7 +516,7 @@ class PilotE2ETest : ChronicleServerTests() {
                     val mover = executor.submit { while (!stopMover.get()) { flush(); Thread.sleep(20) } }
                     phones.map { (participant, device, enrolled) ->
                         executor.submit {
-                            val events = (0 until samples).map { n -> usageEvent(studyId, participant, start.plusSeconds(n * cadence)) }
+                            val events = (0 until samples).map { n -> usageEvent(start.plusSeconds(n * cadence)) }
                             (events + events.map(::lifecycleEvent)).chunked(500).forEachIndexed { index, chunk ->
                                 val upload = { enrolled.mobileApi.uploadAndroidUsageEventDataV4(studyId, participant,
                                     device.randomDeviceId, ChronicleData(chunk)) }
@@ -555,7 +555,7 @@ class PilotE2ETest : ChronicleServerTests() {
 
     /** A battery batch at the row cap is accepted whole; one row more is refused and changes nothing. */
     private fun StudyScope.assertBatteryRowCap(
-        phone: Triple<String, AndroidDevice, UsageEnrollmentFixtures.UsageEnrollmentFixture>, start: OffsetDateTime,
+        phone: Triple<String, EnrollmentDevice, UsageEnrollmentFixtures.UsageEnrollmentFixture>, start: OffsetDateTime,
     ) {
         val (participant, device, enrolled) = phone
         val batteryRows = "SELECT count(*) FROM battery_telemetry WHERE study_id = ?"
@@ -588,8 +588,8 @@ class PilotE2ETest : ChronicleServerTests() {
         }
     }
 
-    private fun usageEvent(study: UUID, participant: String, time: OffsetDateTime): ChronicleUsageEvent =
-        (TestDataFactory.chronicleUsageEvents(study, participant, 1).single() as ChronicleUsageEvent).copy(
+    private fun usageEvent(time: OffsetDateTime): ChronicleUsageEvent =
+        (TestDataFactory.chronicleUsageEvents(1).single() as ChronicleUsageEvent).copy(
             appPackageName = "org.example.pilot", interactionType = "Activity Resumed",
             eventType = com.openlattice.chronicle.android.ChronicleUsageEventType.ACTIVITY_RESUMED.value,
             timestamp = time, timezone = "America/Santiago", user = "Target Child",

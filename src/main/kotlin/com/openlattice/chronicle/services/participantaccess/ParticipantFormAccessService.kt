@@ -30,6 +30,8 @@ import com.openlattice.chronicle.util.SqlFailures
 import org.springframework.http.HttpStatus
 import org.springframework.web.server.ResponseStatusException
 import java.security.MessageDigest
+import com.openlattice.chronicle.storage.ConsentCopyPending
+import com.openlattice.chronicle.storage.ConsentRecovery
 import java.sql.Connection
 import java.sql.SQLException
 import java.time.Clock
@@ -593,19 +595,25 @@ public class ParticipantFormAccessService(
         val now = OffsetDateTime.now(clock).withOffsetSameInstant(ZoneOffset.UTC)
         return storageResolver.withParticipantCredentialStorage(studyId = studyId) { connection ->
             try {
-                connection.withTransaction {
-                    val authorized = authorizeLockedEnrollmentAttempt(
+                val authorized = connection.withTransaction {
+                    val bound = authorizeLockedEnrollmentAttempt(
                         connection,
                         EnrollmentAccessCodeQuery(sha256(rawAccessCode), studyId, participantId),
                         binding,
                         now,
                         predicate,
                     )
-                    if (authorized) connection.commit() else connection.rollback()
-                    authorized
+                    if (!bound) {
+                        connection.rollback()
+                        return@withTransaction false
+                    }
+                    val active = ConsentRecovery.activate(connection, binding.attemptId, now.plus(ENROLLMENT_REPLAY_LIFETIME))
+                    connection.commit()
+                    active.takeIf { it }
                 }
+                authorized ?: throw ConsentCopyPending()
             } catch (exception: SQLException) {
-                if (exception.sqlState == UNIQUE_VIOLATION_SQL_STATE) false else throw SqlFailures.sanitize(exception)
+                if (exception.sqlState in setOf(UNIQUE_VIOLATION_SQL_STATE, "CB016")) false else throw SqlFailures.sanitize(exception)
             }
         }
     }
@@ -665,6 +673,8 @@ public class ParticipantFormAccessService(
     public fun isAdmittedSession(rawSessionToken: String, mutationCsrfToken: String?, requireCsrf: Boolean): Boolean = try {
         sessionAdmission.admitted(rawSessionToken, mutationCsrfToken, requireCsrf, touch = false) != null
     } catch (_: ParticipantProcessingBlockedException) {
+        false
+    } catch (_: com.openlattice.chronicle.services.studies.CollectionHistoryIncomplete) {
         false
     }
 }

@@ -76,14 +76,28 @@ class ParticipationStatusRevisionTest : ChronicleServerTests() {
         val participantId = TestDataFactory.participant(ParticipationStatus.ENROLLED)
             .also { clientUser1.studyApi.registerParticipant(studyId, it) }.participantId
         val patch = "/study/$studyId/participant/$participantId/status?participationStatus="
-        assertEquals(200, send(patch + "PAUSED", "PATCH", observed(studyId)).statusCode())
+        val currentTag = observed(studyId)
+        for (target in listOf("ERASED", "UNKNOWN")) {
+            val rejected = send(patch + target, "PATCH", currentTag)
+            assertEquals(400, rejected.statusCode())
+            assertEquals("tag:chronicle.internal,2026:PARTICIPATION_STATUS_NOT_WRITABLE",
+                mapper.readTree(rejected.body()).path("type").asText())
+            assertEquals("ENROLLED", status(studyId))
+            assertEquals(currentTag, observed(studyId))
+        }
+        val bodyRevision = currentTag.trim('"')
+        assertEquals(412, send(patch + "PAUSED", "PATCH", "\"$bodyRevision-gzip\"").statusCode())
+        assertEquals("ENROLLED", status(studyId))
+        val paused = send(patch + "PAUSED", "PATCH", observed(studyId))
+        assertEquals(204, paused.statusCode())
+        assertEquals("", paused.body())
 
         // Tab A resumes; the server commits but A never sees the response and keeps its modal open.
         val seenByA = observed(studyId)
-        assertEquals(200, send(patch + "ENROLLED", "PATCH", seenByA).statusCode())
+        assertEquals(204, send(patch + "ENROLLED", "PATCH", seenByA).statusCode())
         // Tab B refreshes and pauses again.
         val seenByB = observed(studyId)
-        assertEquals(200, send(patch + "PAUSED", "PATCH", seenByB).statusCode())
+        assertEquals(204, send(patch + "PAUSED", "PATCH", seenByB).statusCode())
         val pausedAt = captureCutoff(studyId, participantId)
 
         val staleRetry = send(patch + "ENROLLED", "PATCH", seenByA)
@@ -91,10 +105,11 @@ class ParticipationStatusRevisionTest : ChronicleServerTests() {
         assertEquals("PAUSED", status(studyId))
         assertEquals(pausedAt, captureCutoff(studyId, participantId))
 
-        // An identical replay of the change that already landed is idempotent: no revision move, no write, no audit.
+        // A stale retry fails even when it requests the current status. A fresh retry changes nothing.
         val current = observed(studyId)
+        assertEquals(412, send(patch + "PAUSED", "PATCH", seenByB).statusCode())
         val audited = statusAudits(studyId)
-        assertEquals(200, send(patch + "PAUSED", "PATCH", seenByB).statusCode())
+        assertEquals(204, send(patch + "PAUSED", "PATCH", current).statusCode())
         assertEquals(current, observed(studyId))
         assertEquals(pausedAt, captureCutoff(studyId, participantId))
         assertEquals(audited, statusAudits(studyId))
@@ -135,9 +150,10 @@ class ParticipationStatusRevisionTest : ChronicleServerTests() {
         assertEquals(staleRetry.body(), 412, staleRetry.statusCode())
         assertEquals(true, processingBlocked(studyId, participantId))
 
-        // An identical replay of the block that already landed is idempotent and moves no revision.
+        // The block is already in effect. Only the current revision permits a no-op.
         val current = observed(studyId)
-        assertEquals(200, send(path, "POST", seenByB, reason).statusCode())
+        assertEquals(412, send(path, "POST", seenByB, reason).statusCode())
+        assertEquals(200, send(path, "POST", current, reason).statusCode())
         assertEquals(current, observed(studyId))
         assertEquals(428, send(path, "DELETE").statusCode())
         assertEquals(true, processingBlocked(studyId, participantId))
@@ -166,7 +182,7 @@ class ParticipationStatusRevisionTest : ChronicleServerTests() {
         val patch = "/study/$studyId/participant/$participantId/status?participationStatus="
         val before = statusAuditTrail(studyId)
         for (status in listOf("PAUSED", "ENROLLED", "COLLECTION_COMPLETED", "NOT_ENROLLED")) {
-            assertEquals(200, send(patch + status, "PATCH", observed(studyId)).statusCode())
+            assertEquals(204, send(patch + status, "PATCH", observed(studyId)).statusCode())
         }
         val update = AuditEventType.UPDATE_PARTICIPATION_STATUS.name
         assertEquals(listOf(
@@ -184,7 +200,7 @@ class ParticipationStatusRevisionTest : ChronicleServerTests() {
         prepareUsageFixture(clientUser1, studyId)
         val participant = TestDataFactory.participant(ParticipationStatus.ENROLLED)
         clientUser1.studyApi.registerParticipant(studyId, participant)
-        val enrollment = enrollUsageFixture(studyId, participant.participantId, TestDataFactory.androidDevice())
+        val enrollment = enrollUsageFixture(studyId, participant.participantId)
         return EnrolledDevice(studyId, participant.participantId, enrollment)
     }
 
@@ -280,7 +296,7 @@ class ParticipationStatusRevisionTest : ChronicleServerTests() {
                     val pendingPoll = submitStatusPoll(executor, device)
                     awaitSessionsBlockedBy(barrier, 1)
                     val patch = "/study/${device.studyId}/participant/${device.participantId}/status?participationStatus=PAUSED"
-                    assertEquals(200, send(patch, "PATCH", observed(device.studyId)).statusCode())
+                    assertEquals(204, send(patch, "PATCH", observed(device.studyId)).statusCode())
                     pendingPoll
                 } finally {
                     barrier.rollback()
@@ -336,11 +352,11 @@ class ParticipationStatusRevisionTest : ChronicleServerTests() {
         assertEquals(ParticipationStatus.ENROLLED to history, published())
 
         val patch = "/study/${device.studyId}/participant/${device.participantId}/status?participationStatus="
-        assertEquals(200, send(patch + "PAUSED", "PATCH", observed(device.studyId)).statusCode())
+        assertEquals(204, send(patch + "PAUSED", "PATCH", observed(device.studyId)).statusCode())
         val paused = participantInstant(device, "capture_cutoff")
         assertEquals(ParticipationStatus.PAUSED to history + (paused to null), published())
 
-        assertEquals(200, send(patch + "ENROLLED", "PATCH", observed(device.studyId)).statusCode())
+        assertEquals(204, send(patch + "ENROLLED", "PATCH", observed(device.studyId)).statusCode())
         val (resumed, afterResume) = published()
         assertEquals(ParticipationStatus.ENROLLED, resumed)
         assertEquals(history, afterResume.take(2))
@@ -357,7 +373,7 @@ class ParticipationStatusRevisionTest : ChronicleServerTests() {
         assertTrue("the block is published closed after the unblock", afterUnblock.any { it.first == blocked && it.second != null })
         assertTrue(afterUnblock.all { it.second != null })
 
-        assertEquals(200, send(patch + "COLLECTION_COMPLETED", "PATCH", observed(device.studyId)).statusCode())
+        assertEquals(204, send(patch + "COLLECTION_COMPLETED", "PATCH", observed(device.studyId)).statusCode())
         val completed = participantInstant(device, "capture_cutoff")
         assertEquals(ParticipationStatus.COLLECTION_COMPLETED to afterUnblock + (completed to null), published())
         // The study closes over the completed participant: both open windows are published, in start order.
@@ -417,7 +433,7 @@ class ParticipationStatusRevisionTest : ChronicleServerTests() {
             }
             repeat(100) { index ->
                 val next = if (index % 2 == 0) "PAUSED" else "ENROLLED"
-                assertEquals(200, send(patch + next, "PATCH", observed(device.studyId)).statusCode())
+                assertEquals(204, send(patch + next, "PATCH", observed(device.studyId)).statusCode())
             }
             stop.set(true)
             pollers.forEach { it.get(60, TimeUnit.SECONDS) }
@@ -468,14 +484,14 @@ class ParticipationStatusRevisionTest : ChronicleServerTests() {
         val patch = "/study/${device.studyId}/participant/${device.participantId}/status?participationStatus="
         assertEquals("never stopped", null, poll(device).hardStop)
 
-        assertEquals(200, send(patch + "PAUSED", "PATCH", observed(device.studyId)).statusCode())
-        assertEquals(200, send(patch + "ENROLLED", "PATCH", observed(device.studyId)).statusCode())
+        assertEquals(204, send(patch + "PAUSED", "PATCH", observed(device.studyId)).statusCode())
+        assertEquals(204, send(patch + "ENROLLED", "PATCH", observed(device.studyId)).statusCode())
         assertEquals("a pause and resume is not a hard stop", null, poll(device).hardStop)
         assertEquals(0L to null, hardStop(device))
 
         val before = databaseNow()
-        assertEquals(200, send(patch + "NOT_ENROLLED", "PATCH", observed(device.studyId)).statusCode())
-        assertEquals(200, send(patch + "ENROLLED", "PATCH", observed(device.studyId)).statusCode())
+        assertEquals(204, send(patch + "NOT_ENROLLED", "PATCH", observed(device.studyId)).statusCode())
+        assertEquals(204, send(patch + "ENROLLED", "PATCH", observed(device.studyId)).statusCode())
         val stopped = poll(device)
         assertEquals(ParticipationStatus.ENROLLED, stopped.participationStatus)
         val stop = checkNotNull(stopped.hardStop) { "the missed stop is published" }
@@ -487,13 +503,13 @@ class ParticipationStatusRevisionTest : ChronicleServerTests() {
         })
 
         // A stop from a pause counts too; the resume after it and a second pause move nothing.
-        assertEquals(200, send(patch + "PAUSED", "PATCH", observed(device.studyId)).statusCode())
-        assertEquals(200, send(patch + "NOT_ENROLLED", "PATCH", observed(device.studyId)).statusCode())
+        assertEquals(204, send(patch + "PAUSED", "PATCH", observed(device.studyId)).statusCode())
+        assertEquals(204, send(patch + "NOT_ENROLLED", "PATCH", observed(device.studyId)).statusCode())
         val second = hardStop(device)
         assertEquals(2L, second.first)
         assertTrue(checkNotNull(second.second) > stop.at.toInstant())
-        assertEquals(200, send(patch + "ENROLLED", "PATCH", observed(device.studyId)).statusCode())
-        assertEquals(200, send(patch + "PAUSED", "PATCH", observed(device.studyId)).statusCode())
+        assertEquals(204, send(patch + "ENROLLED", "PATCH", observed(device.studyId)).statusCode())
+        assertEquals(204, send(patch + "PAUSED", "PATCH", observed(device.studyId)).statusCode())
         assertEquals(second, hardStop(device))
         assertEquals(second, poll(device).hardStop?.let { it.generation to it.at.toInstant() })
 
@@ -529,8 +545,10 @@ class ParticipationStatusRevisionTest : ChronicleServerTests() {
                 }
             }
             val codes = responses.map { it.get(60, TimeUnit.SECONDS) }
-            // Each response replayed with the same revision gets the same answer: the winner's is an idempotent no-op.
-            assertEquals("replays", codes, mutations.map { send(it.path, it.method, revision, it.body).statusCode() })
+            // The winner advanced the revision, so every request now has a stale tag.
+            for (mutation in mutations) {
+                assertEquals(412, send(mutation.path, mutation.method, revision, mutation.body).statusCode())
+            }
             return codes
         } finally {
             executor.shutdownNow()
@@ -561,9 +579,8 @@ class ParticipationStatusRevisionTest : ChronicleServerTests() {
     }
 
     /**
-     * Two dashboard actions sent with the same status revision at the same moment. One wins, the other is
-     * refused with 412 unless it is the identical change, which is a no-op; the revision moves once, one audit row is
-     * written, and the published windows match the winner.
+     * Two dashboard actions use one status revision. One wins and one gets 412 even for identical edits.
+     * The revision moves once and the published windows match the winner.
      */
     @Test
     fun simultaneousActionsWithOneRevisionApplyOnce() {
@@ -578,30 +595,30 @@ class ParticipationStatusRevisionTest : ChronicleServerTests() {
         var audits = statusAuditOutcomes(studyId)
         val stops = listOf(Mutation(patch + "PAUSED", "PATCH"), Mutation(patch + "COLLECTION_COMPLETED", "PATCH"))
         val stopCodes = race(studyId, participantId, stops)
-        assertEquals("one wins, one is refused", listOf(200, 412), stopCodes.sorted())
-        val winner = if (stopCodes[0] == 200) "PAUSED" else "COLLECTION_COMPLETED"
+        assertEquals("one wins, one is refused", listOf(204, 412), stopCodes.sorted())
+        val winner = if (stopCodes[0] == 204) "PAUSED" else "COLLECTION_COMPLETED"
         assertEquals(winner, status(studyId))
         assertEquals(revision + 1, revision(studyId))
-        // One applied change; the refused request and its replay each leave a failure row, the winner's replay none.
-        assertEquals(audits.first + 1 to audits.second + 2, statusAuditOutcomes(studyId))
+        // One applied change, one refusal and two refused retries.
+        assertEquals(audits.first + 1 to audits.second + 3, statusAuditOutcomes(studyId))
         assertTrue(captureCutoff(studyId, participantId) != null)
 
         // The identical change twice is one change.
-        assertEquals(200, send(patch + "ENROLLED", "PATCH", observed(studyId)).statusCode())
+        assertEquals(204, send(patch + "ENROLLED", "PATCH", observed(studyId)).statusCode())
         revision = revision(studyId)
         audits = statusAuditOutcomes(studyId)
-        assertEquals(listOf(200, 200), race(studyId, participantId, listOf(Mutation(patch + "PAUSED", "PATCH"),
-            Mutation(patch + "PAUSED", "PATCH"))))
+        assertEquals(listOf(204, 412), race(studyId, participantId, listOf(Mutation(patch + "PAUSED", "PATCH"),
+            Mutation(patch + "PAUSED", "PATCH"))).sorted())
         assertEquals("PAUSED", status(studyId))
         assertEquals(revision + 1, revision(studyId))
-        assertEquals(audits.first + 1 to audits.second, statusAuditOutcomes(studyId))
+        assertEquals(audits.first + 1 to audits.second + 3, statusAuditOutcomes(studyId))
 
         // A status change and a processing block share the revision.
-        assertEquals(200, send(patch + "ENROLLED", "PATCH", observed(studyId)).statusCode())
+        assertEquals(204, send(patch + "ENROLLED", "PATCH", observed(studyId)).statusCode())
         revision = revision(studyId)
         val block = "/study/$studyId/participant/$participantId/processing-block"
         val mixed = race(studyId, participantId, listOf(Mutation(patch + "PAUSED", "PATCH"), Mutation(block, "POST", reason)))
-        assertEquals(listOf(200, 412), mixed.sorted())
+        assertTrue(mixed == listOf(204, 412) || mixed == listOf(412, 200))
         assertEquals(revision + 1, revision(studyId))
         val blockWon = mixed[1] == 200
         assertEquals(blockWon, processingBlocked(studyId, participantId))

@@ -19,6 +19,7 @@ import com.openlattice.chronicle.pods.tables.PostgresEventTablesPod
 import com.openlattice.chronicle.services.delete.DataDeletionOrchestrator
 import com.openlattice.chronicle.services.delete.RestoreContinuityReconciler
 import com.openlattice.chronicle.storage.ChronicleStorage
+import com.openlattice.chronicle.storage.HistoricalMigration
 import com.openlattice.chronicle.storage.StorageResolver
 import com.openlattice.chronicle.storage.rls.RLSRequestContext
 import org.flywaydb.core.api.FlywayException
@@ -51,17 +52,34 @@ public object FlywayMigrationCommand {
         val password = Files.readString(passwordPath).trimEnd('\r', '\n')
         require(password.isNotEmpty()) { "PostgreSQL migration password file is empty" }
 
-        migrate(jdbcUrl, user, password)
+        migrate(jdbcUrl, user, password, System.getenv("POSTGRES_MIGRATION_MODE"))
     }
 
-    /** Migrates the database at [jdbcUrl] with the owner's credentials, then reconciles any restore checkpoint. */
-    internal fun migrate(jdbcUrl: String, user: String, password: String) {
+    /** Only normal migration reconciles restore checkpoints. Offline conversion never approves cutover. */
+    internal fun migrate(jdbcUrl: String, user: String, password: String, mode: String? = null) {
         val properties = poolProperties().apply {
             setProperty("jdbcUrl", jdbcUrl)
             setProperty("username", user)
             setProperty("password", password)
         }
-        migrate(properties)
+        if (mode == null) return migrate(properties)
+        require(mode == "install-v17" || mode == "convert-v17") { "Invalid POSTGRES_MIGRATION_MODE" }
+
+        // The offline guard rejects every other client, including extra connections from our own pools.
+        val source = requiredEnvironment("CHRONICLE_RESTORE_SOURCE")
+        val target = requiredEnvironment("CHRONICLE_RESTORE_TARGET")
+        properties.setProperty("maximumPoolSize", "1")
+        val owner = PostgresConfiguration(properties, initializeTables = false, initializeIndices = false)
+        val pools = mapOf(DataSourceManager.DEFAULT_DATASOURCE to owner)
+        DataSourceManager(pools, HealthCheckRegistry(), MetricRegistry()).use { manager ->
+            val pool = manager.getDataSource(DataSourceManager.DEFAULT_DATASOURCE)
+            pool.connection.use { db ->
+                db.createStatement().use { it.execute(FlywayMigrationService.MIGRATION_SESSION_SQL) }
+                val migration = HistoricalMigration(db, source, target)
+                if (mode == "install-v17") migration.install(pool) else migration.convert()
+            }
+        }
+        println("$mode complete. V17 cutover still requires independent approval.")
     }
 
     private fun poolProperties(): Properties {

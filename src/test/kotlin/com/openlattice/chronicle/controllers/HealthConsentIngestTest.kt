@@ -1,5 +1,6 @@
 package com.openlattice.chronicle.controllers
 
+import com.openlattice.chronicle.UsageEnrollmentFixtures.EnrollmentDevice
 import com.openlattice.chronicle.collection.AndroidCollectionSection
 import com.openlattice.chronicle.collection.CollectionSettings
 import com.openlattice.chronicle.collection.AndroidCollectionSource
@@ -57,7 +58,7 @@ class HealthConsentIngestTest : ChronicleServerTests() {
                 enabled = true, healthConnectRecordTypes = setOf(HealthConnectRecordType.STEPS))))))
         val participant = TestDataFactory.participant()
         api.registerParticipant(study, participant)
-        val device = TestDataFactory.androidDevice()
+        val device = EnrollmentDevice()
         val researcher = RetrofitClientFactory.newClient(Environment.TESTING_CHRONICLE) { activeFixtureToken(testUser1) }
             .create(HealthApi::class.java)
         val code = researcher.invite(study, participant.participantId,

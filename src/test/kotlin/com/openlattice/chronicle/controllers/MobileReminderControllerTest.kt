@@ -1,8 +1,10 @@
 package com.openlattice.chronicle.controllers
 
+import com.openlattice.chronicle.services.studies.CollectionHistoryIncomplete
 import com.openlattice.chronicle.apikey.ApiKeyScope
 import com.openlattice.chronicle.data.CaptureWindow
 import com.openlattice.chronicle.data.MobileParticipationStatus
+import com.openlattice.chronicle.data.PurgeCutoff
 import com.openlattice.chronicle.data.ParticipationStatus
 import com.openlattice.chronicle.filters.ApiKeyAuthenticationToken
 import com.openlattice.chronicle.i18n.inRequestLanguage
@@ -60,6 +62,18 @@ class MobileReminderControllerTest {
                 AppUsageSurveyDay(today.minusDays(1), state),
             )),
         )
+    }
+
+    @Test
+    fun missingRequiredHistoryDoesNotReplaceRemindersWithAnEmptySchedule() {
+        val token = deviceToken()
+        enrolledWithDays(AppUsageDayState.UNANSWERED)
+        whenever(acknowledgments.isCollectionHalted(studyId, participantId, checkNotNull(token.randomDeviceId)))
+            .thenThrow(CollectionHistoryIncomplete())
+        assertThrows(CollectionHistoryIncomplete::class.java) {
+            controller.getReminderSchedule(studyId, participantId, token, MockHttpServletResponse())
+        }
+        verify(surveysManager, never()).getStudyQuestionnaires(any())
     }
 
     @Test
@@ -182,8 +196,8 @@ class MobileReminderControllerTest {
     fun statusReadReportsPauseWithItsCaptureWindowWithoutMintingCodes() {
         val pausedAt = OffsetDateTime.parse("2026-10-28T13:00:00Z")
         val published = MobileParticipationStatus(ParticipationStatus.PAUSED, pausedAt.plusMinutes(5),
-            listOf(CaptureWindow(pausedAt)))
-        whenever(enrollmentManager.getDeviceCollectionStatus(studyId, participantId)).thenReturn(published)
+            listOf(CaptureWindow(pausedAt)), purgeCutoff = PurgeCutoff(UUID.randomUUID(), pausedAt.minusDays(1)))
+        whenever(enrollmentManager.getDeviceCollectionStatus(studyId, participantId, keyId)).thenReturn(published)
 
         val response = MockHttpServletResponse()
         val status = controller.getParticipationStatus(studyId, participantId, deviceToken(), response)
@@ -204,7 +218,7 @@ class MobileReminderControllerTest {
         }
 
         assertEquals(403, error.statusCode.value())
-        verify(enrollmentManager, never()).getDeviceCollectionStatus(any(), any())
+        verify(enrollmentManager, never()).getDeviceCollectionStatus(any(), any(), any())
     }
 
     @Test
@@ -214,7 +228,7 @@ class MobileReminderControllerTest {
             .thenThrow(IllegalStateException("No row returned"))
         whenever(enrollmentManager.getDeviceParticipationStatus(studyId, participantId))
             .thenReturn(ParticipationStatus.ERASED)
-        whenever(enrollmentManager.getDeviceCollectionStatus(studyId, participantId))
+        whenever(enrollmentManager.getDeviceCollectionStatus(studyId, participantId, keyId))
             .thenReturn(MobileParticipationStatus(ParticipationStatus.ERASED, OffsetDateTime.now()))
 
         val status = controller.getParticipationStatus(studyId, participantId, deviceToken(), MockHttpServletResponse())
@@ -238,12 +252,12 @@ class MobileReminderControllerTest {
         )
 
         assertEquals(ParticipationStatus.ERASED, status.participationStatus)
-        verify(enrollmentManager, never()).getDeviceCollectionStatus(any(), any())
+        verify(enrollmentManager, never()).getDeviceCollectionStatus(any(), any(), any())
     }
 
     @Test
     fun erasureAwareStatusDistinguishesBothQuarantineAndTombstoneAuthentication() {
-        whenever(enrollmentManager.getDeviceCollectionStatus(studyId, participantId))
+        whenever(enrollmentManager.getDeviceCollectionStatus(studyId, participantId, keyId))
             .thenReturn(MobileParticipationStatus(ParticipationStatus.ERASED, OffsetDateTime.now()))
         listOf(deviceToken(), ApiKeyAuthenticationToken.erased()).forEach { token ->
             assertEquals(ParticipationStatus.ERASED, controller.getParticipationStatus(

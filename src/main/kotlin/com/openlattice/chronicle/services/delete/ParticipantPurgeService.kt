@@ -9,6 +9,7 @@ import com.openlattice.chronicle.authorization.principals.Principals
 import com.openlattice.chronicle.services.apikeys.ApiKeyService
 import com.openlattice.chronicle.services.enrollment.loadLockedStudy
 import com.openlattice.chronicle.storage.StorageResolver
+import com.openlattice.chronicle.storage.ConsentRecovery
 import com.openlattice.chronicle.study.ParticipantDataPurgeSummary
 import com.openlattice.chronicle.study.ParticipantPurgeRequest
 import com.openlattice.chronicle.study.StudyWithdrawalSetting
@@ -73,8 +74,11 @@ public open class ParticipantPurgeService(
         val token = generateConfirmationToken(studyId, participantId, expiresAt)
 
         val summary = storageResolver.getPlatformStorage().connection.use { connection ->
-            val counts = ChronicleDataAssetRegistry.assetsFor(DataDeletionMode.COLLECTED_DATA_PURGE).associate { asset ->
-                asset.tableName to countParticipantRows(connection, asset, studyId, participantId)
+            val purge = DataDeletionMode.COLLECTED_DATA_PURGE
+            val controls = ChronicleDataAssetRegistry.assetsFor(purge, connection).associateBy { it.id }
+            val counts = ChronicleDataAssetRegistry.assetsFor(purge).associate { asset ->
+                val projection = controls[asset.id] ?: asset.copy(tableName = "export_${asset.tableName}")
+                asset.tableName to countParticipantRows(connection, projection, studyId, participantId)
             }
             ParticipantDataPurgeSummary(
                 studyId = studyId,
@@ -213,6 +217,10 @@ public open class ParticipantPurgeService(
                 ),
             )
         }
+        // The local hard stop and revocation must survive a failed required copy.
+        storageResolver.getPlatformStorage().connection.use { connection ->
+            ConsentRecovery.requireWithdrawalCopy(connection, requestId, keyId)
+        }
         return MobileSelfWithdrawalResult(
             requestId = transaction.result.requestId,
             alreadyWithdrawn = transaction.result.alreadyWithdrawn,
@@ -226,7 +234,10 @@ public open class ParticipantPurgeService(
         studyId: UUID,
         participantId: String,
     ): Long {
-        val sql = ChronicleDataAssetRegistry.participantStatement(asset, ParticipantAssetOperation.COUNT)
+        val sql = if (asset.tableName == "export_android_sensor_data") {
+            "SELECT COALESCE(sum(reading_count), 0) FROM android_sensor_bursts JOIN streams USING (stream_id) " +
+                "WHERE study_id = ? AND participant_id = ?"
+        } else ChronicleDataAssetRegistry.participantStatement(asset, ParticipantAssetOperation.COUNT)
         return connection.prepareStatement(sql).use { ps ->
             ps.bindErasureStudyId(studyId)
             ps.setString(2, participantId)

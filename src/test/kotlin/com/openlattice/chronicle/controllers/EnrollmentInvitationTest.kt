@@ -9,6 +9,8 @@ import com.geekbeast.mappers.mappers.ObjectMappers
 import com.geekbeast.retrofit.RhizomeRetrofitCallException
 import com.openlattice.chronicle.ChronicleServerTests
 import com.openlattice.chronicle.awaitSessionsBlockedBy
+import com.openlattice.chronicle.UsageEnrollmentFixtures.EnrollmentDevice
+import com.openlattice.chronicle.UsageEnrollmentFixtures.enrolledDeviceId
 import com.openlattice.chronicle.UsageEnrollmentFixtures.storedUsageEventIds
 import com.openlattice.chronicle.UsageEnrollmentFixtures.beginUsageEnrollmentFixture
 import com.openlattice.chronicle.UsageEnrollmentFixtures.acknowledgeUsageFixture
@@ -81,9 +83,28 @@ class EnrollmentInvitationTest : ChronicleServerTests() {
     }
 
     @Test
+    fun androidEnrollmentReplaysAfterAnAppUpdateRemovesTheInstallationId() {
+        val (studyId, participantId) = registeredParticipant("Android installation metadata")
+        val sourceId = UUID.randomUUID().toString()
+        val metadata = TestDataFactory.androidDevice().copy(device = sourceId)
+        val enrolled = beginUsageEnrollmentFixture(studyId, participantId, EnrollmentDevice(sourceId, metadata))
+        val retry = enrolled.replay.copy(device = EnrollmentDevice(sourceId, metadata.copy(device = "unknown")))
+        val recovered = submitUsageEnrollment(retry)
+        assertEquals(enrolled.replay.proposedApiKey, recovered.apiKey)
+        assertEquals(enrolledDeviceId(enrolled), recovered.chronicleId.toString())
+        acknowledgeUsageFixture(enrolled)
+        val row = clientUser1.studyApi.getStudyDevices(studyId).getValue(participantId).single()
+        assertEquals(enrolledDeviceId(enrolled), row.getValue("randomDeviceId").toString())
+        val stored = mapper.readTree(mapper.writeValueAsString(row.getValue("sourceDevice")))
+        assertEquals("unknown", stored.path("device").asText())
+        assertEquals(metadata.model, stored.path("model").asText())
+        assertTrue(!stored.toString().contains(sourceId))
+    }
+
+    @Test
     fun simultaneousAndroidAndIosAcknowledgmentsActivateExactlyOneDevice() {
         val (studyId, participantId) = registeredParticipant("Android and iOS enrollment race")
-        val android = beginUsageEnrollmentFixture(studyId, participantId, TestDataFactory.androidDevice())
+        val android = beginUsageEnrollmentFixture(studyId, participantId)
         val invitation = request("/study/$studyId/participant/$participantId/form-access-codes", "POST", """{"formKind":"ENROLLMENT"}""")
         assertEquals(invitation.body(), 200, invitation.statusCode())
         val code = mapper.readTree(invitation.body()).path("accessCode").asText()
@@ -91,7 +112,7 @@ class EnrollmentInvitationTest : ChronicleServerTests() {
         val sourceDeviceId = UUID.randomUUID().toString()
         val raw = UUID.randomUUID().toString().replace("-", "")
         val enrolled = publicApi.enrollV4(studyId, participantId, sourceDeviceId,
-            IOSDevice("iPhone", "iOS", "iPhone16,1", "iPhone", "18.1", sourceDeviceId), code,
+            IOSDevice("iOS", "iPhone16,1", "iPhone", "18.1"), code,
             preview.manifestDigest, UUID.randomUUID().toString(), "ck_${raw.take(ApiKeyService.PREFIX_LENGTH)}_$raw")
         val iosHttp = RetrofitClientFactory.okHttpClient().addInterceptor { chain ->
             chain.proceed(chain.request().newBuilder().header(API_KEY_HEADER, checkNotNull(enrolled.apiKey)).build())
@@ -161,14 +182,14 @@ class EnrollmentInvitationTest : ChronicleServerTests() {
         assertEquals(401, revoked.code)
 
         // Once the phone binds it, the code is no longer a link the dialog can show.
-        beginUsageEnrollmentFixture(studyId, participantId, TestDataFactory.androidDevice(), accessCode = replacement)
+        beginUsageEnrollmentFixture(studyId, participantId, accessCode = replacement)
         assertEquals(404, live().statusCode())
     }
 
     @Test
     fun aStudyEditDuringConsentIsAnsweredAsStudyChangedAndKeepsTheInvitation() {
         val (studyId, participantId) = registeredParticipant("Edited during consent")
-        val (replay, _) = newUsageEnrollment(studyId, participantId, TestDataFactory.androidDevice())
+        val (replay, _) = newUsageEnrollment(studyId, participantId)
         clientUser1.studyApi.updateStudy(studyId, StudyUpdate(title = "Edited during consent (revised)"))
 
         val changed = assertThrows(RhizomeRetrofitCallException::class.java) { submitUsageEnrollment(replay) }
@@ -184,12 +205,12 @@ class EnrollmentInvitationTest : ChronicleServerTests() {
     @Test
     fun aNewInvitationStillIssuesButOnlyAnUnoccupiedParticipantCanBindANewDevice() {
         val (studyId, participantId) = registeredParticipant("One enrolled device")
-        val first = enrollUsageFixture(studyId, participantId, TestDataFactory.androidDevice())
+        val first = enrollUsageFixture(studyId, participantId)
         val base = "/study/$studyId/participant/$participantId"
         val issued = request("$base/form-access-codes", "POST", """{"formKind":"ENROLLMENT"}""")
         assertEquals(issued.body(), 200, issued.statusCode())
         val code = mapper.readTree(issued.body()).path("accessCode").asText()
-        val (second, _) = newUsageEnrollment(studyId, participantId, TestDataFactory.androidDevice(), accessCode = code)
+        val (second, _) = newUsageEnrollment(studyId, participantId, accessCode = code)
 
         val refusal = assertThrows(RhizomeRetrofitCallException::class.java) { submitUsageEnrollment(second) }
         assertEquals(409, refusal.code)
@@ -201,7 +222,7 @@ class EnrollmentInvitationTest : ChronicleServerTests() {
         assertNull(keys.authenticateApiKey(second.proposedApiKey))
         assertEquals(first.replay.proposedApiKey, submitUsageEnrollment(first.replay).apiKey)
 
-        val usage = TestDataFactory.chronicleUsageEvents(studyId, participantId, count = 1)
+        val usage = TestDataFactory.chronicleUsageEvents(count = 1)
         assertEquals(1, first.mobileApi.uploadAndroidUsageEventDataV4(
             studyId, participantId, first.replay.device.randomDeviceId, usage).acceptedIds.size)
         RLSRequestContext.withSystemContext {
@@ -218,7 +239,7 @@ class EnrollmentInvitationTest : ChronicleServerTests() {
         assertEquals(ended.body(), 200, ended.statusCode())
         val deniedUpload = assertThrows(RhizomeRetrofitCallException::class.java) {
             first.mobileApi.uploadAndroidUsageEventDataV4(studyId, participantId, first.replay.device.randomDeviceId,
-                TestDataFactory.chronicleUsageEvents(studyId, participantId, count = 1))
+                TestDataFactory.chronicleUsageEvents(count = 1))
         }
         assertEquals(401, deniedUpload.code)
         val delayedAttempt = assertThrows(RhizomeRetrofitCallException::class.java) { submitUsageEnrollment(first.replay) }
@@ -237,7 +258,7 @@ class EnrollmentInvitationTest : ChronicleServerTests() {
     @Test
     fun uploadsAndAcknowledgmentReplaysAuthenticatedBeforeEndCannotWriteAfterIt() {
         val (studyId, participantId) = registeredParticipant("End before an authenticated upload writes")
-        val device = enrollUsageFixture(studyId, participantId, TestDataFactory.androidDevice())
+        val device = enrollUsageFixture(studyId, participantId)
         val keys = testServer.context.getBean(ApiKeyService::class.java)
         val activeKey = checkNotNull(keys.authenticateApiKey(device.replay.proposedApiKey))
         val originalDecisions = clientUser1.studyApi.getStudyCollectionAcknowledgments(studyId)
@@ -252,7 +273,7 @@ class EnrollmentInvitationTest : ChronicleServerTests() {
                 }
                 awaitSessionsBlockedBy(barrier, 1, Duration.ofSeconds(10))
                 val upload = workers.submit<RhizomeRetrofitCallException> {
-                    val usage = TestDataFactory.chronicleUsageEvents(studyId, participantId, count = 1)
+                    val usage = TestDataFactory.chronicleUsageEvents(count = 1)
                     assertThrows(RhizomeRetrofitCallException::class.java) {
                         device.mobileApi.uploadAndroidUsageEventDataV4(studyId, participantId, device.replay.device.randomDeviceId, usage)
                     }
@@ -293,15 +314,15 @@ class EnrollmentInvitationTest : ChronicleServerTests() {
     fun aFailedKeyInstallationHasNoSuccessAuditAndAReplacementEnrolls() {
         val (studyId, participantId) = registeredParticipant("Failed key installation audit")
         val (otherStudy, sameParticipant) = registeredParticipant("Key previously used in another study", participantId)
-        val other = enrollUsageFixture(otherStudy, sameParticipant, TestDataFactory.androidDevice())
-        val failed = newUsageEnrollment(studyId, participantId, TestDataFactory.androidDevice()).first
+        val other = enrollUsageFixture(otherStudy, sameParticipant)
+        val failed = newUsageEnrollment(studyId, participantId).first
             .copy(proposedApiKey = other.replay.proposedApiKey)
 
         val refused = assertThrows(RhizomeRetrofitCallException::class.java) { submitUsageEnrollment(failed) }
         assertEquals(401, refused.code)
         assertEquals(listOf(false), enrollmentAuditOutcomes(studyId))
 
-        enrollUsageFixture(studyId, participantId, TestDataFactory.androidDevice())
+        enrollUsageFixture(studyId, participantId)
         assertEquals(listOf(false, true), enrollmentAuditOutcomes(studyId))
         assertEquals(1, clientUser1.studyApi.getStudyCollectionAcknowledgments(otherStudy).size)
         assertEquals(1, clientUser1.studyApi.getStudyCollectionAcknowledgments(studyId).size)
@@ -321,7 +342,7 @@ class EnrollmentInvitationTest : ChronicleServerTests() {
     @Test
     fun aStudyPausedByItsDeadlineKeepsTheEnrolledDevice() {
         val (studyId, participantId) = registeredParticipant("Paused study keeps its device")
-        val active = enrollUsageFixture(studyId, participantId, TestDataFactory.androidDevice())
+        val active = enrollUsageFixture(studyId, participantId)
         val activePath = "/study/$studyId/api-keys?participantId=$participantId"
         val beforePause = request(activePath)
         assertEquals(200, beforePause.statusCode())
@@ -345,18 +366,18 @@ class EnrollmentInvitationTest : ChronicleServerTests() {
     @Test
     fun aKeyWithoutAnAcknowledgmentDoesNotOccupyAnEnrollmentAfterReplacement() {
         val (studyId, participantId) = registeredParticipant("Replacement failed before acknowledgment")
-        val first = enrollUsageFixture(studyId, participantId, TestDataFactory.androidDevice())
+        val first = enrollUsageFixture(studyId, participantId)
         val keys = testServer.context.getBean(ApiKeyService::class.java)
         val firstId = checkNotNull(keys.authenticateApiKey(first.replay.proposedApiKey)).keyId
         assertEquals(200, request("/study/$studyId/api-keys/$firstId", "DELETE").statusCode())
-        val failed = beginUsageEnrollmentFixture(studyId, participantId, TestDataFactory.androidDevice())
+        val failed = beginUsageEnrollmentFixture(studyId, participantId)
         val (controlStudy, controlParticipant) = registeredParticipant("Same participant in another study", participantId)
-        enrollUsageFixture(controlStudy, controlParticipant, TestDataFactory.androidDevice())
+        enrollUsageFixture(controlStudy, controlParticipant)
         val activePath = "/study/$studyId/api-keys?participantId=$participantId"
         val pending = request(activePath)
         assertEquals(pending.body(), 200, pending.statusCode())
         assertTrue(mapper.readTree(pending.body()).isEmpty)
-        enrollUsageFixture(studyId, participantId, TestDataFactory.androidDevice())
+        enrollUsageFixture(studyId, participantId)
         assertEquals(1, mapper.readTree(request(activePath).body()).size())
         val late = assertThrows(RhizomeRetrofitCallException::class.java) { acknowledgeUsageFixture(failed) }
         assertEquals(409, late.code)
@@ -366,8 +387,8 @@ class EnrollmentInvitationTest : ChronicleServerTests() {
     @Test
     fun grandfatheredDevicesCanBothUploadAndReplayWhileAThirdIsRefused() {
         val (studyId, participantId) = registeredParticipant("Grandfathered devices")
-        val first = beginUsageEnrollmentFixture(studyId, participantId, TestDataFactory.androidDevice())
-        val second = beginUsageEnrollmentFixture(studyId, participantId, TestDataFactory.androidDevice())
+        val first = beginUsageEnrollmentFixture(studyId, participantId)
+        val second = beginUsageEnrollmentFixture(studyId, participantId)
         acknowledgeUsageFixture(first)
         val keys = testServer.context.getBean(ApiKeyService::class.java)
         val firstKey = checkNotNull(keys.authenticateApiKey(first.replay.proposedApiKey))
@@ -400,13 +421,13 @@ class EnrollmentInvitationTest : ChronicleServerTests() {
             }
         }
         for (device in listOf(first, second)) {
-            val usage = TestDataFactory.chronicleUsageEvents(studyId, participantId, count = 1)
+            val usage = TestDataFactory.chronicleUsageEvents(count = 1)
             assertEquals(device.replay.proposedApiKey, submitUsageEnrollment(device.replay).apiKey)
             assertEquals(1, device.mobileApi.uploadAndroidUsageEventDataV4(
                 studyId, participantId, device.replay.device.randomDeviceId, usage).acceptedIds.size)
         }
         assertEquals(2, storedUsageEventIds(studyId, participantId).size)
-        val third = newUsageEnrollment(studyId, participantId, TestDataFactory.androidDevice()).first
+        val third = newUsageEnrollment(studyId, participantId).first
         val refused = assertThrows(RhizomeRetrofitCallException::class.java) { submitUsageEnrollment(third) }
         assertEquals(409, refused.code)
         assertEquals("PARTICIPANT_DEVICE_ALREADY_ENROLLED", mapper.readTree(refused.body).path("code").asText())
@@ -419,7 +440,7 @@ class EnrollmentInvitationTest : ChronicleServerTests() {
     @Test
     fun anInvitationAnotherAttemptUsedIsAnsweredAsAlreadyUsed() {
         val (studyId, participantId) = registeredParticipant("Invitation used by another attempt")
-        val (first, _) = newUsageEnrollment(studyId, participantId, TestDataFactory.androidDevice())
+        val (first, _) = newUsageEnrollment(studyId, participantId)
         assertEquals(first.proposedApiKey, submitUsageEnrollment(first).apiKey)
 
         val rawKey = UUID.randomUUID().toString().replace("-", "")

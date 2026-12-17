@@ -56,9 +56,10 @@ class StudyLifecycleRevisionTest : ChronicleServerTests() {
         assertEquals(staleRetry.body(), 412, staleRetry.statusCode())
         assertEquals("ACTIVE", status(studyId))
 
-        // An identical replay of the restore that already landed is idempotent and moves no revision.
+        // The successful restore advanced the tag. With the current tag the same request is a no-op.
         val current = observed(studyId)
-        assertEquals(200, send("/$studyId/unarchive", "POST", seenByB).statusCode())
+        assertEquals(412, send("/$studyId/unarchive", "POST", seenByB).statusCode())
+        assertEquals(200, send("/$studyId/unarchive", "POST", current).statusCode())
         assertEquals(current, observed(studyId))
         assertEquals(428, send("/$studyId/unarchive", "POST").statusCode())
         assertEquals("ACTIVE", status(studyId))
@@ -104,14 +105,30 @@ class StudyLifecycleRevisionTest : ChronicleServerTests() {
     fun compressedSettingsRevisionsSaveOnlyWhileCurrent() {
         val studyId = clientUser1.studyApi.createStudy(Study(title = "Compressed revisions", contact = "tests@openlattice.com"))
         val path = "/$studyId/settings/type/Survey"
-        val seen = revision(send(path))
-        val saved = send(path, "PATCH", "W/\"$seen--gzip\"", mapper.writeValueAsString(SurveySettings(appUsageThresholdInSeconds = 77)))
+        val original = send(path)
+        val seen = revision(original)
+        val body = mapper.writeValueAsString(SurveySettings(appUsageThresholdInSeconds = 77))
+        assertEquals(428, send(path, "PATCH", body = body).statusCode())
+        val wildcard = send(path, "PATCH", "*", body)
+        assertEquals(400, wildcard.statusCode())
+        assertEquals("tag:chronicle.internal,2026:PRECONDITION_WILDCARD_REFUSED", mapper.readTree(wildcard.body()).path("type").asText())
+        for (tag in listOf("W/\"$seen\"", "W/\"$seen-gzip\"", "\"$seen--gzip\"", "\"$seen-br\"", "\"$seen-zstd\"", "\"$seen-deflate\"")) {
+            assertEquals(tag, 412, send(path, "PATCH", tag, body).statusCode())
+        }
+        assertEquals(seen, revision(send(path)))
+        assertEquals(threshold(original), threshold(send(path)))
+        val saved = send(path, "PATCH", "\"$seen-gzip\"", body)
         assertEquals(saved.body(), 200, saved.statusCode())
         val stale = send(path, "PATCH", "\"$seen-gzip\"", mapper.writeValueAsString(SurveySettings(appUsageThresholdInSeconds = 5)))
         assertEquals(stale.body(), 412, stale.statusCode())
+        assertEquals(seen + 1, revision(stale))
+        assertEquals(seen + 1, mapper.readTree(stale.body()).path("settingsRevision").asLong())
         val current = send(path)
         assertEquals(seen + 1, revision(current))
         assertEquals(77, threshold(current))
+        val direct = send(path, "PATCH", current.headers().firstValue("ETag").orElseThrow(), body)
+        assertEquals(direct.body(), 200, direct.statusCode())
+        assertEquals(seen + 1, revision(direct))
     }
 
     private fun revision(response: HttpResponse<String>) = response.headers().firstValue("ETag").orElseThrow().trim('"').toLong()

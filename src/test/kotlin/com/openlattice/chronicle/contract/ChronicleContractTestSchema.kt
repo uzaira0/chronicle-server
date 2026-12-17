@@ -33,13 +33,10 @@ import java.time.Instant
  */
 object ChronicleContractTestSchema {
 
-    /**
-     * Production database image with pg_tde — the single test-side pin.
-     * Plain `postgres:16` containers previously used here drifted from prod; keep every
-     * Postgres testcontainer on this constant. Pinned by the index digest of postgres.image in
-     * toolchain-manifest.yaml (Testcontainers rejects tag@digest, so the tag lives there).
-     */
-    const val PROD_POSTGRES_IMAGE = "percona/percona-distribution-postgresql@sha256:f4749a863c836416261ad31f5b2af77a4841c39314dff92310f8a8dd08e86638"
+    // Testcontainers needs a digest without a tag. Only the production pin follows toolchain-manifest.yaml.
+    const val PROD_POSTGRES_IMAGE = "percona/percona-distribution-postgresql@sha256:2af146d94fab086733f5e338b8b58322ff499ec288512d3afd7c341985918b8e"
+    // Percona 18.7.1-2, the same V17 predecessor used by docker/storage/run-transition.sh.
+    private const val LEGACY_POSTGRES_IMAGE = "percona/percona-distribution-postgresql@sha256:f4749a863c836416261ad31f5b2af77a4841c39314dff92310f8a8dd08e86638"
     const val TEST_PASSWORD = "testpass"
     const val BOOTSTRAP_MAXIMUM_POOL_SIZE = 2
     const val RUNTIME_USERNAME = "chronicle_app"
@@ -48,8 +45,14 @@ object ChronicleContractTestSchema {
     const val STATEMENT_TIMEOUT = "30s"
 
     fun prodPostgresContainer(databaseName: String, preload: String? = null): PostgreSQLContainer<*> =
+        postgresContainer(PROD_POSTGRES_IMAGE, databaseName, preload)
+
+    fun legacyPostgresContainer(databaseName: String, preload: String? = null): PostgreSQLContainer<*> =
+        postgresContainer(LEGACY_POSTGRES_IMAGE, databaseName, preload)
+
+    private fun postgresContainer(image: String, databaseName: String, preload: String?): PostgreSQLContainer<*> =
         PostgreSQLContainer(
-            DockerImageName.parse(PROD_POSTGRES_IMAGE).asCompatibleSubstituteFor("postgres")
+            DockerImageName.parse(image).asCompatibleSubstituteFor("postgres")
         ).apply {
             withDatabaseName(databaseName)
             withUsername("testuser")
@@ -151,7 +154,7 @@ object ChronicleContractTestSchema {
     fun migrate(container: PostgreSQLContainer<*>): MigrateResult =
         flywayFor(container.jdbcUrl, container.username, container.password).migrate()
 
-    /** Framework bootstrap + full Flyway corpus, exactly like a production fresh install. */
+    /** Framework bootstrap + full Flyway corpus, as shipped through V17. */
     fun applyFrameworkSchemaAndMigrations(container: PostgreSQLContainer<*>) {
         container.createConnection("").use(::applyFrameworkBootstrap)
         val result = migrate(container)
@@ -212,7 +215,7 @@ object ChronicleContractTestSchema {
     }
 
     /**
-     * One shared prod-image container, bootstrapped exactly once with
+     * One shared V17 container, bootstrapped exactly once with
      * [applyFrameworkSchemaAndMigrations], for the read-only matrix suite and the
      * fixture-ingestion suite. The ingestion suite only inserts rows (per-family
      * participants, ON CONFLICT semantics) and the matrix suite only reads
@@ -220,7 +223,7 @@ object ChronicleContractTestSchema {
      * never stopped here: Testcontainers' Ryuk reaps it when the test JVM exits.
      */
     val sharedPostgres: PostgreSQLContainer<*> by lazy {
-        val container = prodPostgresContainer("chronicle_contract_test")
+        val container = legacyPostgresContainer("chronicle_contract_test")
         container.start()
         waitForQueryReady(container)
         applyFrameworkSchemaAndMigrations(container)

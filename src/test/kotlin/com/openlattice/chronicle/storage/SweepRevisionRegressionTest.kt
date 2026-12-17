@@ -114,9 +114,9 @@ class SweepRevisionRegressionTest {
                 val screenTimeService = ScreenTimeUsageUploadService(storage)
                 val device = UUID.randomUUID()
                 assertThrows(UploadRowRejectedException::class.java) {
-                    screenTimeService.upload(study, participant, device, screenTimeEnvelope(study, listOf(screen)))
+                    screenTimeService.upload(study, participant, device, screenTimeEnvelope(listOf(screen)))
                 }
-                screenTimeService.upload(study, participant, device, screenTimeEnvelope(study,
+                screenTimeService.upload(study, participant, device, screenTimeEnvelope(
                     listOf(screen.copy(id = UUID.randomUUID(), observationStart = fresh, observationEnd = fresh.plusHours(1)))))
             }
         }
@@ -141,7 +141,7 @@ class SweepRevisionRegressionTest {
             val upload = AppDataUploadService(storage, studies)
             RLSRequestContext.withSystemContext {
                 upload.uploadAndroidUsageEvents(study, participant, UUID.randomUUID(), listOf(
-                    com.openlattice.chronicle.android.ChronicleUsageEvent(studyId = study, participantId = participant,
+                    com.openlattice.chronicle.android.ChronicleUsageEvent(
                         appPackageName = "example.app", interactionType = "Move to Foreground", timestamp = fresh,
                         timezone = "UTC", user = "", applicationLabel = "Example", clientEventId = UUID.randomUUID(),
                         usageIdentityVersion = 2, uncertainReread = false)))
@@ -220,7 +220,7 @@ class SweepRevisionRegressionTest {
         pool().use { p ->
             val records = List(100) { index -> screenTime(start = fresh.plusDays(index.toLong()), capturedAt = fresh.plusDays(index.toLong())) }
             RLSRequestContext.withSystemContext {
-                ScreenTimeUsageUploadService(resolver(p)).upload(study, participant, UUID.randomUUID(), screenTimeEnvelope(study, records))
+                ScreenTimeUsageUploadService(resolver(p)).upload(study, participant, UUID.randomUUID(), screenTimeEnvelope(records))
             }
         }
         postgres.createConnection("").use { c -> c.createStatement().use {
@@ -328,8 +328,8 @@ class SweepRevisionRegressionTest {
         appName = "Example", durationSeconds = 60,
     )
 
-    private fun screenTimeEnvelope(study: UUID, records: List<ScreenTimeUsageRecord>) = ScreenTimeUsageEnvelope(
-        randomDeviceId = "device", studyId = study.toString(), participantId = participant, generatedAt = fresh, records = records,
+    private fun screenTimeEnvelope(records: List<ScreenTimeUsageRecord>) = ScreenTimeUsageEnvelope(
+        generatedAt = fresh, records = records,
     )
 
     private fun awaitBlocked(name: String) {

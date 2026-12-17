@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.JsonNode
 import com.geekbeast.mappers.mappers.ObjectMappers
 import com.openlattice.chronicle.android.AndroidDeviceSensorAvailability
 import com.openlattice.chronicle.android.RejectedUploadRow
+import com.openlattice.chronicle.android.StudySensorAvailability
 import com.openlattice.chronicle.apikey.ApiKeyCreateRequest
 import com.openlattice.chronicle.apikey.ApiKeyCreateResponse
 import com.openlattice.chronicle.apikey.ApiKeyInfo
@@ -104,6 +105,23 @@ class OpenApiModelContractTest {
         TimeUseDiaryResponse::class, AndroidQuarantinedRows::class, AndroidQuarantineSummary::class)
     private val studySettingVariants = StudySetting::class.java.getAnnotation(JsonSubTypes::class.java).value.toList()
 
+    @Test fun onlyOperationalReceiptsAllowAMissingOrZeroRevision() {
+        val research = schemas["UploadReceipt"]
+        val operational = schemas["OperationalUploadReceipt"]
+        assertEquals(setOf("acceptedIds", "discardedIds", "settingsVersion"), research["required"].map { it.asText() }.toSet())
+        assertEquals(1, research["properties"]["settingsVersion"]["minimum"].intValue())
+        assertEquals(setOf("acceptedIds", "discardedIds"), operational["required"].map { it.asText() }.toSet())
+        val version = operational["properties"]["settingsVersion"]
+        assertEquals(0, version["minimum"].intValue())
+        assertEquals(0, version["maximum"].intValue())
+        assertEquals(0, operational["properties"]["discarded"]["maxItems"].intValue())
+        val diagnostics = document["paths"].map { it.path("post") }.filter {
+            it.path("responses").path("200").path("content").path("application/json").path("schema")
+                .path("\$ref").asText() == "#/components/schemas/OperationalUploadReceipt"
+        }.map { it["operationId"].asText() }.toSet()
+        assertEquals(setOf("uploadAndroidUploadDiagnostics", "uploadAndroidReleaseDiagnostics", "uploadIosUploadDiagnostics"), diagnostics)
+    }
+
     @Test fun documentedPropertiesMatchTheProductionJacksonContract() {
         val mismatches = mutableListOf<String>()
         for (model in listOf(Questionnaire::class.java, QuestionnaireResponse::class.java, AppUsageSurveyDays::class.java,
@@ -111,7 +129,8 @@ class OpenApiModelContractTest {
             AppUsageAnswer::class.java,
             EnrollmentManifest::class.java, ParticipantNotification::class.java, Ace::class.java, AclExplanation::class.java,
             DirectedAclKeys::class.java, Organization::class.java, DeviceUsage::class.java, StudySettingsAuditEntry::class.java,
-            CollectionAcknowledgmentEntry::class.java, AndroidDeviceSensorAvailability::class.java, StudyLimits::class.java,
+            CollectionAcknowledgmentEntry::class.java, AndroidDeviceSensorAvailability::class.java,
+            StudySensorAvailability::class.java, StudyLimits::class.java,
             DataDeletionOperation::class.java, Study::class.java, MobileParticipationStatus::class.java,
             CaptureWindow::class.java, HardStop::class.java, EnrollmentResponse::class.java, ApiError::class.java,
             RejectedUploadRow::class.java) + typedModelContracts.map { it.java } +

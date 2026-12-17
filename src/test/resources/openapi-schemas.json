@@ -54,6 +54,10 @@
             "type": "string"
           }
         },
+        "type": {
+          "type": "string",
+          "description": "A 503 with SERVICE_UNAVAILABLE asks clients to wait for Retry-After across this server. A generic 503 or 429 limits the wait to the affected operation."
+        },
         "retryAfter": {
           "type": "integer",
           "minimum": 0,
@@ -113,6 +117,23 @@
         }
       }
     },
+    "DiscardedRow": {
+      "type": "object",
+      "required": [
+        "id",
+        "reason"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "reason": {
+          "type": "string",
+          "description": "NOT_CONSENTED for a proved optional decline. ERASED is reserved for a proved erasure. Quarantine unknown reasons."
+        }
+      }
+    },
     "UploadReceipt": {
       "type": "object",
       "required": [
@@ -127,10 +148,45 @@
         "discardedIds": {
           "$ref": "#/components/schemas/UploadReceiptIds"
         },
+        "discarded": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/DiscardedRow"
+          },
+          "description": "Research receipts name each discarded ID once with its reason. Bare discardedIds do not establish consent refusal."
+        },
+        "settingsVersion": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Positive settings revision used to judge the research rows."
+        }
+      }
+    },
+    "OperationalUploadReceipt": {
+      "type": "object",
+      "required": [
+        "acceptedIds",
+        "discardedIds"
+      ],
+      "properties": {
+        "acceptedIds": {
+          "$ref": "#/components/schemas/UploadReceiptIds"
+        },
+        "discardedIds": {
+          "$ref": "#/components/schemas/UploadReceiptIds"
+        },
+        "discarded": {
+          "type": "array",
+          "maxItems": 0,
+          "items": {
+            "$ref": "#/components/schemas/DiscardedRow"
+          }
+        },
         "settingsVersion": {
           "type": "integer",
           "minimum": 0,
-          "description": "Settings revision the rows were judged at; 0 from an endpoint that does not judge by revision."
+          "maximum": 0,
+          "description": "Operational uploads carry no research revision. Older clients receive zero for compatibility."
         }
       }
     },
@@ -143,7 +199,7 @@
       "properties": {
         "id": {
           "type": "string",
-          "description": "The row's ID exactly as the client sent it (a sensor sample UUID, a battery sample ID)."
+          "description": "The row's ID (a sensor sample UUID, a battery sample ID, or source:capture_seq for a sensor burst)."
         },
         "reason": {
           "type": "string",
@@ -151,9 +207,10 @@
             "ID_STORED_ELSEWHERE",
             "MISSING_AFTER_INSERT",
             "CONTENT_DIFFERS",
-            "BEFORE_ERASURE_CUTOFF"
+            "BEFORE_ERASURE_CUTOFF",
+            "CUTOFF_UNRESOLVED"
           ],
-          "description": "ID_STORED_ELSEWHERE - a row with this ID exists for another study, participant or device, or where this device cannot read it, and this upload did not write it; a resend can never succeed. MISSING_AFTER_INSERT - the insert reported the row written but reading it back found nothing (a server fault). CONTENT_DIFFERS - the ID is stored for this study, participant and device with other content. BEFORE_ERASURE_CUTOFF - the row's capture time is missing or before the participant's data-erasure cutoff, so the server will not store it; keep the local original, but a resend never succeeds."
+          "description": "ID_STORED_ELSEWHERE - a row with this ID exists for another study, participant or device, or where this device cannot read it, and this upload did not write it; a resend can never succeed. MISSING_AFTER_INSERT - the insert reported the row written but reading it back found nothing (a server fault). CONTENT_DIFFERS - the ID is stored for this study, participant and device with other content. BEFORE_ERASURE_CUTOFF - the row's capture time is missing or before the participant's data-erasure cutoff, so the server will not store it; keep the local original, but a resend never succeeds. CUTOFF_UNRESOLVED - hold this row until the enrollment can supply evidence for the current erasure operation."
         },
         "field": {
           "type": "string",
@@ -223,6 +280,14 @@
           "minimum": 0,
           "nullable": true,
           "description": "Current hard-stop generation, the phone's durable baseline before this enrollment starts collecting."
+        },
+        "purgeCutoff": {
+          "allOf": [
+            {
+              "$ref": "#/components/schemas/PurgeCutoff"
+            }
+          ],
+          "nullable": true
         }
       }
     },
@@ -478,7 +543,12 @@
           "format": "uuid"
         },
         "deviceType": {
-          "type": "string"
+          "type": "string",
+          "enum": [
+            "None",
+            "Android",
+            "Ios"
+          ]
         },
         "sourceDevice": {
           "type": "object",
@@ -1421,6 +1491,33 @@
         "WITHDRAWAL"
       ]
     },
+    "DecisionRestore": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "settingsVersion",
+        "decisionSeq",
+        "receipt"
+      ],
+      "properties": {
+        "settingsVersion": {
+          "type": "integer",
+          "format": "int32",
+          "minimum": 1
+        },
+        "decisionSeq": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 1
+        },
+        "receipt": {
+          "type": "string",
+          "minLength": 41,
+          "maxLength": 8387584,
+          "pattern": "^v1[.][A-Za-z0-9_-]+$"
+        }
+      }
+    },
     "AndroidCollectionAcknowledgment": {
       "type": "object",
       "description": "An Android participant's consent decision snapshot, POSTed to android/collection-ack whenever its consent picture changes. Only AndroidCollectionSource ids are accepted. `flavour` names the build that took the decision: a source that build does not collect is reported unavailable, never accepted or declined, and only such a source or a device-dependent one (hardware or an OS service the phone may lack) may be unavailable.",
@@ -1880,7 +1977,7 @@
         "statusRevision": {
           "type": "integer",
           "format": "int64",
-          "description": "Advances on every status change; send it as If-Match when changing the status."
+          "description": "Quote the last observed revision in If-Match for status and processing changes."
         },
         "consentState": {
           "nullable": true,
@@ -1954,6 +2051,24 @@
         }
       }
     },
+    "PurgeCutoff": {
+      "type": "object",
+      "description": "Latest collected-data purge for this participant. Apply only to the current enrollment at the responding destination. A recorded time equal to the cutoff survives.",
+      "required": [
+        "operationId",
+        "cutoffAt"
+      ],
+      "properties": {
+        "operationId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "cutoffAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
     "MobileParticipationStatus": {
       "type": "object",
       "required": [
@@ -1986,8 +2101,25 @@
           "type": "boolean",
           "nullable": true,
           "description": "Whether the server accepts raw iOS user-identification answer timestamps when the device clock moved backwards."
+        },
+        "purgeCutoff": {
+          "allOf": [
+            {
+              "$ref": "#/components/schemas/PurgeCutoff"
+            }
+          ],
+          "nullable": true
         }
       }
+    },
+    "WritableParticipationStatus": {
+      "type": "string",
+      "enum": [
+        "ENROLLED",
+        "NOT_ENROLLED",
+        "PAUSED",
+        "COLLECTION_COMPLETED"
+      ]
     },
     "ParticipationStatus": {
       "type": "string",
@@ -2298,8 +2430,7 @@
         "brand",
         "osVersion",
         "sdkVersion",
-        "product",
-        "randomDeviceId"
+        "product"
       ],
       "properties": {
         "@class": {
@@ -2364,14 +2495,6 @@
           "x-minLengthUtf16": 1,
           "description": "Application length bounds (x-minLengthUtf16/x-maxLengthUtf16) count UTF-16 code units; standard minLength/maxLength count Unicode code points."
         },
-        "randomDeviceId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 255,
-          "x-maxLengthUtf16": 255,
-          "x-minLengthUtf16": 1,
-          "description": "Application length bounds (x-minLengthUtf16/x-maxLengthUtf16) count UTF-16 code units; standard minLength/maxLength count Unicode code points."
-        },
         "additionalInfo": {
           "type": "object",
           "additionalProperties": true
@@ -2391,12 +2514,10 @@
       "additionalProperties": false,
       "required": [
         "@class",
-        "name",
         "systemName",
         "model",
         "localizedModel",
-        "version",
-        "randomDeviceId"
+        "version"
       ],
       "properties": {
         "@class": {
@@ -2404,14 +2525,6 @@
           "enum": [
             "com.openlattice.chronicle.sources.IOSDevice"
           ]
-        },
-        "name": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 255,
-          "x-maxLengthUtf16": 255,
-          "x-minLengthUtf16": 1,
-          "description": "Application length bounds (x-minLengthUtf16/x-maxLengthUtf16) count UTF-16 code units; standard minLength/maxLength count Unicode code points."
         },
         "systemName": {
           "type": "string",
@@ -2445,14 +2558,6 @@
           "x-minLengthUtf16": 1,
           "description": "Application length bounds (x-minLengthUtf16/x-maxLengthUtf16) count UTF-16 code units; standard minLength/maxLength count Unicode code points."
         },
-        "randomDeviceId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 255,
-          "x-maxLengthUtf16": 255,
-          "x-minLengthUtf16": 1,
-          "description": "Application length bounds (x-minLengthUtf16/x-maxLengthUtf16) count UTF-16 code units; standard minLength/maxLength count Unicode code points."
-        },
         "apnDeviceToken": {
           "type": "string",
           "maxLength": 500,
@@ -2472,8 +2577,6 @@
       "type": "object",
       "required": [
         "@class",
-        "studyId",
-        "participantId",
         "appPackageName",
         "interactionType",
         "timestamp",
@@ -2491,13 +2594,6 @@
             "com.openlattice.chronicle.android.ChronicleUsageEvent"
           ]
         },
-        "studyId": {
-          "type": "string",
-          "format": "uuid"
-        },
-        "participantId": {
-          "type": "string"
-        },
         "appPackageName": {
           "type": "string"
         },
@@ -2513,7 +2609,9 @@
           "format": "date-time"
         },
         "timezone": {
-          "type": "string"
+          "type": "string",
+          "maxLength": 100,
+          "x-maxLengthUtf16": 100
         },
         "user": {
           "type": "string"
@@ -2539,6 +2637,16 @@
         "uncertainReread": {
           "type": "boolean",
           "description": "A version 2 observation whose overlap with previously collected history could not be resolved."
+        },
+        "timezoneProvenance": {
+          "type": "string",
+          "nullable": true,
+          "enum": [
+            "observed_change_log",
+            "reported_at_read",
+            null
+          ],
+          "description": "How the device determined the nonempty time zone. Older uploads omit this field."
         }
       }
     },
@@ -2637,6 +2745,8 @@
         },
         "timezone": {
           "type": "string",
+          "maxLength": 100,
+          "x-maxLengthUtf16": 100,
           "description": "Device-default time-zone id at sample time."
         },
         "levelPercent": {
@@ -2720,7 +2830,8 @@
         "zone": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 64,
+          "maxLength": 100,
+          "x-maxLengthUtf16": 100,
           "description": "The device's IANA time-zone id when the row was recorded (TimeZone.current.identifier)."
         },
         "producerVersion": {
@@ -2790,7 +2901,8 @@
         "zone": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 64,
+          "maxLength": 100,
+          "x-maxLengthUtf16": 100,
           "description": "The device's IANA time-zone id when the row was recorded (TimeZone.current.identifier)."
         },
         "producerVersion": {
@@ -2859,7 +2971,8 @@
         "zone": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 64,
+          "maxLength": 100,
+          "x-maxLengthUtf16": 100,
           "description": "The device's IANA time-zone id when the row was recorded (TimeZone.current.identifier)."
         },
         "producerVersion": {
@@ -2932,7 +3045,8 @@
         "zone": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 64,
+          "maxLength": 100,
+          "x-maxLengthUtf16": 100,
           "description": "The device's IANA time-zone id when the row was recorded (TimeZone.current.identifier)."
         },
         "producerVersion": {
@@ -2994,7 +3108,8 @@
         "zone": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 64,
+          "maxLength": 100,
+          "x-maxLengthUtf16": 100,
           "description": "The device's IANA time-zone id when the row was recorded (TimeZone.current.identifier)."
         },
         "producerVersion": {
@@ -3082,7 +3197,8 @@
         "zone": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 64,
+          "maxLength": 100,
+          "x-maxLengthUtf16": 100,
           "description": "The device's IANA time-zone id when the row was recorded (TimeZone.current.identifier)."
         },
         "producerVersion": {
@@ -3136,7 +3252,8 @@
         "zone": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 64,
+          "maxLength": 100,
+          "x-maxLengthUtf16": 100,
           "description": "The device's IANA time-zone id when the row was recorded (TimeZone.current.identifier)."
         },
         "producerVersion": {
@@ -3208,7 +3325,8 @@
         "zone": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 64,
+          "maxLength": 100,
+          "x-maxLengthUtf16": 100,
           "description": "The device's IANA time-zone id when the row was recorded (TimeZone.current.identifier)."
         },
         "producerVersion": {
@@ -3276,6 +3394,8 @@
         },
         "timezone": {
           "type": "string",
+          "maxLength": 100,
+          "x-maxLengthUtf16": 100,
           "description": "Device-default time-zone id at event time."
         },
         "eventType": {
@@ -3470,6 +3590,8 @@
         },
         "timezone": {
           "type": "string",
+          "maxLength": 100,
+          "x-maxLengthUtf16": 100,
           "description": "Device-default time-zone id at event time."
         },
         "eventType": {
@@ -3591,6 +3713,8 @@
         },
         "timezone": {
           "type": "string",
+          "maxLength": 100,
+          "x-maxLengthUtf16": 100,
           "description": "Device-default time-zone id at event time."
         },
         "audioPackage": {
@@ -3648,6 +3772,8 @@
         },
         "timezone": {
           "type": "string",
+          "maxLength": 100,
+          "x-maxLengthUtf16": 100,
           "description": "Device-default time-zone id at event time."
         },
         "eventType": {
@@ -3699,6 +3825,8 @@
         },
         "timezone": {
           "type": "string",
+          "maxLength": 100,
+          "x-maxLengthUtf16": 100,
           "description": "Device-default time-zone id at sample time."
         },
         "eventType": {
@@ -3771,6 +3899,8 @@
         },
         "timezone": {
           "type": "string",
+          "maxLength": 100,
+          "x-maxLengthUtf16": 100,
           "description": "Device-default time-zone id at sample time."
         },
         "activityType": {
@@ -3828,6 +3958,8 @@
         },
         "timezone": {
           "type": "string",
+          "maxLength": 100,
+          "x-maxLengthUtf16": 100,
           "description": "Device-default time-zone id at sample time."
         },
         "metricType": {
@@ -3906,6 +4038,8 @@
         },
         "timezone": {
           "type": "string",
+          "maxLength": 100,
+          "x-maxLengthUtf16": 100,
           "description": "Device-default time-zone id at sample time."
         },
         "eventType": {
@@ -3971,6 +4105,8 @@
         },
         "timezone": {
           "type": "string",
+          "maxLength": 100,
+          "x-maxLengthUtf16": 100,
           "description": "Device-default time-zone id at sample time."
         },
         "packageName": {
@@ -4009,9 +4145,214 @@
         }
       }
     },
+    "AndroidReleaseDiagnostics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "lossCounts",
+        "releaseSpans"
+      ],
+      "properties": {
+        "lossCounts": {
+          "type": "array",
+          "maxItems": 5000,
+          "items": {
+            "$ref": "#/components/schemas/UploadLossCount"
+          }
+        },
+        "releaseSpans": {
+          "type": "array",
+          "maxItems": 5000,
+          "items": {
+            "$ref": "#/components/schemas/UploadReleaseSpan"
+          }
+        }
+      }
+    },
+    "IosUploadDiagnostics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "events",
+        "lossCounts"
+      ],
+      "properties": {
+        "events": {
+          "type": "array",
+          "maxItems": 5000,
+          "items": {
+            "$ref": "#/components/schemas/UploadDiagnosticEvent"
+          }
+        },
+        "lossCounts": {
+          "type": "array",
+          "maxItems": 5000,
+          "items": {
+            "$ref": "#/components/schemas/UploadLossCount"
+          }
+        },
+        "releaseSpans": {
+          "type": "array",
+          "maxItems": 5000,
+          "items": {
+            "$ref": "#/components/schemas/UploadReleaseSpan"
+          }
+        }
+      }
+    },
+    "UploadReleaseSpan": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "A release before backup confirmation, reported only to the accepting destination.\nThe ID embeds releasedAt to millisecond precision. Capture times are ordered.\nBoth WAL positions are nonzero. Omit coverage for a different cluster or timeline.\n",
+      "required": [
+        "id",
+        "releasedAt",
+        "firstCapturedAt",
+        "lastCapturedAt",
+        "source",
+        "rowCount",
+        "acceptMark",
+        "acceptSystemIdentifier",
+        "acceptTimeline"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "releasedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "firstCapturedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "lastCapturedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "source": {
+          "type": "string",
+          "pattern": "^(ios|android)_[a-z0-9_]+$",
+          "maxLength": 128
+        },
+        "rowCount": {
+          "type": "integer",
+          "format": "int32",
+          "minimum": 1
+        },
+        "acceptMark": {
+          "type": "string",
+          "pattern": "^[0-9A-F]{1,8}/[0-9A-F]{1,8}$"
+        },
+        "acceptSystemIdentifier": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]{0,19}$"
+        },
+        "acceptTimeline": {
+          "type": "integer",
+          "format": "int32",
+          "minimum": 1
+        },
+        "coveredThroughAtRelease": {
+          "type": "string",
+          "nullable": true,
+          "pattern": "^[0-9A-F]{1,8}/[0-9A-F]{1,8}$"
+        }
+      }
+    },
+    "UploadDiagnosticEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "day",
+        "moduleFamily",
+        "issueCode",
+        "count",
+        "firstOccurredAt",
+        "lastOccurredAt"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid",
+          "description": "UUIDv7 assigned once on the device."
+        },
+        "day": {
+          "type": "string",
+          "format": "date"
+        },
+        "moduleFamily": {
+          "type": "string",
+          "pattern": "^(APP_RUNTIME|LOCAL_STORE|USAGE_LIFECYCLE)$"
+        },
+        "issueCode": {
+          "type": "string",
+          "pattern": "^(UPLOAD_FAILURE|SAMPLE_QUARANTINED|COLLECTION_PAUSED_STORAGE|LOCAL_WRITE_FAILED|APP_CRASH|APP_ANR|USAGE_HISTORY_EXPIRED)$"
+        },
+        "count": {
+          "type": "integer",
+          "format": "int32",
+          "minimum": 1
+        },
+        "firstOccurredAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "lastOccurredAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "httpStatus": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 599,
+          "nullable": true
+        }
+      }
+    },
+    "UploadLossCount": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "day",
+        "source",
+        "reason",
+        "lossCount",
+        "counterSequence"
+      ],
+      "properties": {
+        "day": {
+          "type": "string",
+          "format": "date"
+        },
+        "source": {
+          "type": "string",
+          "description": "Source identifier for the platform receiving the report.",
+          "pattern": "^(ios|android)_[a-z0-9_]+$",
+          "maxLength": 128
+        },
+        "reason": {
+          "type": "string",
+          "pattern": "^(refused|dropped|deleted|quarantined|held|excluded|unknown|expired|released_unconfirmed)$"
+        },
+        "lossCount": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 0
+        },
+        "counterSequence": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 0
+        }
+      }
+    },
     "AndroidUploadDiagnosticEvent": {
       "type": "object",
-      "description": "Bounded, redacted occurrence: count equivalent Android failures at one instant\n(firstOccurredAt equals lastOccurredAt). The phone never merges different instants,\nso the server can filter each occurrence by the participation window. Participant,\ndevice, and destination identity are supplied by the authenticated request and\nconnection rather than duplicated in this body.\n",
+      "description": "Bounded, redacted occurrence: count equivalent Android failures at one instant\n(firstOccurredAt equals lastOccurredAt). USAGE_HISTORY_EXPIRED alone describes one uncovered USAGE_LIFECYCLE interval [firstOccurredAt, lastOccurredAt) with count 1 and day of detection. It does not count lost events. The phone never merges different instants,\nso the server can filter each occurrence by the participation window. Participant,\ndevice, and destination identity are supplied by the authenticated request and\nconnection rather than duplicated in this body.\n",
       "required": [
         "id",
         "day",
@@ -4084,6 +4425,7 @@
             "DIRECT_BOOT_CORRUPT_RECORD",
             "COLLECTION_PAUSED_STORAGE",
             "COLLECTION_ACCESS_MISSING",
+            "USAGE_HISTORY_EXPIRED",
             "UNRECOGNIZED_ISSUE"
           ]
         },
@@ -4135,6 +4477,8 @@
         },
         "timezone": {
           "type": "string",
+          "maxLength": 100,
+          "x-maxLengthUtf16": 100,
           "description": "Device-default time-zone id at sample time."
         },
         "darkMode": {
@@ -4271,8 +4615,14 @@
         }
       }
     },
-    "AndroidDeviceSensorAvailability": {
+    "StudySensorAvailability": {
       "type": "object",
+      "description": "Device report with participant and device identifiers supplied by the server.",
+      "required": [
+        "participantId",
+        "randomDeviceId",
+        "availableSensors"
+      ],
       "properties": {
         "participantId": {
           "type": "string"
@@ -4338,14 +4688,72 @@
         }
       }
     },
+    "AndroidDeviceSensorAvailability": {
+      "type": "object",
+      "properties": {
+        "screenWidthPixels": {
+          "type": "integer",
+          "nullable": true,
+          "description": "Display width in pixels at report time; null if unavailable."
+        },
+        "screenHeightPixels": {
+          "type": "integer",
+          "nullable": true,
+          "description": "Display height in pixels at report time; null if unavailable."
+        },
+        "screenDensityDpi": {
+          "type": "integer",
+          "nullable": true,
+          "description": "Display density in DPI at report time; null if unavailable."
+        },
+        "displayRotation": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3,
+          "nullable": true,
+          "description": "Display rotation as a Surface.ROTATION_* ordinal (0..3); null if unavailable."
+        },
+        "screenXdpi": {
+          "type": "number",
+          "format": "float",
+          "nullable": true,
+          "description": "Exact physical pixels per inch along the screen's X axis (DisplayMetrics.xdpi), unlike the screenDensityDpi bucket; screenWidthPixels / screenXdpi is the physical width in inches. Null if unavailable or sent by an app that predates it."
+        },
+        "screenYdpi": {
+          "type": "number",
+          "format": "float",
+          "nullable": true,
+          "description": "Exact physical pixels per inch along the screen's Y axis (DisplayMetrics.ydpi); screenHeightPixels / screenYdpi is the physical height in inches. Null if unavailable."
+        },
+        "interactionPointerCaptureCapability": {
+          "type": "string",
+          "enum": [
+            "PLATFORM_API_UNAVAILABLE",
+            "REQUIRES_INPUT_INTERCEPTION"
+          ],
+          "nullable": true,
+          "description": "Device/API-specific reason exact finger coordinates are unavailable to Chronicle's non-interfering collector; null on legacy clients."
+        },
+        "availableSensors": {
+          "type": "array",
+          "uniqueItems": true,
+          "description": "Every AndroidSensorType the device has, checked whether or not a sensor source is enabled; a type missing here is one the device lacks.",
+          "items": {
+            "$ref": "#/components/schemas/AndroidSensorType"
+          }
+        },
+        "reportedAt": {
+          "type": "string",
+          "format": "date-time",
+          "nullable": true
+        }
+      }
+    },
     "ScreenTimeUsageEnvelope": {
       "type": "object",
       "additionalProperties": false,
       "description": "One upload of DeviceActivity records. `schemaVersion` names the record shape: 1 allows `application` and `webDomain` records without the schema 2 fields; 2 also allows `deviceHour` and `categoryHour` records and the schema 2 fields. A record that needs schema 2 in a schema-1 envelope is a row defect.",
       "required": [
-        "randomDeviceId",
-        "studyId",
-        "participantId",
         "generatedAt",
         "records"
       ],
@@ -4354,21 +4762,6 @@
           "type": "integer",
           "minimum": 1,
           "default": 1
-        },
-        "randomDeviceId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 255
-        },
-        "studyId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 64
-        },
-        "participantId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 255
         },
         "generatedAt": {
           "type": "string",
@@ -4451,7 +4844,8 @@
         "timezoneIdentifier": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 100
+          "maxLength": 100,
+          "x-maxLengthUtf16": 100
         },
         "appName": {
           "type": "string",
@@ -5582,6 +5976,146 @@
         }
       }
     },
+    "ParticipantAlertPage": {
+      "type": "object",
+      "required": [
+        "participants"
+      ],
+      "properties": {
+        "participants": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/ParticipantActivity"
+          }
+        },
+        "nextOffset": {
+          "type": "integer",
+          "format": "int64",
+          "nullable": true
+        }
+      }
+    },
+    "ParticipantActivity": {
+      "type": "object",
+      "required": [
+        "participantId",
+        "alerts"
+      ],
+      "properties": {
+        "participantId": {
+          "type": "string"
+        },
+        "lastDataAt": {
+          "type": "string",
+          "format": "date-time",
+          "nullable": true
+        },
+        "lastContactAt": {
+          "type": "string",
+          "format": "date-time",
+          "nullable": true
+        },
+        "alerts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/ParticipantAlert"
+          }
+        }
+      }
+    },
+    "ParticipantAlert": {
+      "type": "object",
+      "required": [
+        "alertId",
+        "kind",
+        "firstSeenAt",
+        "lastSeenAt"
+      ],
+      "properties": {
+        "alertId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string",
+          "nullable": true
+        },
+        "firstSeenAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "lastSeenAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "lastDataAt": {
+          "description": "Latest research receipt for this source across the participant's devices.",
+          "type": "string",
+          "format": "date-time",
+          "nullable": true
+        },
+        "acknowledgedAt": {
+          "type": "string",
+          "format": "date-time",
+          "nullable": true
+        },
+        "details": {
+          "type": "array",
+          "description": "Quality observations, counts or diagnostic timing. Diagnostic timestamps do not establish loss.",
+          "items": {
+            "$ref": "#/components/schemas/ParticipantAlertDetail"
+          }
+        }
+      }
+    },
+    "ParticipantAlertDetail": {
+      "type": "object",
+      "properties": {
+        "day": {
+          "type": "string",
+          "nullable": true
+        },
+        "observed": {
+          "type": "string",
+          "nullable": true
+        },
+        "threshold": {
+          "type": "string",
+          "nullable": true
+        },
+        "since": {
+          "type": "string",
+          "nullable": true
+        },
+        "windowSeconds": {
+          "type": "string",
+          "nullable": true
+        },
+        "reason": {
+          "type": "string",
+          "nullable": true
+        },
+        "total": {
+          "type": "string",
+          "nullable": true
+        },
+        "first": {
+          "type": "string",
+          "nullable": true
+        },
+        "last": {
+          "type": "string",
+          "nullable": true
+        },
+        "occurrenceCount": {
+          "type": "string",
+          "nullable": true
+        }
+      }
+    },
     "ComplianceViolationsMap": {
       "type": "object",
       "additionalProperties": {
@@ -6264,6 +6798,27 @@
             "months": 0,
             "days": 1
           }
+        },
+        "gapFactor": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "default": 3,
+          "description": "Number of scheduled intervals before a data gap or missing source triggers an alert."
+        },
+        "lowVolumePercent": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "default": 50,
+          "description": "Percentage of the scheduled daily volume below which the dashboard reports low volume."
+        },
+        "clockSkewSeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 86400,
+          "default": 600,
+          "description": "Allowed device clock lead over the receipt time, in seconds."
         }
       }
     },
@@ -6504,6 +7059,14 @@
           },
           "200": {
             "description": "The study",
+            "headers": {
+              "ETag": {
+                "description": "Return this exact strong study revision in If-Match on the next edit.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -6560,13 +7123,21 @@
             "$ref": "#/components/responses/Unauthorized"
           },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "$ref": "#/components/responses/RevisionBadRequest"
           },
           "409": {
             "$ref": "#/components/responses/StudyDisclosureConflict"
           },
           "200": {
             "description": "Updated study (if retrieve=true) or empty",
+            "headers": {
+              "ETag": {
+                "description": "Return this exact strong study revision in If-Match on the next edit.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -6576,7 +7147,7 @@
             }
           },
           "412": {
-            "description": "The `If-Match` revision no longer matches; another client changed the study's\nsettings. The body carries the current revision and settings.\n",
+            "description": "Weak, stale and unrecognized tags fail. A stale numeric revision returns the current\nsettings and ETag. A tag rejected before the settings read can return an API error.\n",
             "headers": {
               "ETag": {
                 "description": "The study's current settings revision, quoted.",
@@ -6588,7 +7159,14 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/StudySettingsPreconditionFailure"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/StudySettingsPreconditionFailure"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApiError"
+                    }
+                  ]
                 }
               }
             }
@@ -6703,7 +7281,22 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Participant"
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/Participant"
+                  },
+                  {
+                    "type": "object",
+                    "required": [
+                      "participationStatus"
+                    ],
+                    "properties": {
+                      "participationStatus": {
+                        "$ref": "#/components/schemas/WritableParticipationStatus"
+                      }
+                    }
+                  }
+                ]
               }
             }
           }
@@ -6722,7 +7315,7 @@
             "$ref": "#/components/responses/Unauthorized"
           },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "$ref": "#/components/responses/ParticipantRegistrationBadRequest"
           },
           "200": {
             "description": "UUID of the registered participant",
@@ -7080,13 +7673,13 @@
             "description": "Processing blocked or already blocked"
           },
           "412": {
-            "description": "The status changed since this revision was read; reload the participant."
+            "description": "Weak, stale and unrecognized tags fail even if the requested state already holds. Reload the participant."
           },
           "428": {
             "description": "The change requires an If-Match status revision."
           },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "$ref": "#/components/responses/RevisionBadRequest"
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
@@ -7121,13 +7714,13 @@
             "$ref": "#/components/responses/Unauthorized"
           },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "$ref": "#/components/responses/RevisionBadRequest"
           },
           "200": {
             "description": "Processing unblocked or already unblocked"
           },
           "412": {
-            "description": "The status changed since this revision was read; reload the participant."
+            "description": "Weak, stale and unrecognized tags fail even if the requested state already holds. Reload the participant."
           },
           "428": {
             "description": "The change requires an If-Match status revision."
@@ -7160,7 +7753,7 @@
             "in": "query",
             "required": true,
             "schema": {
-              "$ref": "#/components/schemas/ParticipationStatus"
+              "$ref": "#/components/schemas/WritableParticipationStatus"
             }
           },
           {
@@ -7181,16 +7774,16 @@
             "$ref": "#/components/responses/Unauthorized"
           },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "$ref": "#/components/responses/ParticipationStatusBadRequest"
           },
-          "200": {
-            "description": "OK"
+          "204": {
+            "description": "The participant has the requested status. No response body."
           },
           "404": {
             "description": "The participant is not in this study."
           },
           "412": {
-            "description": "The status changed since this revision was read; reload the participant."
+            "description": "Weak, stale and unrecognized tags fail even if the requested state already holds. Reload the participant."
           },
           "428": {
             "description": "The change requires an If-Match status revision."
@@ -7340,13 +7933,13 @@
             "$ref": "#/components/responses/Unauthorized"
           },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "$ref": "#/components/responses/RevisionBadRequest"
           },
           "200": {
             "description": "OK"
           },
           "412": {
-            "description": "The revision is stale; reload before saving."
+            "description": "Weak, stale and unrecognized tags fail. Reload before saving."
           },
           "428": {
             "description": "The edit requires an If-Match revision."
@@ -7598,11 +8191,11 @@
             "in": "header",
             "name": "X-Chronicle-Withdrawal-Request-Id",
             "required": true,
-            "description": "Canonical lowercase UUID generated and persisted by the client before the first withdrawal attempt, then reused unchanged for every retry of that withdrawal.",
+            "description": "Clients persist a lowercase UUID before the first withdrawal attempt and reuse it on every retry. The server accepts either letter case and compares UUID values for binding and replay.",
             "schema": {
               "type": "string",
               "format": "uuid",
-              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+              "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
             }
           }
         ],
@@ -7751,6 +8344,9 @@
         "description": "Records a participant's on-device acknowledgment of one or more newly-enabled collection sources \u2014 the device-side close of the consent loop. A source a researcher enables stays in PENDING_ACK (not collecting) until the participant acknowledges it on-device. Auth (`X-Api-Key`) and app-instance id (`X-Chronicle-Random-Device-Id`) ride the standard v4 android headers. The server stamps its own authoritative receipt time; the body's `acknowledgedAt` is advisory only.",
         "parameters": [
           {
+            "$ref": "#/components/parameters/decisionReceiptHeader"
+          },
+          {
             "$ref": "#/components/parameters/studyId"
           },
           {
@@ -7768,7 +8364,15 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/AndroidCollectionAcknowledgment"
+                "description": "Send only the original proof fields for restore-v1. Otherwise send the platform acknowledgment.",
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/AndroidCollectionAcknowledgment"
+                  },
+                  {
+                    "$ref": "#/components/schemas/DecisionRestore"
+                  }
+                ]
               }
             }
           }
@@ -7796,12 +8400,7 @@
             "$ref": "#/components/responses/BadRequest"
           },
           "200": {
-            "headers": {
-              "X-Chronicle-Server-Release": {
-                "$ref": "#/components/headers/ServerRelease"
-              }
-            },
-            "description": "OK"
+            "$ref": "#/components/responses/DecisionRecorded"
           }
         }
       }
@@ -8937,7 +9536,151 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/UploadReceipt"
+                  "$ref": "#/components/schemas/OperationalUploadReceipt"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/chronicle/v4/study/{studyId}/participant/{participantId}/android/release-diagnostics": {
+      "post": {
+        "tags": [
+          "Study"
+        ],
+        "summary": "Report Android releases before backup confirmation and cumulative counters",
+        "description": "Include at least one span or counter. Both lists use Android sources only.\nA release without backup confirmation does not establish data loss.\n",
+        "operationId": "uploadAndroidReleaseDiagnostics",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/mobileApiKeyHeader"
+          },
+          {
+            "$ref": "#/components/parameters/studyId"
+          },
+          {
+            "$ref": "#/components/parameters/participantId"
+          },
+          {
+            "$ref": "#/components/parameters/chronicleRandomDeviceIdHeader"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AndroidReleaseDiagnostics"
+              }
+            }
+          }
+        },
+        "responses": {
+          "503": {
+            "$ref": "#/components/responses/CollectionClockUnavailable"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "406": {
+            "$ref": "#/components/responses/NotAcceptable"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "200": {
+            "headers": {
+              "X-Chronicle-Server-Release": {
+                "$ref": "#/components/headers/ServerRelease"
+              }
+            },
+            "description": "Stored (accepted) and refused (discarded) diagnostic event IDs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperationalUploadReceipt"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/chronicle/v4/study/{studyId}/participant/{participantId}/ios/upload-diagnostics": {
+      "post": {
+        "tags": [
+          "Study"
+        ],
+        "summary": "Upload bounded iOS delivery diagnostics and cumulative loss counts",
+        "description": "At least one event, counter or release span is required. Events and spans\ntogether are limited to 5000. Send a point event with equal timestamps.\nMetricKit aggregates and expired usage history carry their full interval.\nRetry an event with its original ID. Counters replace a prior value only when\ntheir sequence advances for the same device, UTC day, source and reason.\n",
+        "operationId": "uploadIosUploadDiagnostics",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/mobileApiKeyHeader"
+          },
+          {
+            "$ref": "#/components/parameters/studyId"
+          },
+          {
+            "$ref": "#/components/parameters/participantId"
+          },
+          {
+            "$ref": "#/components/parameters/chronicleRandomDeviceIdHeader"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IosUploadDiagnostics"
+              }
+            }
+          }
+        },
+        "responses": {
+          "503": {
+            "$ref": "#/components/responses/CollectionClockUnavailable"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "406": {
+            "$ref": "#/components/responses/NotAcceptable"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "200": {
+            "headers": {
+              "X-Chronicle-Server-Release": {
+                "$ref": "#/components/headers/ServerRelease"
+              }
+            },
+            "description": "Stored (accepted) and refused (discarded) diagnostic event IDs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperationalUploadReceipt"
                 }
               }
             }
@@ -9039,6 +9782,9 @@
         "description": "iOS counterpart of `reportCollectionAcknowledgmentV4` \u2014 records a participant's on-device acknowledgment (accept/decline) of consent-gated collection sources, closing the consent loop for the iOS collector. Same body, semantics, and append-only trail as the android route; the server stamps its own authoritative receipt time and the body's `acknowledgedAt` stays advisory. Auth (`X-Api-Key`) and app-instance id (`X-Chronicle-Random-Device-Id`) ride the standard v4 headers.",
         "parameters": [
           {
+            "$ref": "#/components/parameters/decisionReceiptHeader"
+          },
+          {
             "$ref": "#/components/parameters/mobileApiKeyHeader"
           },
           {
@@ -9062,7 +9808,15 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/IosCollectionAcknowledgment"
+                "description": "Send only the original proof fields for restore-v1. Otherwise send the platform acknowledgment.",
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/IosCollectionAcknowledgment"
+                  },
+                  {
+                    "$ref": "#/components/schemas/DecisionRestore"
+                  }
+                ]
               }
             }
           }
@@ -9090,12 +9844,7 @@
             "$ref": "#/components/responses/BadRequest"
           },
           "200": {
-            "headers": {
-              "X-Chronicle-Server-Release": {
-                "$ref": "#/components/headers/ServerRelease"
-              }
-            },
-            "description": "OK"
+            "$ref": "#/components/responses/DecisionRecorded"
           }
         }
       }
@@ -9384,6 +10133,13 @@
                 "items": {
                   "$ref": "#/components/schemas/IosBatteryEvent"
                 }
+              }
+            },
+            "application/x-protobuf": {
+              "schema": {
+                "type": "string",
+                "format": "binary",
+                "description": "DEFLATE-compressed com.openlattice.chronicle.ios.IosBatteryUpload from ios_battery_upload.proto. Supply the collection settings version and decision sequence for the batch. Omit level if unavailable. An explicit zero means the battery was empty."
               }
             }
           }
@@ -9792,7 +10548,7 @@
           "Study"
         ],
         "summary": "Update a specific study setting",
-        "description": "Applies a delta to exactly one setting type. The server merges into the row-locked\nauthoritative settings map, so a write of type X never rewrites any other type.\n\nPass `If-Match` with the `settingsRevision` this edit was based on to make the write\nconditional; a stale revision returns 412 with the current state. Every successful write\nincrements the revision and returns it in `ETag`.\n",
+        "description": "Applies a delta to exactly one setting type. The server merges into the row-locked\nauthoritative settings map, so a write of type X never rewrites any other type.\n\nSend the exact strong ETag this edit was based on in `If-Match`.\nA stale revision returns 412 with the current state. Every successful write\nincrements the revision and returns it in `ETag`.\n",
         "operationId": "updateStudySettings",
         "parameters": [
           {
@@ -9829,7 +10585,7 @@
             "$ref": "#/components/responses/Unauthorized"
           },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "$ref": "#/components/responses/RevisionBadRequest"
           },
           "409": {
             "$ref": "#/components/responses/StudyDisclosureConflict"
@@ -9849,7 +10605,7 @@
             }
           },
           "412": {
-            "description": "The `If-Match` revision no longer matches; another client changed the study's\nsettings. The body carries the current revision and settings.\n",
+            "description": "Weak, stale and unrecognized tags fail. A stale numeric revision returns the current\nsettings and ETag. A tag rejected before the settings read can return an API error.\n",
             "headers": {
               "X-Chronicle-Server-Release": {
                 "$ref": "#/components/headers/ServerRelease"
@@ -9864,10 +10620,20 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/StudySettingsPreconditionFailure"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/StudySettingsPreconditionFailure"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApiError"
+                    }
+                  ]
                 }
               }
             }
+          },
+          "428": {
+            "description": "The write requires an If-Match settings revision."
           }
         }
       }
@@ -10209,7 +10975,7 @@
                 "schema": {
                   "type": "array",
                   "items": {
-                    "$ref": "#/components/schemas/AndroidDeviceSensorAvailability"
+                    "$ref": "#/components/schemas/StudySensorAvailability"
                   }
                 }
               }
@@ -10533,7 +11299,8 @@
               "type": "string",
               "enum": [
                 "csv",
-                "json"
+                "json",
+                "parquet"
               ],
               "default": "csv"
             }
@@ -10542,7 +11309,7 @@
             "name": "schemaVersion",
             "in": "query",
             "required": false,
-            "description": "Defaults to 1 for CSV or JSON. Version 2 requires responseType=json and preserves native value types and explicit nulls.",
+            "description": "Defaults to 1 for CSV, JSON or AndroidSensor Parquet on PG19. Version 2 requires responseType=json and preserves native value types and explicit nulls.",
             "schema": {
               "type": "integer",
               "enum": [
@@ -10601,6 +11368,13 @@
                   }
                 }
               },
+              "application/vnd.apache.parquet": {
+                "schema": {
+                  "description": "AndroidSensor on PG19 only. FLOAT axes and the values list retain all IEEE 754 bits.",
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
               "text/csv": {
                 "schema": {
                   "type": "string"
@@ -10648,6 +11422,13 @@
                   }
                 }
               },
+              "application/vnd.apache.parquet": {
+                "schema": {
+                  "description": "AndroidSensor on PG19 only. FLOAT axes and the values list retain all IEEE 754 bits.",
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
               "text/csv": {
                 "schema": {
                   "type": "string"
@@ -10690,7 +11471,8 @@
                     "type": "string",
                     "enum": [
                       "csv",
-                      "json"
+                      "json",
+                      "parquet"
                     ],
                     "default": "csv"
                   },
@@ -10701,7 +11483,7 @@
                       2
                     ],
                     "default": 1,
-                    "description": "Defaults to 1 for CSV or JSON. Version 2 requires responseType=json and preserves native value types and explicit nulls."
+                    "description": "Defaults to 1 for CSV, JSON or AndroidSensor Parquet on PG19. Version 2 requires responseType=json and preserves native value types and explicit nulls."
                   },
                   "fileName": {
                     "type": "string",
@@ -10888,10 +11670,24 @@
             "$ref": "#/components/responses/Unauthorized"
           },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "$ref": "#/components/responses/RevisionBadRequest"
           },
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "headers": {
+              "ETag": {
+                "description": "Return this exact strong study revision in If-Match on the next edit.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "The tag is weak, stale or unrecognized. Reload the settings before retrying."
+          },
+          "428": {
+            "description": "The write requires an If-Match settings revision."
           }
         }
       },
@@ -11446,13 +12242,13 @@
             "$ref": "#/components/responses/Unauthorized"
           },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "$ref": "#/components/responses/RevisionBadRequest"
           },
           "200": {
             "description": "OK"
           },
           "412": {
-            "description": "The revision is stale; reload before saving."
+            "description": "Weak, stale and unrecognized tags fail. Reload before saving."
           },
           "428": {
             "description": "The edit requires an If-Match revision."
@@ -11573,8 +12369,23 @@
               "type": "string",
               "enum": [
                 "csv",
-                "json"
+                "json",
+                "yaml"
               ]
+            }
+          },
+          {
+            "name": "schemaVersion",
+            "in": "query",
+            "required": false,
+            "description": "Version 1 preserves the original four columns. Version 2 appends submission_id and returns response as a nullable list of strings with nullable entries. CSV encodes the list or null as JSON in one cell.",
+            "schema": {
+              "type": "integer",
+              "enum": [
+                1,
+                2
+              ],
+              "default": 1
             }
           },
           {
@@ -11605,6 +12416,14 @@
             "description": "Questionnaire responses in the requested type",
             "content": {
               "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ExportRecord"
+                  }
+                }
+              },
+              "text/x-yaml": {
                 "schema": {
                   "type": "array",
                   "items": {
@@ -11662,6 +12481,14 @@
                   }
                 }
               },
+              "text/x-yaml": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ExportRecord"
+                  }
+                }
+              },
               "text/csv": {
                 "schema": {
                   "type": "string"
@@ -11684,8 +12511,18 @@
                     "type": "string",
                     "enum": [
                       "csv",
-                      "json"
+                      "json",
+                      "yaml"
                     ]
+                  },
+                  "schemaVersion": {
+                    "description": "Version 1 preserves the original four columns. Version 2 appends submission_id and returns response as a nullable list of strings with nullable entries. CSV encodes the list or null as JSON in one cell.",
+                    "type": "integer",
+                    "enum": [
+                      1,
+                      2
+                    ],
+                    "default": 1
                   },
                   "fileName": {
                     "type": "string"
@@ -11781,16 +12618,18 @@
             "$ref": "#/components/parameters/participantId"
           },
           {
-            "name": "startDateTime",
+            "name": "startDate",
             "in": "query",
+            "required": true,
             "schema": {
               "type": "string",
               "format": "date-time"
             }
           },
           {
-            "name": "endDateTime",
+            "name": "endDate",
             "in": "query",
+            "required": true,
             "schema": {
               "type": "string",
               "format": "date-time"
@@ -13368,6 +14207,175 @@
         }
       }
     },
+    "/chronicle/v3/compliance/study/{studyId}/alerts": {
+      "get": {
+        "tags": [
+          "Study"
+        ],
+        "summary": "List study participants with open alerts and research activity, alerts first",
+        "operationId": "getParticipantAlerts",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/studyId"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500,
+              "default": 100
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            }
+          }
+        ],
+        "responses": {
+          "406": {
+            "$ref": "#/components/responses/NotAcceptable"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ParticipantAlertPage"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/chronicle/v3/compliance/study/{studyId}/alerts/{alertId}/acknowledge": {
+      "post": {
+        "tags": [
+          "Study"
+        ],
+        "summary": "Acknowledge an open participant alert",
+        "operationId": "acknowledgeParticipantAlert",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/studyId"
+          },
+          {
+            "name": "alertId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OK"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "406": {
+            "$ref": "#/components/responses/NotAcceptable"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          }
+        }
+      }
+    },
+    "/chronicle/v3/compliance/study/{studyId}/alerts/{alertId}/clear": {
+      "post": {
+        "tags": [
+          "Study"
+        ],
+        "summary": "Clear an open participant alert",
+        "operationId": "clearParticipantAlert",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/studyId"
+          },
+          {
+            "name": "alertId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OK"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "406": {
+            "$ref": "#/components/responses/NotAcceptable"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          }
+        }
+      }
+    },
     "/chronicle/v3/compliance/study/{studyId}": {
       "get": {
         "tags": [
@@ -13521,13 +14529,21 @@
             "$ref": "#/components/responses/Unauthorized"
           },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "$ref": "#/components/responses/RevisionBadRequest"
           },
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "headers": {
+              "ETag": {
+                "description": "Return this exact strong study revision in If-Match on the next edit.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           },
           "412": {
-            "description": "The `If-Match` revision no longer matches; another client changed the study's\nsettings. The body carries the current revision and settings.\n",
+            "description": "Weak, stale and unrecognized tags fail. A stale numeric revision returns the current\nsettings and ETag. A tag rejected before the settings read can return an API error.\n",
             "headers": {
               "ETag": {
                 "description": "The study's current settings revision, quoted.",
@@ -13539,7 +14555,14 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/StudySettingsPreconditionFailure"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/StudySettingsPreconditionFailure"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApiError"
+                    }
+                  ]
                 }
               }
             }
@@ -13854,7 +14877,7 @@
             "$ref": "#/components/responses/Unauthorized"
           },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "$ref": "#/components/responses/RevisionBadRequest"
           },
           "200": {
             "description": "OK",
@@ -13867,7 +14890,7 @@
             }
           },
           "412": {
-            "description": "The study changed since this revision was read; reload the study."
+            "description": "Weak, stale and unrecognized tags fail even if the requested state already holds. Reload the study."
           },
           "428": {
             "description": "The change requires an If-Match study revision."
@@ -13907,7 +14930,7 @@
             "$ref": "#/components/responses/Unauthorized"
           },
           "400": {
-            "$ref": "#/components/responses/BadRequest"
+            "$ref": "#/components/responses/RevisionBadRequest"
           },
           "200": {
             "description": "OK",
@@ -13920,7 +14943,7 @@
             }
           },
           "412": {
-            "description": "The study changed since this revision was read; reload the study."
+            "description": "Weak, stale and unrecognized tags fail even if the requested state already holds. Reload the study."
           },
           "428": {
             "description": "The change requires an If-Match study revision."

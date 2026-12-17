@@ -26,7 +26,7 @@ class DataUploadE2ETest : ChronicleServerTests() {
                 participant {
                     device {
                         assertUsageStats(studyManager.getParticipantStats(studyId, participantId))
-                        val events = providers.data.usageEvents(studyId, participantId, count = 10)
+                        val events = providers.data.usageEvents(count = 10)
                         upload(events) {
                             assertTrue("Expected rowsWritten > 0", rowsWritten > 0)
 
@@ -47,7 +47,7 @@ class DataUploadE2ETest : ChronicleServerTests() {
                     val theStudyId = studyId
                     val theParticipantId = participantId
                     device {
-                        upload(providers.data.usageEvents(theStudyId, theParticipantId, count = 5)) {
+                        upload(providers.data.usageEvents(count = 5)) {
                             flush()
 
                             val data = client.testStudyApi.getParticipantsData(

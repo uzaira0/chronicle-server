@@ -44,7 +44,7 @@ class AndroidUsageErasureReplayTest {
     companion object {
         @ClassRule
         @JvmField
-        val postgres = ChronicleContractTestSchema.prodPostgresContainer("android_usage_erasure_replay")
+        val postgres = ChronicleContractTestSchema.legacyPostgresContainer("android_usage_erasure_replay")
         private lateinit var manager: DataSourceManager
         private lateinit var storage: StorageResolver
 
@@ -148,11 +148,10 @@ class AndroidUsageErasureReplayTest {
         enqueueReplay(fixture)
         fixture.upload.uploadAndroidUsageEvents(fixture.studyId, fixture.participantId, fixture.randomDeviceId, listOf(fresh))
         val healthyStudy = seedParticipant()
-        val healthy = fresh.copy(studyId = healthyStudy)
-        fixture.upload.uploadAndroidUsageEvents(healthyStudy, fixture.participantId, UUID.randomUUID(), listOf(healthy))
+        fixture.upload.uploadAndroidUsageEvents(healthyStudy, fixture.participantId, UUID.randomUUID(), listOf(fresh))
         backgroundDrain()
         assertEquals(listOf(fresh.timestamp), eventDates(fixture.studyId))
-        assertEquals(listOf(healthy.timestamp), eventDates(healthyStudy))
+        assertEquals(listOf(fresh.timestamp), eventDates(healthyStudy))
         assertEquals(0, count(fixture.studyId, "upload_buffer"))
         assertEquals(0, count(healthyStudy, "upload_buffer"))
     }
@@ -196,22 +195,23 @@ class AndroidUsageErasureReplayTest {
             val studies = Mockito.mock(StudyManager::class.java)
             val upload = AppDataUploadService(storage, studies)
             val recorded = OffsetDateTime.parse("2026-09-01T00:00:00Z")
-            val original = ChronicleUsageEvent(studyId = studyId, participantId = "usage-erasure-replay",
+            val participantId = "usage-erasure-replay"
+            val original = ChronicleUsageEvent(
                 appPackageName = "com.example.replay", interactionType = "Move to Foreground",
                 timestamp = recorded, timezone = "UTC", user = "", applicationLabel = "Replay",
                 clientEventId = UUID.randomUUID(), usageIdentityVersion = 2, uncertainReread = false)
             val device = UUID.randomUUID()
-            upload.uploadAndroidUsageEvents(studyId, original.participantId, device, listOf(original))
+            upload.uploadAndroidUsageEvents(studyId, participantId, device, listOf(original))
             val raw = bufferedUsagePayload(studyId)
             if (!bufferedOnly) {
                 upload.drainEventStorage()
                 assertEquals(1, count(studyId, "chronicle_usage_events"))
             }
             val orchestrator = DataDeletionOrchestrator(storage, Mockito.mock(AuditingManager::class.java))
-            val operation = orchestrator.quarantineParticipant(studyId, original.participantId,
+            val operation = orchestrator.quarantineParticipant(studyId, participantId,
                 DataDeletionMode.COLLECTED_DATA_PURGE, "usage-replay-test", UUID.randomUUID())
             assertEquals("COMPLETED", orchestrator.eraseNow(operation, studyId, "test-owner").status)
-            block(Fixture(studyId, original.participantId, device, original, raw, studies, upload))
+            block(Fixture(studyId, participantId, device, original, raw, studies, upload))
         } finally {
             // This class owns its container; failed drains must not contaminate another test's queue.
             postgres.createConnection("").use { connection ->

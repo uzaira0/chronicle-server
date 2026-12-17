@@ -74,7 +74,7 @@ class PreV11BackupRestoreTest {
     }
 
     private fun withV10Database(name: String, test: (PostgreSQLContainer<*>) -> Unit) {
-        ChronicleContractTestSchema.prodPostgresContainer(name).use { postgres ->
+        ChronicleContractTestSchema.legacyPostgresContainer(name).use { postgres ->
             postgres.start()
             ChronicleContractTestSchema.waitForQueryReady(postgres)
             v10.install(postgres)

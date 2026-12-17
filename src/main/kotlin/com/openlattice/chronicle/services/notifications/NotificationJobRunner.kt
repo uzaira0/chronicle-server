@@ -43,6 +43,13 @@ public open class NotificationJobRunner(
         val notification = job.definition as Notification
         when (notification.deliveryType) {
             DeliveryType.SMS -> {
+                if (!ComplianceDelivery.maySend(connection, notification)) {
+                    notification.status = NotificationStatus.failed.name
+                    notification.updatedAt = OffsetDateTime.now(ZoneOffset.UTC)
+                    updateNotificationDelivery(connection, notification)
+                    job.status = JobStatus.CANCELED
+                    return emptyList()
+                }
                 val result = twilioService.sendNotification(notification, connection)
                 result.updatedAt = OffsetDateTime.now(ZoneOffset.UTC)
                 if (result.status == NotificationStatus.failed.name) {

@@ -62,7 +62,7 @@ class CommittedEnrollmentReplayTest {
         ))
         val attemptId = UUID.randomUUID().toString()
         val sourceDevice = TestDataFactory.androidDevice()
-        val sourceRandomDeviceId = sourceDevice.randomDeviceId
+        val sourceRandomDeviceId = UUID.randomUUID().toString()
         val proposedKey = "ck_01234567_0123456789ABCDEFGHIJKLMNOPQRSTUV" // gitleaks:allow -- deterministic test credential
         fun authorize(service: EnrollmentManifestService, code: String, digest: String, key: String = proposedKey) =
             service.authorizeEnrollmentAttempt(studyId, participantId, code, digest, attemptId, sourceRandomDeviceId, sourceDevice, key)
@@ -128,6 +128,7 @@ class CommittedEnrollmentReplayTest {
         val manifestService = EnrollmentManifestService(studyService, accessService, "https://research.example.org")
         val attemptId = UUID.randomUUID().toString()
         val sourceDevice = TestDataFactory.androidDevice()
+        val sourceRandomDeviceId = UUID.randomUUID().toString()
         val proposedKey = "ck_01234567_0123456789ABCDEFGHIJKLMNOPQRSTUV" // gitleaks:allow -- deterministic test credential
         fun invitation() = accessService.createAccessCode(
             studyId, participantId, ParticipantFormKind.ENROLLMENT, null, null, null,
@@ -135,7 +136,7 @@ class CommittedEnrollmentReplayTest {
         ).accessCode
         fun digest(code: String) = manifestService.getPreview(studyId, participantId, code, CollectionPlatform.android).manifestDigest
         fun authorize(code: String, digest: String) = manifestService.authorizeEnrollmentAttempt(studyId, participantId,
-            code, digest, attemptId, sourceDevice.randomDeviceId, sourceDevice, proposedKey)
+            code, digest, attemptId, sourceRandomDeviceId, sourceDevice, proposedKey)
         studyFixture.insertStudySettings(studyId, "Pilot study", StudySettings(mapOf(
             StudySettingType.ParticipantPolicy to TestDataFactory.participantPolicy(),
             StudySettingType.DataCollection to CollectionSettings(android = AndroidCollectionSection(emptyMap()), ios = IosCollectionSection(),
@@ -177,9 +178,10 @@ class CommittedEnrollmentReplayTest {
             participantFormAccessServiceForTest(storageResolver, clock = Clock.offset(clock, Duration.ofHours(25))), origin)
         val sourceDevice = TestDataFactory.androidDevice()
         val proposedKey = "ck_01234567_0123456789ABCDEFGHIJKLMNOPQRSTUV" // gitleaks:allow -- deterministic test credential
+        val sourceRandomDeviceId = UUID.randomUUID().toString()
         val firstAttempt = UUID.randomUUID().toString()
         fun authorize(service: EnrollmentManifestService, code: String, digest: String, attempt: String) =
-            service.authorizeEnrollmentAttempt(studyId, participantId, code, digest, attempt, sourceDevice.randomDeviceId,
+            service.authorizeEnrollmentAttempt(studyId, participantId, code, digest, attempt, sourceRandomDeviceId,
                 sourceDevice, proposedKey)
         studyFixture.insertStudySettings(studyId, "Used invitation", StudySettings(mapOf(
             StudySettingType.ParticipantPolicy to TestDataFactory.participantPolicy(),

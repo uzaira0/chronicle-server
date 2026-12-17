@@ -183,7 +183,7 @@ class ServerBatchMigrationRegressionTest {
     }
 
     private fun withDatabase(action: (PostgreSQLContainer<*>) -> Unit) {
-        ChronicleContractTestSchema.prodPostgresContainer("server_batch_migration").use { pg ->
+        ChronicleContractTestSchema.legacyPostgresContainer("server_batch_migration").use { pg ->
             pg.start(); ChronicleContractTestSchema.waitForQueryReady(pg)
             ChronicleContractTestSchema.applyFrameworkSchemaAndMigrations(pg)
             action(pg)

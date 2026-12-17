@@ -1,5 +1,7 @@
 package com.openlattice.chronicle.configuration
 
+import com.openlattice.chronicle.android.ChronicleData
+import com.openlattice.chronicle.android.ChronicleUsageEvent
 import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.fasterxml.jackson.databind.exc.InvalidTypeIdException
 import com.fasterxml.jackson.databind.exc.UnrecognizedPropertyException
@@ -17,6 +19,23 @@ import java.util.Arrays
 
 class JacksonSecurityConfigTest {
     private val mapper = JacksonSecurityConfig().secureObjectMapper()
+
+    @Test
+    fun apk102UsageLosesOnlyTheRedundantRouteFields() {
+        val id = java.util.UUID.randomUUID()
+        val body = """[{"@class":"com.openlattice.chronicle.android.ChronicleUsageEvent",
+            "studyId":"${java.util.UUID.randomUUID()}","participantId":"old-subject",
+            "appPackageName":"org.example","interactionType":"Activity Resumed","eventType":1,
+            "timestamp":"2026-07-01T12:00:00Z","timezone":"UTC","user":"","applicationLabel":"Example",
+            "clientEventId":"$id","usageIdentityVersion":2,"uncertainReread":false}]"""
+        val event = mapper.readValue(body, ChronicleData::class.java).single() as ChronicleUsageEvent
+        assertEquals(id, event.clientEventId)
+        val stored = mapper.valueToTree<com.fasterxml.jackson.databind.JsonNode>(event)
+        assertEquals(false, stored.has("participantId") || stored.has("studyId"))
+        assertThrows(UnrecognizedPropertyException::class.java) {
+            mapper.readValue(body.replace("participantId", "otherField"), ChronicleData::class.java)
+        }
+    }
 
     @Test
     fun `open study omits its end date and finite end dates round trip`() {
@@ -111,7 +130,6 @@ class JacksonSecurityConfigTest {
             "14",
             "34",
             "product",
-            "random-device-id",
         )
 
         val decoded = mapper.readValue(mapper.writeValueAsString(expected), SourceDevice::class.java)

@@ -1,5 +1,9 @@
 package com.openlattice.chronicle.contract
 
+import com.fasterxml.jackson.databind.ObjectMapper
+import com.fasterxml.jackson.dataformat.yaml.YAMLFactory
+import com.openlattice.chronicle.controllers.TimeUseDiaryController
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -11,9 +15,11 @@ import org.springframework.web.bind.annotation.PatchMapping
 import org.springframework.web.bind.annotation.PostMapping
 import org.springframework.web.bind.annotation.PutMapping
 import org.springframework.web.bind.annotation.RequestMapping
+import org.springframework.web.bind.annotation.RequestParam
 import org.springframework.web.bind.annotation.RestController
 import java.io.File
 import java.lang.reflect.Method
+import kotlin.reflect.full.findAnnotation
 import com.openlattice.chronicle.filters.ConcurrentEditFilter
 import org.springframework.web.bind.annotation.RequestMethod
 
@@ -25,8 +31,7 @@ import org.springframework.web.bind.annotation.RequestMethod
  * annotated methods across controller classes. Asserts that every spec endpoint has
  * a corresponding controller method.
  *
- * This is a structural smoke test — it does not verify parameter types or response
- * shapes, only that each declared API endpoint is backed by a controller method.
+ * Also checks the required query bounds on participant diary history.
  */
 class SpecToControllerParityTest {
 
@@ -257,6 +262,27 @@ class SpecToControllerParityTest {
     fun `spec has at least one endpoint`() {
         val specEndpoints = parseSpecEndpoints()
         assertTrue("OpenAPI spec should contain endpoints", specEndpoints.isNotEmpty())
+    }
+
+    @Test
+    fun participantDiaryHistoryBoundsMatchTheController() {
+        val handler = TimeUseDiaryController::getParticipantTUDSubmissionIdsByDate
+        val bound = handler.parameters.mapNotNull { parameter ->
+            val query = parameter.findAnnotation<RequestParam>() ?: return@mapNotNull null
+            query.value to (query.required && !parameter.isOptional && !parameter.type.isMarkedNullable)
+        }.toMap()
+        assertEquals(mapOf("startDate" to true, "endDate" to true), bound)
+
+        val paths = ObjectMapper(YAMLFactory()).readTree(resolveSpecFile())["paths"]
+        val operation = paths["/chronicle/v3/time-use-diary/{studyId}/participant/{participantId}"]["get"]
+        assertEquals(handler.name, operation["operationId"].asText())
+        val queries = operation["parameters"].filter { it.path("in").asText() == "query" }
+        assertEquals(bound.size, queries.size)
+        assertEquals(bound, queries.associate { it["name"].asText() to it.path("required").asBoolean() })
+        for (query in queries) {
+            assertEquals("string", query["schema"]["type"].asText())
+            assertEquals("date-time", query["schema"]["format"].asText())
+        }
     }
 
     @Test

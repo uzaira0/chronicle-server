@@ -58,7 +58,7 @@ import java.util.UUID
 // =============================================================================
 // The canonical cross-language payload fixtures live in
 // chronicle-models/fixtures/payloads/ (registry.json, chronicle-fixture-registry/v1).
-// This suite proves, against a REAL Percona PG 17.5 (prod image) with the framework schema plus the
+// This suite proves, against a REAL Percona PG 18 (V17 predecessor) with the framework schema plus the
 // full Flyway corpus applied (same bootstrap as CollectionModuleCoverageMatrixDbTest),
 // that for every currently enabled fixture family with a payload upload path in chronicle-server:
 //

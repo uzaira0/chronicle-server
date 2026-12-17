@@ -1,5 +1,6 @@
 package com.openlattice.chronicle.study
 
+import com.openlattice.chronicle.UsageEnrollmentFixtures.EnrollmentDevice
 import com.openlattice.chronicle.collection.AndroidCollectionSection
 import com.openlattice.chronicle.collection.AndroidSourceSetting
 import com.openlattice.chronicle.collection.CollectionSettings
@@ -183,7 +184,7 @@ class ParticipantExportBoundsTest : ChronicleServerTests() {
         prepareUsageFixture(chronicleClient, study, setOf(AndroidCollectionSource.SENSOR_ACCELEROMETER))
         val participant = TestDataFactory.participant(ParticipationStatus.ENROLLED)
         api.registerParticipant(study, participant)
-        val device = TestDataFactory.androidDevice()
+        val device = EnrollmentDevice()
         val mobile = enrollUsageFixture(study, participant.participantId, device).mobileApi
         val instant = OffsetDateTime.parse("2026-09-06T01:00:00-03:00")
         val ids = (1..4).map { UUID.fromString("00000000-0000-4000-8000-00000000000$it") }
@@ -252,7 +253,7 @@ class ParticipantExportBoundsTest : ChronicleServerTests() {
             AndroidCollectionSource.SENSOR_GYROSCOPE))
         val participant = TestDataFactory.participant(ParticipationStatus.ENROLLED)
         api.registerParticipant(study, participant)
-        val device = TestDataFactory.androidDevice()
+        val device = EnrollmentDevice()
         val mobile = enrollUsageFixture(study, participant.participantId, device).mobileApi
         val sensors = setOf(AndroidSensorType.accelerometer, AndroidSensorType.gyroscope)
         val samples = sensors.map { AndroidSensorSample(UUID.randomUUID(), it, OffsetDateTime.now(), "America/Santiago", x = 1f) }
@@ -291,10 +292,11 @@ class ParticipantExportBoundsTest : ChronicleServerTests() {
             val invalid = case.start != null && case.end != null && !case.end.isAfter(case.start)
             Assert.assertEquals("$label: ${response.body()}", if (invalid) 400 else 200, response.statusCode())
             if (!invalid) {
-                val expected = participants.filter { it.first in case.scope }.flatMap { (_, events) -> events }
-                    .filter { (case.start == null || !it.timestamp.isBefore(case.start)) &&
+                val expected = participants.filter { it.first in case.scope }.flatMap { (participantId, events) ->
+                    events.filter { (case.start == null || !it.timestamp.isBefore(case.start)) &&
                         (case.end == null || it.timestamp.isBefore(case.end)) }
-                    .associate { it.clientEventId.toString() to it.participantId }
+                        .map { it.clientEventId.toString() to participantId }
+                }.toMap()
                 val rows = exportRows(case.format, response.body())
                 Assert.assertEquals(label, expected.size, rows.size)
                 Assert.assertEquals(label, expected, rows.associate { it.getValue("client_event_id") to it.getValue("participant_id") })
@@ -345,9 +347,9 @@ class ParticipantExportBoundsTest : ChronicleServerTests() {
         val api = chronicleClient.studyApi
         val participant = TestDataFactory.participant(ParticipationStatus.ENROLLED)
         api.registerParticipant(study, participant)
-        val device = TestDataFactory.androidDevice()
+        val device = EnrollmentDevice()
         val mobile = enrollUsageFixture(study, participant.participantId, device).mobileApi
-        val template = TestDataFactory.chronicleUsageEvents(study, participant.participantId, 1).single() as ChronicleUsageEvent
+        val template = TestDataFactory.chronicleUsageEvents(1).single() as ChronicleUsageEvent
         val events = times.map { time ->
             template.copy(
                 timestamp = time, timezone = if (unknownZoneAndUncertainReread) "" else "America/Santiago",
@@ -436,7 +438,7 @@ class ParticipantExportBoundsTest : ChronicleServerTests() {
     private fun seedCollectionRows(study: UUID, instants: List<Instant>): SeededCollection {
         val participant = TestDataFactory.participant(ParticipationStatus.ENROLLED)
         chronicleClient.studyApi.registerParticipant(study, participant)
-        val device = TestDataFactory.androidDevice()
+        val device = EnrollmentDevice()
         val mobile = enrollUsageFixture(study, participant.participantId, device).mobileApi
         val samples = instants.associateWith { instant ->
             BatterySample(UUID.randomUUID().toString(), instant.atZone(santiago).toOffsetDateTime(), "America/Santiago", 50,

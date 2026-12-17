@@ -23,8 +23,6 @@ import org.springframework.web.bind.annotation.RequestMapping
 import org.springframework.web.bind.annotation.RestController
 import java.util.*
 
-private const val INVALID_STUDY_REVISION = "error.study.invalidSettingsRevision"
-
 @RestController
 @RequestMapping(path = [StudyApi.BASE, StudyApi.CONTROLLER])
 @Timed
@@ -42,7 +40,7 @@ public open class StudyLifecycleController(
         @RequestHeader(EditRevisionApi.IF_MATCH, required = false) revision: String?,
     ): OK {
         val userId = Principals.getCurrentUser().id
-        lifecycleService.archiveStudy(studyId, userId, parseRevisionPrecondition(revision, INVALID_STUDY_REVISION))
+        lifecycleService.archiveStudy(studyId, userId, parseSettingsRevisionPrecondition(revision))
         return OK.ok
     }
 
@@ -56,7 +54,7 @@ public open class StudyLifecycleController(
         @RequestHeader(EditRevisionApi.IF_MATCH, required = false) revision: String?,
     ): OK {
         val userId = Principals.getCurrentUser().id
-        lifecycleService.unarchiveStudy(studyId, userId, parseRevisionPrecondition(revision, INVALID_STUDY_REVISION))
+        lifecycleService.unarchiveStudy(studyId, userId, parseSettingsRevisionPrecondition(revision))
         return OK.ok
     }
 

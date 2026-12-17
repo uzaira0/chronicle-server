@@ -1,5 +1,6 @@
 package com.openlattice.chronicle.services.surveys
 
+import com.fasterxml.jackson.databind.node.NullNode
 import com.geekbeast.postgres.PostgresArrays
 import com.openlattice.chronicle.services.delete.ServerSweepTestFixture
 import com.openlattice.chronicle.services.download.DataDownloadService
@@ -10,12 +11,15 @@ import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.util.UUID
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
 
-/** Open survey-day bounds bind SQL NULLs against the migrated Postgres schema. */
+/** Open bounds and undated legacy answers against the migrated Postgres schema. */
 class AppUsageSurveyOpenBoundDownloadDbTest : ServerSweepTestFixture() {
+    private val userNames = listOf("Child", "Smith, A", "a\"b", "", "NULL")
     private val zone = ZoneId.of("America/Santiago")
     private fun day(date: Int) = LocalDate.of(2026, 4, date)
     private fun start(date: Int): OffsetDateTime = day(date).atStartOfDay(zone).toOffsetDateTime()
@@ -35,10 +39,15 @@ class AppUsageSurveyOpenBoundDownloadDbTest : ServerSweepTestFixture() {
                 statement.setString(5, "a.maps")
                 statement.setObject(6, start(date).plusHours(10))
                 statement.setString(7, zone.id)
-                statement.setArray(8, PostgresArrays.createTextArray(connection, listOf("Child")))
+                statement.setArray(8, PostgresArrays.createTextArray(connection, userNames))
                 statement.setObject(9, day(date))
                 statement.addBatch()
             }
+            // The usage instant falls inside the tested day range but cannot identify the survey day.
+            statement.setString(5, "legacy.maps")
+            statement.setObject(6, start(4).plusHours(10))
+            statement.setObject(9, null)
+            statement.addBatch()
             statement.executeBatch()
         }
     }
@@ -54,16 +63,30 @@ class AppUsageSurveyOpenBoundDownloadDbTest : ServerSweepTestFixture() {
                 whenever(it.getPlatformReadStorage()).thenReturn(pool)
             }
             // SynchronousExportLimits.validate turns blank modal dates into MIN / MAX.
-            fun days(from: OffsetDateTime, to: OffsetDateTime, participants: Set<String> = setOf(participant)) = DataDownloadService(storage)
-                .getParticipantsAppUsageSurveyData(study, participants, from, to, zone)
-                .map { it.getValue("survey_date") as String }.sorted()
+            val service = DataDownloadService(storage)
+            fun answers(
+                from: OffsetDateTime = OffsetDateTime.MIN,
+                to: OffsetDateTime = OffsetDateTime.MAX,
+                participants: Set<String> = setOf(participant),
+                typed: Boolean = false,
+            ) = service.getParticipantsAppUsageSurveyData(study, participants, from, to, zone, typed).toList()
 
             val allDays = listOf("2026-04-03", "2026-04-04", "2026-04-05")
-            assertEquals(allDays, days(OffsetDateTime.MIN, OffsetDateTime.MAX))
-            assertEquals(allDays.drop(1), days(start(4), OffsetDateTime.MAX))
-            assertEquals(allDays.dropLast(1), days(OffsetDateTime.MIN, start(5)))
-            // The whole study (no participant filter) takes the same open-bound path.
-            assertEquals(allDays, days(OffsetDateTime.MIN, OffsetDateTime.MAX, emptySet()))
+            for (scope in listOf(setOf(participant), emptySet())) {
+                val rows = answers(participants = scope)
+                assertEquals(allDays + listOf(null), rows.map { it["survey_date"] })
+                val legacy = rows.single { it["app_package_name"] == "legacy.maps" }
+                assertNull(legacy["answer_lag_seconds"])
+                assertEquals("""{Child,"Smith, A","a\"b","","NULL"}""", legacy["users"])
+                val typed = answers(participants = scope, typed = true).single { it["app_package_name"] == "legacy.maps" }
+                assertEquals(userNames, (typed["users"] as Array<*>).toList())
+                assertEquals(NullNode.instance, typed["survey_date"])
+                assertEquals(NullNode.instance, typed["answer_lag_seconds"])
+                assertEquals(allDays.drop(1), answers(from = start(4), participants = scope).map { it["survey_date"] })
+                assertEquals(allDays.dropLast(1), answers(to = start(5), participants = scope).map { it["survey_date"] })
+                assertEquals(listOf("2026-04-04"), answers(start(4), start(5), scope).map { it["survey_date"] })
+            }
+            assertTrue(answers(participants = setOf("other")).isEmpty())
         }
     }
 }

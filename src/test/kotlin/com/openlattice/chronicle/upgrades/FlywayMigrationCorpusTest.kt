@@ -138,6 +138,7 @@ import org.junit.experimental.runners.Enclosed
 import org.junit.runner.RunWith
 import org.mockito.Mockito
 import org.testcontainers.containers.PostgreSQLContainer
+import org.testcontainers.utility.MountableFile
 
 private val DIAGNOSTIC_CODES = listOf("LOCAL_STORE" to "LOCAL_BUFFER_OVERFLOW", "LOCAL_STORE" to "SAMPLE_QUARANTINED",
     "USAGE_LIFECYCLE" to "CONNECTION_FAILURE", "BATTERY" to "UPLOAD_FAILURE")
@@ -166,7 +167,7 @@ class FlywayMigrationCorpusTest {
         @BeforeClass
         @JvmStatic
         fun setUp() {
-            postgres = ChronicleContractTestSchema.prodPostgresContainer("chronicle_migration_test")
+            postgres = ChronicleContractTestSchema.legacyPostgresContainer("chronicle_migration_test")
             postgres.start()
             ChronicleContractTestSchema.waitForQueryReady(postgres)
 
@@ -178,6 +179,23 @@ class FlywayMigrationCorpusTest {
             migrationStorageResolver = StorageResolver(dsm, ChronicleStorageConfiguration())
 
             migrateResult = ChronicleContractTestSchema.migrate(postgres)
+            // Run against the pristine V17 catalog, before other tests can populate legacy buffers.
+            val fixture = "src/test/docker/storage"
+            fun copy(source: String, name: String) {
+                postgres.copyFileToContainer(MountableFile.forHostPath(source), "/preflight/$name")
+            }
+            copy("$fixture/proposed-columns.tsv", "proposed-columns.tsv")
+            for (name in listOf("identity", "retirement")) {
+                copy("src/main/resources/db/storage-preflight/$name.sql", "$name.sql")
+                copy("$fixture/$name.sql", "$name-test.sql")
+                for (file in listOf("$name.sql", "$name-test.sql")) {
+                    val result = postgres.execInContainer(
+                        "psql", "-Xq", "-v", "ON_ERROR_STOP=1", "-U", postgres.username,
+                        "-d", postgres.databaseName, "-f", "/preflight/$file",
+                    )
+                    assertEquals("Preflight $file failed: ${result.stderr}", 0, result.exitCode)
+                }
+            }
         }
 
         @AfterClass
@@ -2162,7 +2180,7 @@ class FlywayMigrationCorpusTest {
 
         @Test
         fun testParticipantTokenFunctionUsesAnUnprivilegedOwnerWithExplicitReadPermission() {
-            val ownerPostgres = ChronicleContractTestSchema.prodPostgresContainer("chronicle_token_owner")
+            val ownerPostgres = ChronicleContractTestSchema.legacyPostgresContainer("chronicle_token_owner")
             try {
                 ownerPostgres.start()
                 ChronicleContractTestSchema.waitForQueryReady(ownerPostgres)
@@ -5321,6 +5339,11 @@ class FlywayMigrationCorpusTest {
 
     class SchemaAuditAndPrivacy : Case() {
         @Test
+        fun testStorageColumnDecisions() {
+            postgres.createConnection("").use(StorageColumnContract::verify)
+        }
+
+        @Test
         fun testBaseSchemaIntegrity() {
             val criticalTables = listOf(
                 STUDIES.name, STUDY_PARTICIPANTS.name, CANDIDATES.name, PARTICIPANT_STATS.name,
@@ -5473,7 +5496,7 @@ class FlywayMigrationCorpusTest {
             val participant = "nul-${UUID.randomUUID()}"
             studyFixture.ensureStudyParticipant(study, participant)
             val timestamp = OffsetDateTime.now()
-            val usage = com.openlattice.chronicle.android.ChronicleUsageEvent(studyId = study, participantId = participant,
+            val usage = com.openlattice.chronicle.android.ChronicleUsageEvent(
                 appPackageName = "com.example\u0000.app", interactionType = "Foreground\u0000", timestamp = timestamp,
                 timezone = "UTC", user = "user\u0000", applicationLabel = "label\u0000", activityClass = "activity\u0000",
                 clientEventId = UUID.randomUUID(), usageIdentityVersion = 2, uncertainReread = false)

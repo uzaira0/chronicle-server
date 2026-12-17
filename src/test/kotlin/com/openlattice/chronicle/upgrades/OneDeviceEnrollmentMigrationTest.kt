@@ -17,7 +17,7 @@ import org.testcontainers.containers.PostgreSQLContainer
 class OneDeviceEnrollmentMigrationTest {
     @Test
     fun migrationPreservesTwoExistingDevicesAndRefusesAThirdBinding() {
-        ChronicleContractTestSchema.prodPostgresContainer("e13_enrollment_migration").use { postgres ->
+        ChronicleContractTestSchema.legacyPostgresContainer("e13_enrollment_migration").use { postgres ->
             postgres.start()
             ChronicleContractTestSchema.waitForQueryReady(postgres)
             val configuration = FlywayMigrationService.baseConfiguration()
@@ -99,7 +99,7 @@ class OneDeviceEnrollmentMigrationTest {
 
     @Test
     fun simultaneousAcknowledgmentsWaitForCommitOrRollbackWithinTheStudy() {
-        ChronicleContractTestSchema.prodPostgresContainer("e13_enrollment_race").use { postgres ->
+        ChronicleContractTestSchema.legacyPostgresContainer("e13_enrollment_race").use { postgres ->
             postgres.start()
             ChronicleContractTestSchema.waitForQueryReady(postgres)
             postgres.createConnection("").use(ChronicleContractTestSchema::applyFrameworkBootstrap)

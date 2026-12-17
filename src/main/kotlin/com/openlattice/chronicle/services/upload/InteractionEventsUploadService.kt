@@ -86,12 +86,7 @@ public open class InteractionEventsUploadService(
             ParticipantPurgeCutoff.withFullyPermittedBatch(
                 storageResolver.getPlatformStorage(), studyId, participantId, data, { it.timestamp }, "interaction_events",
             ) { connection, retained ->
-                val settings = checkNotNull(CollectionSettingsRepository(connection).latest(studyId)) {
-                    "Interaction capture settings are unavailable"
-                }
-                val policy = settings.effectiveSettings(AndroidCollectionSource.ACCESSIBILITY_INTERACTION).interactionPolicy
-                    ?: InteractionPolicy.DEFAULT
-                val permitted = retained.map { applyCapturePolicy(it, policy) }
+                val permitted = permittedEvents(connection, studyId, retained)
                 connection.prepareStatement(INSERT_INTERACTION_EVENTS_SQL).use { ps ->
                     permitted.forEach { event -> bindEvent(ps, studyId, participantId, event) }
                     ps.executeBatch()
@@ -100,6 +95,19 @@ public open class InteractionEventsUploadService(
         }
 
         return data.size
+    }
+
+    internal fun permittedEvents(
+        connection: java.sql.Connection,
+        studyId: UUID,
+        retained: List<AndroidInteractionEvent>,
+    ): List<AndroidInteractionEvent> {
+        val settings = checkNotNull(CollectionSettingsRepository(connection).latest(studyId)) {
+            "Interaction capture settings are unavailable"
+        }
+        val policy = settings.effectiveSettings(AndroidCollectionSource.ACCESSIBILITY_INTERACTION).interactionPolicy
+            ?: InteractionPolicy.DEFAULT
+        return retained.map { applyCapturePolicy(it, policy) }
     }
 
     private fun applyCapturePolicy(event: AndroidInteractionEvent, policy: InteractionPolicy): AndroidInteractionEvent {

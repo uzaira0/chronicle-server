@@ -6,6 +6,7 @@ import com.geekbeast.configuration.postgres.PostgresFlavor
 import com.geekbeast.mappers.mappers.ObjectMappers
 import com.openlattice.chronicle.storage.PostgresEventTables.Companion.buildMultilineInsertAuditEvents
 import com.openlattice.chronicle.storage.StorageResolver
+import com.openlattice.chronicle.storage.StorageLayout
 import com.openlattice.chronicle.storage.PinnedPlatformConnection
 import com.openlattice.chronicle.storage.PostgresEventTables.Companion.buildInsertAuditBufferEvents
 import java.sql.Connection
@@ -24,6 +25,15 @@ import org.slf4j.LoggerFactory
  */
 public open class PostgresAuditingManager(storageResolver: StorageResolver) : AuditingManager {
     private companion object {
+        // The new relation accepts the same 15 values, with typed UUID and JSON fields.
+        private const val DIRECT_AUDIT = """
+            INSERT INTO public.audit (
+                object_acl_key_hex, principal_securable_id, principal_type, principal_id, action,
+                study_id, organization_id, description, details, occurred_at, event_id,
+                client_ip_ref, user_agent, request_path, request_method
+            ) VALUES (?, ?::uuid, ?, ?, ?, ?::uuid, ?::uuid, ?, ?::json, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT DO NOTHING
+        """
         private val siem = LoggerFactory.getLogger("AUDIT")
     }
 
@@ -63,10 +73,10 @@ public open class PostgresAuditingManager(storageResolver: StorageResolver) : Au
         if (events.isEmpty()) return 0
         return auditStorage.dataSource.connection.use { connection ->
             connection.withTransaction {
-                val inserted = insert(connection, insertAuditSql, events)
+                val (count, inserted) = insert(connection, events, staged = false)
                 connection.commit()
-                writeSiem(events)
-                inserted
+                writeSiem(inserted)
+                count
             }
         }
     }
@@ -77,14 +87,32 @@ public open class PostgresAuditingManager(storageResolver: StorageResolver) : Au
         check(PinnedPlatformConnection.owningConnection(platformStorage, connection) != null) {
             "Success audits require their transaction owner"
         }
-        // V1 forwards audit_buffer into the append-only audit table in this transaction.
-        insert(connection, stagedAuditSql, events)
-        PinnedPlatformConnection.afterCommit(platformStorage, Any()) { writeSiem(events) }
-        return events.size
+        val (count, inserted) = insert(connection, events, staged = true)
+        if (inserted.isNotEmpty()) {
+            PinnedPlatformConnection.afterCommit(platformStorage, Any()) { writeSiem(inserted) }
+        }
+        return count
     }
 
-    private fun insert(connection: Connection, sql: String, events: List<AuditableEvent>): Int =
-        connection.prepareStatement(sql).use { ps ->
+    private fun insert(
+        connection: Connection, events: List<AuditableEvent>, staged: Boolean,
+    ): Pair<Int, List<AuditableEvent>> {
+        if (StorageLayout.isModern(connection)) {
+            // Rewritten JDBC batches can report SUCCESS_NO_INFO for both new rows and skipped retries.
+            val inserted = connection.prepareStatement(DIRECT_AUDIT).use { ps ->
+                events.filter { event ->
+                    bind(ps, event)
+                    when (val count = ps.executeUpdate()) {
+                        0 -> false
+                        1 -> true
+                        else -> error("Unexpected single audit insert count $count")
+                    }
+                }
+            }
+            return inserted.size to inserted
+        }
+
+        val count = connection.prepareStatement(if (staged) stagedAuditSql else insertAuditSql).use { ps ->
             events.forEach { event -> bind(ps, event); ps.addBatch() }
             ps.executeBatch().sumOf { result ->
                 when {
@@ -94,6 +122,10 @@ public open class PostgresAuditingManager(storageResolver: StorageResolver) : Au
                 }
             }
         }
+
+        // V17's forwarding trigger returns NULL even after it inserts the staged event.
+        return (if (staged) events.size else count) to events
+    }
 
     private fun bind(ps: PreparedStatement, event: AuditableEvent) {
         ps.setString(1, event.aclKey.index)

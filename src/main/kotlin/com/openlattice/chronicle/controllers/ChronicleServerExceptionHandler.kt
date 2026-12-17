@@ -20,6 +20,8 @@
 package com.openlattice.chronicle.controllers
 
 import com.openlattice.chronicle.services.studies.EnrollmentDisclosurePendingException
+import com.openlattice.chronicle.services.studies.ParticipantWithdrawnException
+import com.openlattice.chronicle.services.studies.ParticipationStatusNotWritable
 
 import com.openlattice.chronicle.services.studies.StudySettingsRevisionMismatchException
 
@@ -35,6 +37,7 @@ import com.openlattice.chronicle.authorization.AclKey
 import com.openlattice.chronicle.authorization.principals.Principals
 import com.openlattice.chronicle.configuration.ErrorSanitizationConfig
 import com.openlattice.chronicle.configuration.RequestBodyTooLargeException
+import com.openlattice.chronicle.filters.uploadOverflowProblem
 import com.openlattice.chronicle.constants.CustomMediaType.FILE_TYPE_PARAMETER
 import com.openlattice.chronicle.data.FileType
 import com.openlattice.chronicle.controllers.ExceptionLogging.Companion.safeErrorPath
@@ -50,13 +53,19 @@ import com.openlattice.chronicle.study.StudySettingsPreconditionFailure
 import com.openlattice.chronicle.util.ClientIpRecord
 import com.openlattice.chronicle.util.LogSanitizer
 import com.openlattice.chronicle.util.SsrfException
+import com.openlattice.chronicle.util.WildcardPreconditionRefused
 import jakarta.inject.Inject
 import jakarta.servlet.http.HttpServletRequest
 import java.sql.SQLException
+import java.util.UUID
 import org.slf4j.LoggerFactory
 import org.springframework.core.Ordered
 import org.springframework.core.annotation.Order
 import org.springframework.http.HttpHeaders
+import org.springframework.http.MediaType
+import com.openlattice.chronicle.generated.UploadLimits
+import com.openlattice.chronicle.services.studies.CollectionDecisionPendingException
+import com.openlattice.chronicle.storage.ConsentCopyPending
 import org.springframework.http.HttpStatus
 import org.springframework.http.ResponseEntity
 import org.springframework.http.converter.HttpMessageNotReadableException
@@ -77,6 +86,7 @@ import org.springframework.web.method.annotation.MethodArgumentTypeMismatchExcep
 import org.springframework.web.server.ResponseStatusException
 import com.openlattice.chronicle.services.surveys.AppUsageDayConflictException
 import com.openlattice.chronicle.services.upload.UploadRowRejectedException
+import com.openlattice.chronicle.services.upload.BatteryRequestRejected
 import com.openlattice.chronicle.services.enrollment.EnrollmentAttemptEndedException
 import com.openlattice.chronicle.generated.EnrollmentAttemptContracts
 import com.openlattice.chronicle.services.participantaccess.EnrollmentAttemptRepository
@@ -162,10 +172,15 @@ public open class ChronicleServerExceptionHandler @Inject constructor(
      * Handles 400 Bad Request for illegal arguments and malformed requests.
      */
     @ExceptionHandler(IllegalArgumentException::class, HttpMessageNotReadableException::class, RequestBodyTooLargeException::class)
-    public fun handleIllegalArgumentException(req: HttpServletRequest, e: Exception): ResponseEntity<ApiError> {
+    public fun handleRequestBodyError(req: HttpServletRequest, e: Exception): ResponseEntity<*> {
         if (generateSequence<Throwable>(e) { it.cause }.any { it is RequestBodyTooLargeException }) {
+            uploadOverflowProblem(req)?.let { return ResponseEntity.status(HttpStatus.CONTENT_TOO_LARGE).body(it) }
             return handleResponseStatusException(req, ResponseStatusException(HttpStatus.CONTENT_TOO_LARGE))
         }
+        return handleIllegalArgumentException(req, e)
+    }
+
+    public fun handleIllegalArgumentException(req: HttpServletRequest, e: Exception): ResponseEntity<ApiError> {
         e.sqlCause()?.let { return databaseErrors.handleSqlException(req, it) }
         val errorId = ApiError.generateErrorId()
         val message = requestErrors.invalidArgumentMessage(e)
@@ -322,6 +337,20 @@ public open class ChronicleServerExceptionHandler @Inject constructor(
             )
     }
 
+    @ExceptionHandler(ParticipationStatusNotWritable::class)
+    internal fun participationStatusNotWritable(error: ParticipationStatusNotWritable): ResponseEntity<Map<String, Any>> =
+        ResponseEntity.badRequest().contentType(MediaType.APPLICATION_PROBLEM_JSON).body(mapOf(
+            "type" to "tag:chronicle.internal,2026:PARTICIPATION_STATUS_NOT_WRITABLE",
+            "status" to error.statusCode.value(),
+            "title" to HttpStatus.BAD_REQUEST.reasonPhrase,
+            "detail" to requireNotNull(error.reason),
+            "instance" to "urn:uuid:${UUID.randomUUID()}",
+        ))
+
+    @ExceptionHandler(WildcardPreconditionRefused::class)
+    internal fun wildcardPreconditionRefused(error: WildcardPreconditionRefused): ResponseEntity<Map<String, Any>> =
+        ResponseEntity.badRequest().contentType(MediaType.APPLICATION_PROBLEM_JSON).body(error.problem)
+
     @ExceptionHandler(ResponseStatusException::class)
     public fun handleResponseStatusException(
         req: HttpServletRequest,
@@ -343,6 +372,7 @@ public open class ChronicleServerExceptionHandler @Inject constructor(
             code = (e as? ParticipantProcessingBlockedException)?.let { ParticipantProcessingContracts.PARTICIPANT_PROCESSING_BLOCKED_CODE }
                 ?: (e as? AppUsageDayConflictException)?.conflict?.name
                 ?: (e as? EnrollmentAttemptEndedException)?.code
+                ?: (e as? ParticipantWithdrawnException)?.code
                 ?: (e as? ParticipantAlreadyRegisteredException)?.code
                 ?: (e as? ParticipantSubmissionConflictException)?.code,
         ))
@@ -409,6 +439,44 @@ public open class ChronicleServerExceptionHandler @Inject constructor(
         // Return generic error to prevent information disclosure
         return errors.forbidden(req, errorId)
     }
+
+    @ExceptionHandler(BatteryRequestRejected::class)
+    internal fun batteryRequestRejected(error: BatteryRequestRejected): ResponseEntity<Map<String, Any>> {
+        val instance = "urn:uuid:${UUID.randomUUID()}"
+        logger.info("Battery upload refused [{}] {}", instance, error.code)
+        val type = when (error.code) {
+            UploadLimits.UPLOAD_ROW_REJECTED_CODE -> UploadLimits.UPLOAD_ROW_REJECTED_TYPE
+            "UPLOAD_EVIDENCE_MISSING" -> UploadLimits.UPLOAD_EVIDENCE_MISSING_TYPE
+            else -> UploadLimits.REQUEST_FIELD_REJECTED_TYPE
+        }
+        val problem = buildMap<String, Any> {
+            put("status", 400)
+            put("type", type)
+            put("code", error.code)
+            put("title", HttpStatus.BAD_REQUEST.reasonPhrase)
+            put("detail", Messages.get("error.request.invalidBody"))
+            put("instance", instance)
+            error.row?.let { put("rejectedRows", listOf(it)) }
+        }
+        return ResponseEntity.badRequest().contentType(MediaType.APPLICATION_PROBLEM_JSON).body(problem)
+    }
+
+    @ExceptionHandler(CollectionDecisionPendingException::class)
+    public fun decisionUnknown(): ResponseEntity<Map<String, Any>> =
+        ResponseEntity.badRequest().body(mapOf(
+            "status" to 400,
+            "type" to UploadLimits.DECISION_UNKNOWN_TYPE,
+            "message" to Messages.get("error.enrollment.collectionDecisionPending"),
+        ))
+
+    @ExceptionHandler(
+        ConsentCopyPending::class,
+        com.openlattice.chronicle.services.studies.ReceiptAuthorityUnavailable::class,
+        com.openlattice.chronicle.services.studies.CollectionHistoryIncomplete::class,
+    )
+    public fun consentCopyPending(): ResponseEntity<Map<String, Any>> =
+        ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).header(HttpHeaders.RETRY_AFTER, "5")
+            .body(mapOf("status" to 503, "type" to "SERVICE_UNAVAILABLE", "retryAfter" to 5))
 
     /**
      * Handles database/SQL exceptions.

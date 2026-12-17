@@ -14,6 +14,7 @@ import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.openlattice.chronicle.android.AndroidDeviceSensorAvailability
 import com.openlattice.chronicle.android.AndroidSensorSample
 import com.openlattice.chronicle.android.AndroidSensorType
+import com.openlattice.chronicle.android.StudySensorAvailability
 import com.openlattice.chronicle.collection.CollectionAcknowledgmentEntry
 import com.openlattice.chronicle.participants.ParticipantStats
 import com.openlattice.chronicle.study.StudyUpdate
@@ -26,12 +27,13 @@ import kotlin.reflect.full.primaryConstructor
 
 class SerializedDtoSchemaParityTest {
     @Test
-    fun sixSchemasMatchSerializedPropertiesRequiredFieldsAndNullability() {
+    fun sevenSchemasMatchSerializedPropertiesRequiredFieldsAndNullability() {
         val mapper = jacksonObjectMapper().registerModule(JavaTimeModule())
         val schemas = ObjectMapper(YAMLFactory()).readTree(File("../chronicle-api/chronicle.yaml"))["components"]["schemas"]
         val study = UUID.randomUUID()
         val samples = listOf(
             ParticipantStats(study, "P-1"), AndroidDeviceSensorAvailability(),
+            StudySensorAvailability("P-1", "phone", AndroidDeviceSensorAvailability()),
             AndroidSensorSample(UUID.randomUUID(), AndroidSensorType.values().first(), OffsetDateTime.now(), "UTC"),
             StudyUpdate(),
             // Every option set, so each documented property is serialized (an absent option is left out, not null).

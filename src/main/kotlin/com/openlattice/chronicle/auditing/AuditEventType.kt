@@ -114,4 +114,5 @@ public enum class AuditEventType {
     PARTICIPANT_DATA_ACCESS,
     JOB_CREATED,
     DATA_DELETION,
+    DOWNLOAD_STARTED,
 }

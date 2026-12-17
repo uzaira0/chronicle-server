@@ -14,7 +14,7 @@ import org.junit.Test
 class FlywayFutureMigrationTest {
     @Test
     fun anUnshippedDifferentV1IsRejectedBeforeReceiptMutation() {
-        ChronicleContractTestSchema.prodPostgresContainer("unshipped_v1_receipt_schema").use { postgres ->
+        ChronicleContractTestSchema.legacyPostgresContainer("unshipped_v1_receipt_schema").use { postgres ->
             postgres.start()
             val directory = Files.createDirectories(Path.of("build", "test-fixtures", "old-v1-${UUID.randomUUID()}"))
             // An old-format receipt schema, applied by real Flyway under version1; no forged history row.
@@ -37,7 +37,7 @@ class FlywayFutureMigrationTest {
 
     @Test
     fun futureVersionsApplyOnceAfterTheFreshBaseline() {
-        ChronicleContractTestSchema.prodPostgresContainer("fresh_baseline_future_version").use { postgres ->
+        ChronicleContractTestSchema.legacyPostgresContainer("fresh_baseline_future_version").use { postgres ->
             postgres.start()
             ChronicleContractTestSchema.applyFrameworkSchemaAndMigrations(postgres)
             val directory = Files.createDirectories(Path.of("build", "test-fixtures", "future-${UUID.randomUUID()}"))

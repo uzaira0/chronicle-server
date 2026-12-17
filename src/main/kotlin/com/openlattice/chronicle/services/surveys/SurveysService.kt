@@ -10,7 +10,7 @@ import com.geekbeast.mappers.mappers.ObjectMappers
 import com.geekbeast.postgres.PostgresArrays
 import com.geekbeast.postgres.PostgresDatatype
 import com.geekbeast.postgres.streams.BasePostgresIterable
-import com.geekbeast.postgres.streams.PreparedStatementHolderSupplier
+import com.openlattice.chronicle.storage.StreamingReadTransaction
 import com.hazelcast.core.HazelcastInstance
 import com.openlattice.chronicle.auditing.AuditEventType
 import com.openlattice.chronicle.auditing.AuditableEvent
@@ -21,7 +21,6 @@ import com.openlattice.chronicle.authorization.AclKey
 import com.openlattice.chronicle.hazelcast.HazelcastMap
 import com.openlattice.chronicle.i18n.Messages
 import com.openlattice.chronicle.ids.HazelcastIdGenerationService
-import com.openlattice.chronicle.postgres.ResultSetAdapters
 import com.openlattice.chronicle.services.ScheduledTasksManager
 import com.openlattice.chronicle.services.enrollment.EnrollmentManager
 import com.openlattice.chronicle.services.studies.StudyDeletionGuard
@@ -47,7 +46,6 @@ import com.openlattice.chronicle.survey.AppUsageDayConflict
 import com.openlattice.chronicle.survey.AppUsageDaySurvey
 import com.openlattice.chronicle.survey.AppUsageSurveyDay
 import com.openlattice.chronicle.survey.AppUsageSurveyDays
-import com.openlattice.chronicle.storage.PostgresColumns.Companion.ACTIVE
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.COMPLETED_AT
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.DESCRIPTION
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.PARTICIPANT_ID
@@ -115,45 +113,27 @@ public open class SurveysService(
          * 3. start of time window
          * 4. end of time window
          */
-        internal val GET_DEVICE_USAGE_IOS_SQL = """
-            SELECT ${SCREEN_TIME_BUNDLE_IDENTIFIER.name},
-                   COALESCE(${SCREEN_TIME_CATEGORY_NAME.name}, ${SCREEN_TIME_APP_NAME.name}, ${SCREEN_TIME_BUNDLE_IDENTIFIER.name})
-                       AS $IOS_CATEGORY,
-                   sum(${SCREEN_TIME_DURATION_SECONDS.name}) AS $TOTAL_USAGE_FIELD
-            FROM (
-                ${ScreenTimeUsageCaptures.newestCapturesSql(
-                    "${PostgresColumns.STUDY_ID.name} = ? AND ${PostgresColumns.PARTICIPANT_ID.name} = ? " +
-                        "AND ${SCREEN_TIME_OBSERVATION_END.name} > ? AND ${SCREEN_TIME_OBSERVATION_END.name} <= ?",
-                )}
-            ) AS newest
-            WHERE ${SCREEN_TIME_WEB_DOMAIN.name} IS NULL
-                AND ${SCREEN_TIME_DURATION_SECONDS.name} > 0
-                AND COALESCE(${SCREEN_TIME_APP_NAME.name}, ${SCREEN_TIME_BUNDLE_IDENTIFIER.name}) IS NOT NULL
-            GROUP BY ${SCREEN_TIME_BUNDLE_IDENTIFIER.name}, $IOS_CATEGORY
-        """.trimIndent()
+        internal val GET_DEVICE_USAGE_IOS_SQL = iosUsageSql(modern = false)
+        internal val MODERN_DEVICE_USAGE_IOS_SQL = iosUsageSql(modern = true)
 
-        private val QUESTIONNAIRE_COLUMNS = QUESTIONNAIRES.columns.joinToString { it.name }
-
-        /**
-         * PreparedStatement bind order
-         * 1) studyId
-         * 2) questionnaireId
-         */
-        private val GET_QUESTIONNAIRE_SQL = """
-            SELECT $QUESTIONNAIRE_COLUMNS
-            FROM ${QUESTIONNAIRES.name}
-            WHERE ${STUDY_ID.name} = ? AND ${QUESTIONNAIRE_ID.name} = ?
-        """.trimIndent()
-
-        /**
-         * PreparedStatement bind order
-         * 1) studyId
-         */
-        private val GET_STUDY_QUESTIONNAIRES_SQL = """
-            SELECT $QUESTIONNAIRE_COLUMNS
-            FROM ${QUESTIONNAIRES.name}
-            WHERE ${STUDY_ID.name} = ?
-        """.trimIndent()
+        private fun iosUsageSql(modern: Boolean): String {
+            val bounds = if (modern) ScreenTimeUsageCaptures.ENDS_IN_RANGE
+                else "${SCREEN_TIME_OBSERVATION_END.name} > ? AND ${SCREEN_TIME_OBSERVATION_END.name} <= ?"
+            val captures = ScreenTimeUsageCaptures.newestCapturesSql(
+                "${STUDY_ID.name} = ? AND ${PARTICIPANT_ID.name} = ? AND $bounds", modern = modern,
+            )
+            return """
+                SELECT ${SCREEN_TIME_BUNDLE_IDENTIFIER.name},
+                       COALESCE(${SCREEN_TIME_CATEGORY_NAME.name}, ${SCREEN_TIME_APP_NAME.name}, ${SCREEN_TIME_BUNDLE_IDENTIFIER.name})
+                           AS $IOS_CATEGORY,
+                       sum(${SCREEN_TIME_DURATION_SECONDS.name}) AS $TOTAL_USAGE_FIELD
+                FROM ($captures) AS newest
+                WHERE ${SCREEN_TIME_WEB_DOMAIN.name} IS NULL
+                    AND ${SCREEN_TIME_DURATION_SECONDS.name} > 0
+                    AND COALESCE(${SCREEN_TIME_APP_NAME.name}, ${SCREEN_TIME_BUNDLE_IDENTIFIER.name}) IS NOT NULL
+                GROUP BY ${SCREEN_TIME_BUNDLE_IDENTIFIER.name}, $IOS_CATEGORY
+            """.trimIndent()
+        }
 
         private val SUBMIT_QUESTIONNAIRE_COLS = QUESTIONNAIRE_SUBMISSIONS.columns.joinToString { it.name }
         private val SUBMIT_QUESTIONNAIRE_PARAMS = QUESTIONNAIRE_SUBMISSIONS.columns.joinToString {
@@ -212,8 +192,9 @@ public open class SurveysService(
          * 1) studyId
          * 2) questionnaireId
          */
-        internal val GET_QUESTIONNAIRE_SUBMISSIONS_SQL = """
-            SELECT ${PARTICIPANT_ID.name}, ${QUESTION_TITLE.name}, ${COMPLETED_AT.name}, ${RESPONSES.name}
+        internal fun questionnaireSubmissionsSql(versionTwo: Boolean): String = """
+            SELECT ${PARTICIPANT_ID.name}, ${QUESTION_TITLE.name}, ${COMPLETED_AT.name}, ${SUBMISSION_ID.name},
+                ${if (versionTwo) "array_to_json(${RESPONSES.name})" else "${RESPONSES.name}::text"} AS ${RESPONSES.name}
             FROM ${QUESTIONNAIRE_SUBMISSIONS.name}
             WHERE ${STUDY_ID.name} = ? AND ${QUESTIONNAIRE_ID.name} = ?
             ORDER BY ${COMPLETED_AT.name} ASC, ${SUBMISSION_ID.name} ASC, ${QUESTION_TITLE.name} ASC
@@ -229,11 +210,11 @@ public open class SurveysService(
             WHERE ${STUDY_ID.name} = ? AND ${QUESTIONNAIRE_ID.name} = ?
         """.trimIndent()
 
-        private fun getUpdateQuestionnaireSql(update: QuestionnaireUpdate): String {
+        private fun getUpdateQuestionnaireSql(update: QuestionnaireUpdate, activeColumn: String): String {
             val optionalColumns = buildString {
                 update.description?.let { append(", ${DESCRIPTION.name} = ? ") }
                 update.recurrenceRule?.let { append(", ${RECURRENCE_RULE.name} = ?") }
-                update.active?.let { append(", ${ACTIVE.name} = ? ") }
+                update.active?.let { append(", $activeColumn = ? ") }
                 update.questions?.let { append(", ${QUESTIONS.name} = ?::jsonb") }
             }
             return """
@@ -359,7 +340,15 @@ public open class SurveysService(
             val categoryByPackage = mutableMapOf<String, String>()
 
             val result = BasePostgresIterable(
-                PreparedStatementHolderSupplier(storageResolver.getPlatformReadStorage(), GET_DEVICE_USAGE_IOS_SQL) { ps ->
+                StreamingReadTransaction(
+                    storageResolver.getPlatformReadStorage(), GET_DEVICE_USAGE_IOS_SQL, 1024,
+                    modernSql = MODERN_DEVICE_USAGE_IOS_SQL,
+                    modernBind = { ps ->
+                        ps.setObject(1, studyId)
+                        ps.setString(2, participantId)
+                        ScreenTimeUsageCaptures.bindModernRange(ps, 3, startDateTime, endDateTime)
+                    },
+                ) { ps ->
                     ps.setObject(1, studyId)
                     ps.setString(2, participantId)
                     ps.setObject(3, startDateTime)
@@ -461,7 +450,8 @@ public open class SurveysService(
             storageResolver.getPlatformStorage().connection.use { connection ->
                 AuditedTransactionBuilder<Int>(connection, auditingManager)
                     .transaction {
-                        connection.prepareStatement(getUpdateQuestionnaireSql(update)).use { ps ->
+                        val repository = QuestionnaireRepository(connection, mapper)
+                        connection.prepareStatement(getUpdateQuestionnaireSql(update, repository.activeColumn)).use { ps ->
                             var index = 0
                             ps.setString(++index, update.title)
                             update.description?.let { ps.setString(++index, it) }
@@ -496,16 +486,9 @@ public open class SurveysService(
     @Suppress("TooGenericExceptionCaught")
     override fun getQuestionnaire(studyId: UUID, questionnaireId: UUID): Questionnaire {
         try {
-            val hds = storageResolver.getPlatformStorage()
-            return BasePostgresIterable(
-                PreparedStatementHolderSupplier(hds, GET_QUESTIONNAIRE_SQL) { ps ->
-                    ps.setObject(1, studyId)
-                    ps.setObject(2, questionnaireId)
-                }
-            ) {
-                ResultSetAdapters.questionnaire(it)
-            }.first()
-
+            return storageResolver.getPlatformStorage().connection.use { connection ->
+                QuestionnaireRepository(connection, mapper).list(studyId, questionnaireId).first()
+            }
         } catch (ex: Exception) {
             logger.error("unable to fetch questionnaire: id = $questionnaireId, studyId = $studyId")
             throw ex
@@ -561,12 +544,9 @@ public open class SurveysService(
     @Suppress("TooGenericExceptionCaught")
     override fun getStudyQuestionnaires(studyId: UUID): List<Questionnaire> {
         try {
-            val hds = storageResolver.getPlatformStorage()
-            return BasePostgresIterable(PreparedStatementHolderSupplier(hds, GET_STUDY_QUESTIONNAIRES_SQL) { ps ->
-                ps.setObject(1, studyId)
-            }) {
-                ResultSetAdapters.questionnaire(it)
-            }.toList()
+            return storageResolver.getPlatformStorage().connection.use { connection ->
+                QuestionnaireRepository(connection, mapper).list(studyId)
+            }
         } catch (ex: Exception) {
             logger.error("unable fetching study $studyId questionnaires")
             throw ex
@@ -663,8 +643,7 @@ public open class SurveysService(
                         statement.setObject(1, studyId)
                         statement.executeQuery().use { rows -> buildList { while (rows.next()) add(rows.getString(1)) } }
                     }
-                    FilteredAppsSnapshot(apps.ifEmpty { scheduledTasksManager.systemAppPackageNames.toList() },
-                        StudySnapshotRepository(transaction).settingsRevision(studyId))
+                    FilteredAppsSnapshot(apps, StudySnapshotRepository(transaction).settingsRevision(studyId))
                 }.audit {
                     listOf(AuditableEvent(aclKey = AclKey(studyId), eventType = AuditEventType.GET_FILTERED_APPS,
                         description = "Retrieved list of filtered applications."))

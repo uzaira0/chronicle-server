@@ -1,5 +1,6 @@
 package com.openlattice.chronicle.services.download
 
+import com.openlattice.chronicle.data.FileType
 import com.openlattice.chronicle.study.ParticipantDataType as StudyParticipantDataType
 import java.time.OffsetDateTime
 import java.time.ZoneId
@@ -60,6 +61,7 @@ public interface DataDownloadManager {
 
     public fun getQuestionnaireResponses(
         studyId: UUID,
-        questionnaireId: UUID
+        questionnaireId: UUID,
+        v2Format: FileType? = null,
     ): Iterable<Map<String, Any>>
 }

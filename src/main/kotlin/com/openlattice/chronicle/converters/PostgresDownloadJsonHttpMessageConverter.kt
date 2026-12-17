@@ -1,16 +1,17 @@
 package com.openlattice.chronicle.converters
 
 import com.fasterxml.jackson.databind.ObjectMapper
+import com.openlattice.chronicle.constants.CustomMediaType
 import org.springframework.http.HttpInputMessage
 import org.springframework.http.HttpOutputMessage
 import org.springframework.http.MediaType
 import org.springframework.http.converter.AbstractGenericHttpMessageConverter
 import java.lang.reflect.Type
 
-/** Streams a participant download as one JSON array without holding it in memory. */
+/** The JSON array is also a YAML flow sequence. Only a complete download gets the closing bracket. */
 public class PostgresDownloadJsonHttpMessageConverter(
     private val mapper: ObjectMapper,
-) : AbstractGenericHttpMessageConverter<PostgresDownloadWrapper>(MediaType.APPLICATION_JSON) {
+) : AbstractGenericHttpMessageConverter<PostgresDownloadWrapper>(MediaType.APPLICATION_JSON, CustomMediaType.TEXT_YAML) {
     override fun supports(clazz: Class<*>): Boolean = PostgresDownloadWrapper::class.java.isAssignableFrom(clazz)
 
     override fun canRead(type: Type, contextClass: Class<*>?, mediaType: MediaType?): Boolean = false

@@ -9,9 +9,11 @@ import com.openlattice.chronicle.audit.logWithContext
 import com.openlattice.chronicle.authorization.AclKey
 import com.openlattice.chronicle.authorization.AuthorizationManager
 import com.openlattice.chronicle.authorization.AuthorizingComponent
+import com.openlattice.chronicle.authorization.principals.Principals
 import com.openlattice.chronicle.base.OK
 import com.openlattice.chronicle.ids.IdConstants
 import com.openlattice.chronicle.study.ComplianceViolation
+import com.openlattice.chronicle.study.ParticipantAlertPage
 import com.openlattice.chronicle.study.StudyComplianceManager
 import com.openlattice.chronicle.services.studies.StudyLimitsManager
 import com.openlattice.chronicle.services.studies.StudyService
@@ -25,13 +27,16 @@ import com.openlattice.chronicle.study.StudyLimitsApi.Companion.STUDY_ID
 import com.openlattice.chronicle.study.StudyLimitsApi.Companion.STUDY_ID_PATH
 import jakarta.validation.Valid
 import org.slf4j.LoggerFactory
+import org.springframework.http.HttpStatus
 import org.springframework.http.MediaType
 import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.PathVariable
 import org.springframework.web.bind.annotation.PostMapping
 import org.springframework.web.bind.annotation.RequestBody
 import org.springframework.web.bind.annotation.RequestMapping
+import org.springframework.web.bind.annotation.RequestParam
 import org.springframework.web.bind.annotation.RestController
+import org.springframework.web.server.ResponseStatusException
 import java.util.*
 import jakarta.inject.Inject
 
@@ -89,6 +94,58 @@ public open class StudyComplianceController @Inject constructor(
             additionalData(mapOf("participantCount" to (violations[studyId]?.size ?: 0)))
         }
         return violations
+    }
+
+    @GetMapping(value = [StudyComplianceApi.ALERTS], produces = [MediaType.APPLICATION_JSON_VALUE])
+    override fun getParticipantAlerts(
+        @PathVariable(STUDY_ID) studyId: UUID,
+        @RequestParam("limit", defaultValue = "100") limit: Int,
+        @RequestParam("offset", defaultValue = "0") offset: Int,
+    ): ParticipantAlertPage {
+        ensureReadAccess(AclKey(studyId))
+        studyService.requireStudyId(studyId)
+        val page = studyComplianceManager.getParticipantAlerts(studyId, limit, offset)
+            ?: throw ResponseStatusException(HttpStatus.NOT_FOUND)
+        auditService.logWithContext {
+            action(AuditEventType.PARTICIPANT_DATA_ACCESS)
+            resourceType("ParticipantAlerts")
+            studyId(studyId)
+            success(true)
+            accessedPHI(true)
+            phiFields(listOf("participantId", "lastDataAt", "lastContactAt", "alerts"))
+            additionalData(mapOf("participantCount" to page.participants.size))
+        }
+        return page
+    }
+
+    @PostMapping(value = [StudyComplianceApi.ACKNOWLEDGE], produces = [MediaType.APPLICATION_JSON_VALUE])
+    override fun acknowledgeParticipantAlert(
+        @PathVariable(STUDY_ID) studyId: UUID,
+        @PathVariable("alertId") alertId: UUID,
+    ): OK = updateAlert(studyId, alertId, "acknowledge") {
+        studyComplianceManager.acknowledgeParticipantAlert(studyId, alertId, Principals.getCurrentUser().id)
+    }
+
+    @PostMapping(value = [StudyComplianceApi.CLEAR], produces = [MediaType.APPLICATION_JSON_VALUE])
+    override fun clearParticipantAlert(
+        @PathVariable(STUDY_ID) studyId: UUID,
+        @PathVariable("alertId") alertId: UUID,
+    ): OK = updateAlert(studyId, alertId, "clear") {
+        studyComplianceManager.clearParticipantAlert(studyId, alertId)
+    }
+
+    private fun updateAlert(studyId: UUID, alertId: UUID, operation: String, update: () -> Boolean): OK {
+        ensureWriteAccess(AclKey(studyId))
+        studyService.requireStudyId(studyId)
+        if (!update()) throw ResponseStatusException(HttpStatus.NOT_FOUND)
+        auditService.logWithContext {
+            action(AuditEventType.UPDATE)
+            resourceType("ParticipantAlert")
+            studyId(studyId)
+            success(true)
+            additionalData(mapOf("operation" to operation, "alertId" to alertId.toString()))
+        }
+        return OK()
     }
 
     @PostMapping(

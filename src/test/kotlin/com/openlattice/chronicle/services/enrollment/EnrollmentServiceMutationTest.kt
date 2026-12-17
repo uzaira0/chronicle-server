@@ -34,11 +34,12 @@ import java.util.UUID
  */
 class EnrollmentServiceMutationTest {
     @Test
-    fun `stored ios device omits the user-assigned name`() {
+    fun `stored ios device omits the name and installation identifiers`() {
         val stored = EnrollmentService.serializeForStorage(
-            IOSDevice("Alex's iPhone", "iOS", "iPhone", "iPhone", "17.0", "device-1")
+            IOSDevice("iOS", "iPhone", "iPhone", "17.0", apnDeviceToken = "push-token")
         )
-        assertFalse(stored.contains("Alex"))
+        assertFalse(stored.contains("push-token"))
+        assertFalse(stored.contains("randomDeviceId"))
         assertFalse(stored.contains("\"name\""))
     }
 
@@ -53,7 +54,6 @@ class EnrollmentServiceMutationTest {
     private val participantId = "participant-1"
 
     private fun androidDevice(
-        randomDeviceId: String = "android-device-1",
         fcm: String = "fcm-token"
     ) = AndroidDevice(
         device = "Pixel",
@@ -63,7 +63,6 @@ class EnrollmentServiceMutationTest {
         osVersion = "14",
         sdkVersion = "34",
         product = "shiba",
-        randomDeviceId = randomDeviceId,
         additionalInfo = emptyMap(),
         fcmRegistrationToken = fcm
     )
@@ -72,6 +71,7 @@ class EnrollmentServiceMutationTest {
     private class Wired(val connection: Connection, val ps: PreparedStatement, val rs: ResultSet)
 
     private fun allowReuse(connection: Connection) {
+        com.openlattice.chronicle.services.upload.stubLegacyDatabase(connection)
         val fence: PreparedStatement = mock()
         val rows: ResultSet = mock()
         whenever(rows.next()).doReturn(true)

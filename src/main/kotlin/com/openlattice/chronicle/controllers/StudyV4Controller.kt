@@ -1,6 +1,13 @@
 package com.openlattice.chronicle.controllers
 
 
+import com.fasterxml.jackson.annotation.JsonCreator
+import com.fasterxml.jackson.annotation.JsonInclude
+import com.fasterxml.jackson.databind.JsonNode
+import com.openlattice.chronicle.generated.ChronicleHeaders
+import com.openlattice.chronicle.services.upload.SensorReceipt
+import com.openlattice.chronicle.configuration.MobileApiRequestFilter.Companion.WIRE_BYTES
+import jakarta.servlet.http.HttpServletRequest
 import com.openlattice.chronicle.services.upload.ScreenTimeUsageEnvelope
 import com.codahale.metrics.annotation.Timed
 import com.openlattice.chronicle.base.OK
@@ -20,6 +27,7 @@ import com.openlattice.chronicle.collection.AndroidHealthMetricEvent
 import com.openlattice.chronicle.collection.AndroidConnectivityStateEvent
 import com.openlattice.chronicle.collection.AndroidAppNetworkUsageEvent
 import com.openlattice.chronicle.collection.AndroidDeviceSettingsEvent
+import com.openlattice.chronicle.collection.AndroidReleaseDiagnostics
 import com.openlattice.chronicle.collection.AndroidUploadDiagnosticEvent
 import com.openlattice.chronicle.collection.BatterySample
 import com.openlattice.chronicle.collection.AndroidCollectionAcknowledgment
@@ -51,6 +59,7 @@ import com.openlattice.chronicle.study.StudyApi.Companion.HEALTH_CONNECT_PATH
 import com.openlattice.chronicle.study.StudyApi.Companion.CONNECTIVITY_STATE_PATH
 import com.openlattice.chronicle.study.StudyApi.Companion.APP_NETWORK_USAGE_PATH
 import com.openlattice.chronicle.study.StudyApi.Companion.DEVICE_SETTINGS_PATH
+import com.openlattice.chronicle.study.StudyApi.Companion.RELEASE_DIAGNOSTICS_PATH
 import com.openlattice.chronicle.study.StudyApi.Companion.UPLOAD_DIAGNOSTICS_PATH
 import com.openlattice.chronicle.study.StudyApi.Companion.SCREEN_TIME_PATH
 import com.openlattice.chronicle.study.StudyApi.Companion.SCREEN_STATE_PATH
@@ -78,6 +87,7 @@ import com.openlattice.chronicle.study.StudyApi.Companion.STUDY_ID_PATH
 import com.openlattice.chronicle.study.StudyApi.Companion.V4_CONTROLLER
 import com.openlattice.chronicle.util.ValidParticipantId
 import com.openlattice.chronicle.services.upload.MAX_UPLOAD_ROWS
+import com.openlattice.chronicle.collection.IosUploadDiagnostics
 import com.openlattice.chronicle.services.upload.UploadDiagnosticsUploadService
 import jakarta.inject.Inject
 import jakarta.servlet.http.HttpServletResponse
@@ -180,6 +190,25 @@ public open class StudyV4Controller @Inject constructor() {
         @RequestHeader(CollectionUploadEvidence.DECISION_SEQ_HEADER, required = false) decisionSeq: Long?,
     ): UploadReceipt =
         studyController.uploadAndroidSensorDataReceiptV4(studyId, participantId, sourceRandomDeviceId, data, settingsVersion, decisionSeq)
+
+    @Timed
+    @PostMapping(
+        path = [STUDY_ID_PATH + PARTICIPANT_PATH + PARTICIPANT_ID_PATH + ANDROID_PATH + SENSORS_PATH + RECEIPT_PATH],
+        consumes = ["application/x-protobuf"],
+        produces = [MediaType.APPLICATION_JSON_VALUE],
+    )
+    public fun uploadAndroidSensorBurstsV4(
+        @PathVariable(STUDY_ID) studyId: UUID,
+        @ValidParticipantId @PathVariable(PARTICIPANT_ID) participantId: String,
+        @RequestHeader(RANDOM_DEVICE_ID_HEADER) sourceRandomDeviceId: String,
+        @RequestBody body: ByteArray,
+        @RequestHeader(CollectionUploadEvidence.SETTINGS_VERSION_HEADER) settingsVersion: Int,
+        @RequestHeader(CollectionUploadEvidence.DECISION_SEQ_HEADER) decisionSeq: Long,
+        request: HttpServletRequest,
+    ): SensorReceipt = studyController.uploadAndroidSensorBurstsV4(
+        studyId, participantId, sourceRandomDeviceId, body, settingsVersion, decisionSeq,
+        request.getAttribute(WIRE_BYTES) as? Int ?: body.size,
+    )
 
     @Timed
     @PostMapping(
@@ -362,6 +391,32 @@ public open class StudyV4Controller @Inject constructor() {
 
     @Timed
     @PostMapping(
+        path = [STUDY_ID_PATH + PARTICIPANT_PATH + PARTICIPANT_ID_PATH + ANDROID_PATH + RELEASE_DIAGNOSTICS_PATH],
+        consumes = [MediaType.APPLICATION_JSON_VALUE],
+        produces = [MediaType.APPLICATION_JSON_VALUE],
+    )
+    public fun uploadAndroidReleaseDiagnosticsV4(
+        @PathVariable(STUDY_ID) studyId: UUID,
+        @ValidParticipantId @PathVariable(PARTICIPANT_ID) participantId: String,
+        @RequestHeader(RANDOM_DEVICE_ID_HEADER) sourceRandomDeviceId: String,
+        @RequestBody data: AndroidReleaseDiagnostics,
+    ): UploadReceipt = studyController.uploadAndroidReleaseDiagnostics(studyId, participantId, sourceRandomDeviceId, data)
+
+    @Timed
+    @PostMapping(
+        path = [STUDY_ID_PATH + PARTICIPANT_PATH + PARTICIPANT_ID_PATH + IOS_PATH + UPLOAD_DIAGNOSTICS_PATH],
+        consumes = [MediaType.APPLICATION_JSON_VALUE],
+        produces = [MediaType.APPLICATION_JSON_VALUE],
+    )
+    public fun uploadIosDiagnosticsV4(
+        @PathVariable(STUDY_ID) studyId: UUID,
+        @ValidParticipantId @PathVariable(PARTICIPANT_ID) participantId: String,
+        @RequestHeader(RANDOM_DEVICE_ID_HEADER) sourceRandomDeviceId: String,
+        @RequestBody data: IosUploadDiagnostics,
+    ): UploadReceipt = studyController.uploadIosDiagnostics(studyId, participantId, sourceRandomDeviceId, data)
+
+    @Timed
+    @PostMapping(
         path = [STUDY_ID_PATH + PARTICIPANT_PATH + PARTICIPANT_ID_PATH + ANDROID_PATH + SENSORS_PATH + AVAILABILITY_PATH],
         consumes = [MediaType.APPLICATION_JSON_VALUE],
         produces = [MediaType.APPLICATION_JSON_VALUE],
@@ -406,7 +461,10 @@ public open class StudyV4Controller @Inject constructor() {
         @ValidParticipantId @PathVariable(PARTICIPANT_ID) participantId: String,
         @RequestHeader(RANDOM_DEVICE_ID_HEADER) sourceRandomDeviceId: String,
         @Valid @RequestBody acknowledgment: AndroidCollectionAcknowledgment,
-    ): OK = studyController.reportCollectionAcknowledgmentV4(studyId, participantId, sourceRandomDeviceId, acknowledgment)
+        @RequestHeader(ChronicleHeaders.DECISION_RECEIPT_HEADER, required = false) receipt: String? = null,
+    ): DecisionReply = studyController.recordCollectionAcknowledgment(
+        studyId, participantId, sourceRandomDeviceId, acknowledgment, receipt == "v1",
+    )
 
     @Timed
     @PostMapping(
@@ -419,7 +477,42 @@ public open class StudyV4Controller @Inject constructor() {
         @ValidParticipantId @PathVariable(PARTICIPANT_ID) participantId: String,
         @RequestHeader(RANDOM_DEVICE_ID_HEADER) sourceRandomDeviceId: String,
         @Valid @RequestBody acknowledgment: IosCollectionAcknowledgment,
-    ): OK = studyController.reportCollectionAcknowledgmentIosV4(studyId, participantId, sourceRandomDeviceId, acknowledgment)
+        @RequestHeader(ChronicleHeaders.DECISION_RECEIPT_HEADER, required = false) receipt: String? = null,
+    ): DecisionReply = studyController.recordCollectionAcknowledgment(
+        studyId, participantId, sourceRandomDeviceId, acknowledgment, receipt == "v1",
+    )
+
+    @Timed
+    @PostMapping(
+        path = [STUDY_ID_PATH + PARTICIPANT_PATH + PARTICIPANT_ID_PATH + ANDROID_PATH + COLLECTION_ACK_PATH],
+        headers = [ChronicleHeaders.DECISION_RECEIPT_HEADER + "=restore-v1"],
+        consumes = [MediaType.APPLICATION_JSON_VALUE],
+        produces = [MediaType.APPLICATION_JSON_VALUE],
+    )
+    public fun restoreAndroidDecisionV4(
+        @PathVariable(STUDY_ID) studyId: UUID,
+        @ValidParticipantId @PathVariable(PARTICIPANT_ID) participantId: String,
+        @RequestHeader(RANDOM_DEVICE_ID_HEADER) sourceRandomDeviceId: String,
+        @RequestBody proof: DecisionRestore,
+    ): DecisionReply = studyController.restoreCollectionDecision(
+        studyId, participantId, sourceRandomDeviceId, CollectionPlatform.android, proof,
+    )
+
+    @Timed
+    @PostMapping(
+        path = [STUDY_ID_PATH + PARTICIPANT_PATH + PARTICIPANT_ID_PATH + IOS_PATH + COLLECTION_ACK_PATH],
+        headers = [ChronicleHeaders.DECISION_RECEIPT_HEADER + "=restore-v1"],
+        consumes = [MediaType.APPLICATION_JSON_VALUE],
+        produces = [MediaType.APPLICATION_JSON_VALUE],
+    )
+    public fun restoreIosDecisionV4(
+        @PathVariable(STUDY_ID) studyId: UUID,
+        @ValidParticipantId @PathVariable(PARTICIPANT_ID) participantId: String,
+        @RequestHeader(RANDOM_DEVICE_ID_HEADER) sourceRandomDeviceId: String,
+        @RequestBody proof: DecisionRestore,
+    ): DecisionReply = studyController.restoreCollectionDecision(
+        studyId, participantId, sourceRandomDeviceId, CollectionPlatform.ios, proof,
+    )
 
     // One route per iOS source; each accepts only its source's record and checks consent for that source alone.
 
@@ -489,6 +582,23 @@ public open class StudyV4Controller @Inject constructor() {
 
     @Timed
     @PostMapping(
+        path = [STUDY_ID_PATH + PARTICIPANT_PATH + PARTICIPANT_ID_PATH + IOS_PATH + BATTERY_PATH],
+        consumes = ["application/x-protobuf"],
+        produces = [MediaType.APPLICATION_JSON_VALUE],
+    )
+    public fun uploadIosBatteryProtobufV4(
+        @PathVariable(STUDY_ID) studyId: UUID,
+        @ValidParticipantId @PathVariable(PARTICIPANT_ID) participantId: String,
+        @RequestHeader(RANDOM_DEVICE_ID_HEADER) sourceRandomDeviceId: String,
+        @RequestBody(required = false) body: ByteArray?,
+        @RequestHeader(CollectionUploadEvidence.SETTINGS_VERSION_HEADER, required = false) settingsVersion: Int?,
+        @RequestHeader(CollectionUploadEvidence.DECISION_SEQ_HEADER, required = false) decisionSeq: Long?,
+    ): UploadReceipt = studyController.uploadIosBatteryProtobufV4(
+        studyId, participantId, sourceRandomDeviceId, body, settingsVersion, decisionSeq,
+    )
+
+    @Timed
+    @PostMapping(
         path = [STUDY_ID_PATH + PARTICIPANT_PATH + PARTICIPANT_ID_PATH + IOS_PATH + NETWORK_PATH_PATH],
         consumes = [MediaType.APPLICATION_JSON_VALUE],
         produces = [MediaType.APPLICATION_JSON_VALUE],
@@ -535,4 +645,37 @@ public open class StudyV4Controller @Inject constructor() {
     ): UploadReceipt =
         studyController.uploadIosUserIdentificationV4(studyId, participantId, sourceRandomDeviceId, data, settingsVersion, decisionSeq)
 
+}
+
+@JsonInclude(JsonInclude.Include.NON_NULL)
+public class DecisionReply(
+    public val msg: String,
+    public val settingsVersion: Int? = null,
+    public val decisionSeq: Long? = null,
+    public val receipt: String? = null,
+    /** Retry the matching held sequence through normal upload authorization. Never an upload or backup receipt. */
+    public val retryReceiptSha256: String? = null,
+)
+
+// Deliberately omit a generated toString containing the participant's proof.
+public class DecisionRestore(
+    public val settingsVersion: Int,
+    public val decisionSeq: Long,
+    public val receipt: String,
+) {
+    public companion object {
+        // Jackson's ordinary integer binding can truncate a fractional citation.
+        @JvmStatic
+        @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
+        public fun fromJson(body: JsonNode): DecisionRestore {
+            require(body.isObject && body.size() == 3)
+            val version = body.path("settingsVersion")
+            val sequence = body.path("decisionSeq")
+            val token = body.path("receipt")
+            require(version.isIntegralNumber && version.canConvertToInt() && version.intValue() > 0)
+            require(sequence.isIntegralNumber && sequence.canConvertToLong() && sequence.longValue() > 0)
+            require(token.isTextual)
+            return DecisionRestore(version.intValue(), sequence.longValue(), token.textValue())
+        }
+    }
 }

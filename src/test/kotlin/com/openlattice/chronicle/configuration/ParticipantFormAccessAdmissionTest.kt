@@ -1,5 +1,6 @@
 package com.openlattice.chronicle.configuration
 
+import com.openlattice.chronicle.services.studies.CollectionHistoryIncomplete
 import com.openlattice.chronicle.auditing.AuditingManager
 import com.openlattice.chronicle.services.participantaccess.ParticipantSessionSecrets
 import com.openlattice.chronicle.storage.StorageResolver
@@ -41,6 +42,15 @@ class ParticipantFormAccessAdmissionTest {
         whenever(connection.autoCommit).thenReturn(true)
         whenever(connection.prepareStatement(any())).thenReturn(statement)
         whenever(statement.executeQuery()).thenReturn(rows)
+    }
+
+    @Test
+    fun incompleteHistoryCannotBypassPreAuthenticationLimits() {
+        doThrow(CollectionHistoryIncomplete()).whenever(statement).executeQuery()
+        assertFalse(service.isAdmittedSession(ParticipantSessionSecrets.generateToken(), null, false))
+        verify(connection).rollback()
+        verify(connection).close()
+        verifyNoInteractions(audit)
     }
 
     @Test

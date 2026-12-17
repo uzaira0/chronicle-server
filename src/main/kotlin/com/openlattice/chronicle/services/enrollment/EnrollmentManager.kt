@@ -36,7 +36,7 @@ public interface EnrollmentManager {
     public fun getDeviceParticipationStatus(studyId: UUID, participantId: String): ParticipationStatus
 
     /** [getDeviceParticipationStatus] for the phone's status poll: also the capture windows and the server's clock. */
-    public fun getDeviceCollectionStatus(studyId: UUID, participantId: String): MobileParticipationStatus
+    public fun getDeviceCollectionStatus(studyId: UUID, participantId: String, keyId: UUID): MobileParticipationStatus
     public fun getStudyParticipants(studyId: UUID): Set<Participant>
     public fun studyExists(studyId: UUID): Boolean
     public fun getOrganizationIdForStudy(studyId: UUID): UUID

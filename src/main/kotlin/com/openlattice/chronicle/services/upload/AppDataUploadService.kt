@@ -38,6 +38,7 @@ import com.openlattice.chronicle.storage.DeletionStudyFence
 import com.openlattice.chronicle.storage.ErasedUsageEventFilter
 import com.openlattice.chronicle.storage.PinnedPlatformConnection
 import com.openlattice.chronicle.storage.ParticipantPurgeCutoff
+import com.openlattice.chronicle.storage.StorageLayout
 import com.openlattice.chronicle.storage.DeletionTableLockOrder
 import com.openlattice.chronicle.storage.zdtFromAndroidColumns
 import com.openlattice.chronicle.util.LogSanitizer
@@ -108,7 +109,7 @@ public open class AppDataUploadService(
                 user = event.user.postgresText(), applicationLabel = event.applicationLabel.postgresText())
         }
         normalizedData.forEach { event ->
-            requireUploadRow(listOf(event.timezone, event.participantId).filterNotNull().none { '\u0000' in it }) {
+            requireUploadRow('\u0000' !in event.timezone) {
                 "Upload text contains an unsupported character"
             }
             // A zone id this server's time-zone data does not know (a newer phone's) is stored as given.
@@ -244,6 +245,7 @@ public open class AppDataUploadService(
         val platformStorage = storageResolver.getPlatformStorage()
         storageResolver.requireDefaultDeletionStorageColocated()
         platformStorage.connection.use { platform ->
+            if (StorageLayout.isModern(platform)) return 0
             platform.withTransaction {
                 PinnedPlatformConnection.committing(platformStorage, platform) {
                 val fencedStudies = DeletionTableLockOrder.lockDrain(platform, "chronicle_usage_events", MOVE_BATCH_SIZE)
@@ -310,8 +312,6 @@ public open class AppDataUploadService(
     private fun mapToStorageModel(data: List<ChronicleUsageEvent>): Sequence<Map<String, UsageEventColumn>> {
         return data.asSequence().map { usageEvent ->
             mapOf(
-//                getUsageEventColumn(STUDY_ID) { usageEvent.studyId },
-//                getUsageEventColumn(PARTICIPANT_ID) { usageEvent.participantId },
                 getUsageEventColumn(APP_PACKAGE_NAME) { usageEvent.appPackageName },
                 getUsageEventColumn(ACTIVITY_CLASS) { usageEvent.activityClass },
                 getUsageEventColumn(INTERACTION_TYPE) { usageEvent.interactionType },
@@ -327,6 +327,10 @@ public open class AppDataUploadService(
         }
     }
 
+
+    internal fun recordUsageStats(studyId: UUID, participantId: String, events: List<ChronicleUsageEvent>) {
+        if (events.isNotEmpty()) updateParticipantStats(mapToStorageModel(events).toList(), studyId, participantId, OffsetDateTime.now())
+    }
 
     private fun updateParticipantStats(
         data: List<Map<String, UsageEventColumn>>,

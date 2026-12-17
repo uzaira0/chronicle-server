@@ -18,7 +18,7 @@ class ParticipantStatsMergeTest {
     companion object {
         @ClassRule
         @JvmField
-        val postgres = ChronicleContractTestSchema.prodPostgresContainer("participant_stats_merge")
+        val postgres = ChronicleContractTestSchema.legacyPostgresContainer("participant_stats_merge")
 
         @BeforeClass
         @JvmStatic

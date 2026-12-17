@@ -1,17 +1,25 @@
 package com.openlattice.chronicle.services.studies
 
+import com.geekbeast.mappers.mappers.ObjectMappers
 import com.openlattice.chronicle.collection.IosCollectionSection
+import com.openlattice.chronicle.collection.IosCollectionSource
+import com.openlattice.chronicle.collection.IosSourceSetting
 import com.openlattice.chronicle.collection.AndroidCollectionSection
 import com.openlattice.chronicle.collection.CollectionSettings
 import com.openlattice.chronicle.collection.AndroidSourceSetting
 import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.CollectionCadence
+import com.openlattice.chronicle.services.upload.BurstEntry
+import com.openlattice.chronicle.services.upload.DiscardedBurst
+import com.openlattice.chronicle.services.upload.burstReceipt
 import com.openlattice.chronicle.storage.RecordedCollectionDecision
 import com.openlattice.chronicle.storage.CollectionDecisionHistory
 import com.openlattice.chronicle.collection.CollectionPlatform
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import java.util.UUID
 import org.junit.Test
 
 class CollectionHaltGateTest {
@@ -23,7 +31,7 @@ class CollectionHaltGateTest {
 
     /** Each source's decision in force at [seq], read by the repository's own history type. */
     private fun List<RecordedCollectionDecision>.current(seq: Long? = null) =
-        CollectionDecisionHistory(CollectionPlatform.android, this).current(seq)
+        CollectionDecisionHistory(CollectionPlatform.android, this, emptyMap()).current(seq)
 
     @Test
     fun `uploaded optional module must be enabled and accepted at its current policy`() {
@@ -346,6 +354,105 @@ class CollectionHaltGateTest {
         val modules = setOf(moduleId, AndroidCollectionSource.USAGE_EVENTS)
         assertEquals(modules, collectionUploadAuthorization(settings, listOf(settings), ANDROID, history.current(1), modules).acceptedSources)
         assertEquals(modules, collectionUploadAuthorization(settings, listOf(settings), ANDROID, history.current(2), modules).discardedSources)
+    }
+
+    @Test
+    fun `fresh discard requires an explicit optional decline under the cited capture evidence`() {
+        val settings = setting(1, enabled = true, required = false)
+        val request = CollectionUploadRequest(UUID.randomUUID(), "participant", UUID.randomUUID(), 1, 1L, UUID.randomUUID())
+        val history = CollectionDecisionHistory(CollectionPlatform.android,
+            listOf(RecordedCollectionDecision(moduleId, declined(1), 1L),
+                RecordedCollectionDecision(moduleId, accepted(1), 2L)), mapOf(1L to 1, 2L to 1))
+        val denied = collectionUploadAuthorization(settings, listOf(settings), ANDROID, history.current(1L), setOf(moduleId))
+        val id = UUID.randomUUID()
+        val proof = denied.proveDiscards(request, settings, listOf(settings), history)
+        val row = proof.receipt(emptySet(), setOf(id)).discarded.single()
+        assertEquals(id, row.id)
+        assertEquals("NOT_CONSENTED", row.reason)
+        assertTrue(denied.receipt(emptySet(), setOf(id)).discarded.isEmpty())
+        listOf(request.copy(apiKeyId = null), request.copy(settingsVersion = null), request.copy(settingsVersion = 2),
+            request.copy(decisionSeq = null), request.copy(decisionSeq = 2L), request.copy(decisionSeq = 3L)).forEach {
+            assertThrows(CollectionDecisionPendingException::class.java) { denied.proveDiscards(it, settings, listOf(settings), history) }
+        }
+        listOf(history.copy(decisions = emptyList()), history.copy(platform = CollectionPlatform.ios),
+            history.copy(acknowledgedVersions = mapOf(1L to 2)),
+            history.copy(decisions = listOf(RecordedCollectionDecision(moduleId, unavailable(1), 1L)))).forEach {
+            assertThrows(CollectionDecisionPendingException::class.java) { denied.proveDiscards(request, settings, listOf(settings), it) }
+        }
+        val disabled = setting(2, enabled = false, required = false)
+        val reenabled = setting(3, enabled = true, required = false)
+        val carried = history.copy(decisions = history.decisions.take(1), acknowledgedVersions = mapOf(1L to 1, 2L to 3))
+        val later = request.copy(settingsVersion = 3, decisionSeq = 2L)
+        for (ledger in listOf(listOf(settings, disabled, reenabled), listOf(settings, reenabled))) {
+            assertThrows(CollectionDecisionPendingException::class.java) { denied.proveDiscards(later, reenabled, ledger, carried) }
+        }
+        val required = setting(1, enabled = true, required = true)
+        assertThrows(CollectionDecisionPendingException::class.java) { denied.proveDiscards(request, required, listOf(required), history) }
+    }
+
+    @Test
+    fun `fresh iOS receipt preserves the capture revision and names the proved refusal once`() {
+        val source = IosCollectionSource.BATTERY
+        val settings = CollectionSettings(AndroidCollectionSection(),
+            IosCollectionSection(mapOf(source to IosSourceSetting(enabled = true))), settingsVersion = 2)
+        val history = CollectionDecisionHistory(CollectionPlatform.ios,
+            listOf(RecordedCollectionDecision(source, declined(1), 1L)), mapOf(1L to 1, 2L to 2))
+        val request = CollectionUploadRequest(UUID.randomUUID(), "participant", UUID.randomUUID(), 2, 2L, UUID.randomUUID())
+        val ledger = listOf(settings.copy(settingsVersion = 1), settings)
+        val consent = collectionUploadAuthorization(settings, ledger, history.platforms, history.current(2L), setOf(source))
+        val id = UUID.randomUUID()
+        val receipt = consent.proveDiscards(request, settings, ledger, history).receipt(emptySet(), setOf(id))
+        val mapper = ObjectMappers.newJsonMapper()
+        val wire = mapper.readTree(mapper.writeValueAsBytes(receipt))
+        assertEquals(2, wire["settingsVersion"].intValue())
+        assertEquals(0, wire["acceptedIds"].size())
+        assertEquals(id.toString(), wire["discardedIds"].single().asText())
+        val refused = wire["discarded"].single()
+        assertEquals(id.toString(), refused["id"].asText())
+        assertEquals("NOT_CONSENTED", refused["reason"].asText())
+    }
+
+    @Test
+    fun `a settings only edit carries the last Android decision into a mixed capture`() {
+        val lifecycle = AndroidCollectionSource.DEVICE_LIFECYCLE
+        val sources = setOf(moduleId, lifecycle)
+        val first = CollectionSettings(AndroidCollectionSection(sources.associateWith { AndroidSourceSetting(enabled = true) }),
+            IosCollectionSection(), settingsVersion = 1)
+        val second = first.copy(settingsVersion = 2)
+        val ledger = listOf(first, second)
+        val history = CollectionDecisionHistory(CollectionPlatform.android, listOf(
+            RecordedCollectionDecision(moduleId, declined(1), 1L), RecordedCollectionDecision(lifecycle, accepted(1), 1L),
+        ), mapOf(1L to 1))
+        val request = CollectionUploadRequest(UUID.randomUUID(), "participant", UUID.randomUUID(), 2, 1L, UUID.randomUUID())
+        val result = collectionUploadAuthorization(second, ledger, ANDROID, history.current(1L), sources)
+        val proof = result.proveDiscards(request, second, ledger, history)
+        assertEquals(setOf(lifecycle), proof.acceptedSources)
+        assertEquals(setOf(moduleId), proof.discardedSources)
+        val batteryId = UUID.randomUUID()
+        val receipt = proof.receipt(setOf(UUID.randomUUID()), setOf(batteryId))
+        assertEquals(2, receipt.settingsVersion)
+        assertEquals(batteryId, receipt.discarded.single().id)
+        assertEquals("NOT_CONSENTED", receipt.discarded.single().reason)
+        assertThrows(CollectionDecisionPendingException::class.java) { result.proveDiscards(request, second, listOf(second), history) }
+    }
+
+    @Test
+    fun `burst decision sequence appears only for proved discards`() {
+        val sensor = AndroidCollectionSource.SENSOR_ACCELEROMETER
+        val settings = setting(1, sensor, enabled = true, required = false)
+        val request = CollectionUploadRequest(UUID.randomUUID(), "participant", UUID.randomUUID(), 1, 1L, UUID.randomUUID())
+        val history = CollectionDecisionHistory(CollectionPlatform.android,
+            listOf(RecordedCollectionDecision(sensor, declined(1), 1L)), mapOf(1L to 1))
+        val result = collectionUploadAuthorization(settings, listOf(settings), ANDROID, history.current(), setOf(sensor))
+        val discarded = listOf(DiscardedBurst(sensor.id, 42L, "NOT_CONSENTED"))
+        assertThrows(IllegalStateException::class.java) { result.burstReceipt(emptyList(), discarded) }
+        val mapper = ObjectMappers.newJsonMapper()
+        val proof = result.proveDiscards(request, settings, listOf(settings), history)
+        val wire = mapper.readTree(mapper.writeValueAsBytes(proof.burstReceipt(emptyList(), discarded)))
+        assertEquals(1L, wire["decisionSeq"].longValue())
+        assertEquals(42L, wire["discarded"].single()["captureSeq"].longValue())
+        val accepted = proof.burstReceipt(listOf(BurstEntry(sensor.id, 43L, 0)), emptyList())
+        assertFalse(mapper.readTree(mapper.writeValueAsBytes(accepted)).has("decisionSeq"))
     }
 
     private fun accepted(version: Int) = IssuedCollectionDecision(

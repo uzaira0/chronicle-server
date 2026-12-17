@@ -139,7 +139,7 @@ public class AuditEntryBuilder {
         // An unauthenticated caller is the anonymous role; the request columns say where it came from.
         val principal = if (AuditRequestContext.isAuthenticated()) Principals.getCurrentSecurablePrincipal() else null
         val data = AuditService.sanitizeAdditionalData(additionalData) + listOfNotNull(
-            "success" to succeeded,
+            if (action == AuditEventType.DOWNLOAD_STARTED) null else "success" to succeeded,
             "accessedPHI" to accessedPHI,
             phiFields.takeIf { it.isNotEmpty() }?.let { "phiFields" to it.toList() },
             resourceId?.let { "resourceId" to it.toString() },

@@ -95,6 +95,7 @@ class PoolBorrowRegressionTest {
     @Test
     fun `event writer joins an aliased platform transaction`() {
         val slot = SingleSlot()
+        com.openlattice.chronicle.services.upload.stubLegacyDatabase(slot.connection)
         val prepared = mock<PreparedStatement>()
         val statement = mock<Statement>()
         val permitted = mock<java.sql.ResultSet>()

@@ -22,7 +22,7 @@ class IosScreenTimeHourTotalsTest {
     companion object {
         @ClassRule
         @JvmField
-        val postgres = ChronicleContractTestSchema.prodPostgresContainer("ios_screen_time_hour_totals")
+        val postgres = ChronicleContractTestSchema.legacyPostgresContainer("ios_screen_time_hour_totals")
 
         @BeforeClass
         @JvmStatic

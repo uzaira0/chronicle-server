@@ -16,6 +16,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode
 import com.openlattice.chronicle.android.AndroidDeviceSensorAvailability
 import com.openlattice.chronicle.android.AndroidSensorType
 import com.openlattice.chronicle.android.InteractionPointerCaptureCapability
+import com.openlattice.chronicle.android.StudySensorAvailability
 import com.openlattice.chronicle.client.updateParticipationStatusAsRead
 import com.openlattice.chronicle.collection.ConsentTrigger
 import com.openlattice.chronicle.data.ParticipationStatus
@@ -50,7 +51,7 @@ private fun beginEnrollment(title: String): UsageEnrollmentFixture {
     prepareUsageFixture(clientUser1, studyId)
     val participant = TestDataFactory.participant(ParticipationStatus.ENROLLED)
     clientUser1.studyApi.registerParticipant(studyId, participant)
-    return beginUsageEnrollmentFixture(studyId, participant.participantId, TestDataFactory.androidDevice())
+    return beginUsageEnrollmentFixture(studyId, participant.participantId)
 }
 
 private fun devicePost(
@@ -167,7 +168,7 @@ class PendingEnrollmentReplyContractTest : ChronicleServerTests() {
         val enrollment = beginEnrollment("Pending enrollment listing and cancellation")
         val studyId = enrollment.replay.studyId
         val participantId = enrollment.replay.participantId
-        val sibling = beginUsageEnrollmentFixture(studyId, participantId, TestDataFactory.androidDevice())
+        val sibling = beginUsageEnrollmentFixture(studyId, participantId)
         assertEquals(listOf(participantId), pendingEnrollments(studyId))
 
         // The first acknowledgment completes one device and keeps the other attempt pending.
@@ -319,7 +320,7 @@ class DeviceUploadWriteFailureContractTest : ChronicleServerTests() {
                 .associateWith { AndroidSourceSetting.defaultFor(it).withEnabled(true) })))
         val participant = TestDataFactory.participant(ParticipationStatus.ENROLLED)
         clientUser1.studyApi.registerParticipant(studyId, participant)
-        val enrollment = beginUsageEnrollmentFixture(studyId, participant.participantId, TestDataFactory.androidDevice())
+        val enrollment = beginUsageEnrollmentFixture(studyId, participant.participantId)
         if (acknowledge) acknowledgeUsageFixture(enrollment)
         return Device(enrollment)
     }
@@ -455,7 +456,7 @@ class DeviceUploadWriteFailureContractTest : ChronicleServerTests() {
     fun aFullAvailabilitySnapshotReplacesTheDeviceRowAtTheServersReceiptTime() {
         val device = enrolledDevice("Availability snapshot")
         fun stored() = clientUser1.studyApi.getStudySensorAvailability(device.studyId).single()
-        fun report(availability: AndroidDeviceSensorAvailability): Pair<AndroidDeviceSensorAvailability, ClosedRange<Instant>> {
+        fun report(availability: AndroidDeviceSensorAvailability): Pair<StudySensorAvailability, ClosedRange<Instant>> {
             val before = databaseNow()
             val response = devicePost(device.enrollment, AVAILABILITY, mapper.writeValueAsString(availability))
             assertEquals(response.body(), 200, response.statusCode())
@@ -473,7 +474,7 @@ class DeviceUploadWriteFailureContractTest : ChronicleServerTests() {
         val deviceId = com.openlattice.chronicle.UsageEnrollmentFixtures.enrolledDeviceId(device.enrollment)
         for (sent in listOf(full, replacement)) {
             val (row, window) = report(sent)
-            assertEquals(sent.copy(participantId = device.participantId, randomDeviceId = deviceId, reportedAt = null),
+            assertEquals(StudySensorAvailability(device.participantId, deviceId, sent.copy(reportedAt = null)),
                 row.copy(reportedAt = null))
             assertTrue("receipt ${row.reportedAt} within $window", checkNotNull(row.reportedAt).toInstant() in window)
         }

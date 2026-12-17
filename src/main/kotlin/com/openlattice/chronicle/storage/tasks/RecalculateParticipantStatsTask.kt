@@ -11,8 +11,10 @@ import com.openlattice.chronicle.mapstores.stats.ParticipantKey
 import com.openlattice.chronicle.participants.ParticipantStats
 import com.openlattice.chronicle.postgres.ResultSetAdapters
 import com.openlattice.chronicle.services.studies.StudyManager
+import com.openlattice.chronicle.storage.ChroniclePostgresTables.Companion.IOS_SCREEN_TIME_USAGE
 import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.PARTICIPANT_ID
 import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.STUDY_ID
+import com.openlattice.chronicle.storage.PostgresEventTables.Companion.CHRONICLE_USAGE_EVENTS
 import com.openlattice.chronicle.storage.PostgresEventTables.Companion.participantStatsAndroidPostgresSql
 import com.openlattice.chronicle.storage.ScreenTimeUsageCaptures
 import com.openlattice.chronicle.storage.rls.RLSRequestContext
@@ -86,7 +88,11 @@ public open class RecalculateParticipantStatsTask : HazelcastFixedRateTask<Recal
         hds: HikariDataSource,
         statType: ParticipantStat
     ) {
-        val sql = getParticipantStatsSql(statType)
+        val (sql, table) = when (statType) {
+            ParticipantStat.Ios -> ScreenTimeUsageCaptures.CAPTURE_DAYS_SQL to IOS_SCREEN_TIME_USAGE.name
+            ParticipantStat.Android -> participantStatsAndroidPostgresSql to CHRONICLE_USAGE_EVENTS.name
+        }
+        val modernSql = sql.replace("FROM $table", "FROM public.export_$table")
         studyIds.asSequence().forEach { studyId ->
             logger.info("Recalculating participant stats for study $studyId")
             BasePostgresIterable(
@@ -94,6 +100,7 @@ public open class RecalculateParticipantStatsTask : HazelcastFixedRateTask<Recal
                     hds,
                     sql,
                     fetchSize = 65536,
+                    modernSql = modernSql,
                 ) {
                     it.setString(1, studyId.toString())
                 }
@@ -122,16 +129,6 @@ public open class RecalculateParticipantStatsTask : HazelcastFixedRateTask<Recal
                     )
                 }
 
-        }
-    }
-
-    private fun getParticipantStatsSql(
-        statType: ParticipantStat
-    ): String {
-        return when (statType) {
-            ParticipantStat.Ios -> ScreenTimeUsageCaptures.CAPTURE_DAYS_SQL
-
-            ParticipantStat.Android -> participantStatsAndroidPostgresSql
         }
     }
 }

@@ -442,7 +442,36 @@ afterEvaluate {
 ext.odata_version = '4.2.0'
 ext.chronicle_api_version = '0.0.17'
 
+// Compile the wire schema with the same pinned release as the runtime.
+def protoSystem = System.getProperty("os.name").startsWith("Mac") ? "osx" : "linux"
+def protoCpu = System.getProperty("os.arch") in ["arm64", "aarch64"] ? "aarch_64" : "x86_64"
+def protoPlatform = "${protoSystem}-${protoCpu}"
+configurations.create("sensorProtoc") {
+    canBeConsumed = false
+    transitive = false
+}
+def uploadProtos = ["src/main/proto/sensor_upload.proto", "src/main/proto/ios_battery_upload.proto"]
+def burstJava = layout.buildDirectory.dir("generated/sources/sensor/java")
+def generateBursts = tasks.register("generateSensorBursts", Exec) {
+    inputs.files(configurations.sensorProtoc)
+    inputs.files(uploadProtos)
+    outputs.dir(burstJava)
+    doFirst {
+        def compiler = new File(temporaryDir, "protoc")
+        java.nio.file.Files.copy(configurations.sensorProtoc.singleFile.toPath(), compiler.toPath(),
+            java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        if (!compiler.setExecutable(true, true)) throw new GradleException("Cannot execute protoc")
+        def destination = burstJava.get().asFile
+        destination.mkdirs()
+        commandLine compiler, "--proto_path=src/main/proto", "--java_out=${destination}", *uploadProtos
+    }
+}
+sourceSets.main.java.srcDir(generateBursts)
+tasks.named("compileKotlin").configure { dependsOn(generateBursts) }
+
 dependencies {
+    sensorProtoc "com.google.protobuf:protoc:3.25.5:${protoPlatform}@exe"
+    implementation "com.google.protobuf:protobuf-java:3.25.5"
     implementation "org.eclipse.jetty.ee11:jetty-ee11-servlet:${jetty_version}"
     //Spotbugs related
     spotbugsPlugins "com.h3xstream.findsecbugs:findsecbugs-plugin:${findsecbugs_version}"
@@ -568,6 +597,44 @@ jar {
 startScripts {
     classpath = files(jar.archiveFile.get().asFile) + classpath.filter { it.getName().startsWith("rhizome") && !it.getName().contains("client") }
 }
+
+// Build for the local JVM, or take the target-platform library built by Docker.
+def prebuiltSensor = providers.gradleProperty('sensorCodecLibrary')
+def sensorName = System.mapLibraryName('chronicle_sensor')
+def sensorLibrary = file(prebuiltSensor.getOrElse("sensor-codec/target/release/${sensorName}"))
+if (prebuiltSensor.present && (!sensorLibrary.isFile() || !sensorLibrary.length() || sensorLibrary.name != sensorName)) {
+    throw new GradleException("sensorCodecLibrary must point to a nonempty ${sensorName}: ${sensorLibrary}")
+}
+def buildSensorCodec = tasks.register('buildSensorCodec', Exec) {
+    onlyIf { !prebuiltSensor.present }
+    workingDir 'sensor-codec'
+    inputs.files('sensor-codec/Cargo.toml', 'sensor-codec/Cargo.lock', fileTree('sensor-codec/src'))
+    outputs.file(sensorLibrary)
+    commandLine 'cargo', 'build', '--locked', '--release', '--target-dir', 'target'
+    if (gradle.startParameter.offline) args '--offline'
+}
+
+distributions.main.contents {
+    from(files(sensorLibrary).builtBy(buildSensorCodec)) { into 'lib' }
+}
+tasks.withType(Test).configureEach {
+    dependsOn buildSensorCodec
+    inputs.file(sensorLibrary)
+    systemProperty 'chronicle.sensor.library', sensorLibrary.absolutePath
+}
+tasks.named('run') {
+    dependsOn buildSensorCodec
+    systemProperty 'chronicle.sensor.library', sensorLibrary.absolutePath
+}
+
+def checkSensorCodec = tasks.register('checkSensorCodec', JavaExec) {
+    group = 'verification'
+    dependsOn installDist
+    classpath = fileTree(installDist.destinationDir) { include 'lib/*.jar' }
+    mainClass = 'com.openlattice.chronicle.storage.SensorCodecCheck'
+    jvmArgs '--enable-native-access=ALL-UNNAMED'
+}
+check.dependsOn checkSensorCodec
 
 // The restore command and the backend consume one continuity SQL contract.
 tasks.named('processResources') {

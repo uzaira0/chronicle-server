@@ -5,6 +5,7 @@ import org.junit.Assert.assertThrows
 import java.util.Optional
 import com.fasterxml.jackson.databind.node.ObjectNode
 import com.geekbeast.mappers.mappers.ObjectMappers
+import com.openlattice.chronicle.UsageEnrollmentFixtures.EnrollmentDevice
 import com.openlattice.chronicle.ChronicleServerTests
 import com.openlattice.chronicle.UsageEnrollmentFixtures.enrollUsageFixture
 import com.openlattice.chronicle.UsageEnrollmentFixtures.prepareUsageFixture
@@ -56,7 +57,7 @@ class QuestionnaireTests : ChronicleServerTests() {
         prepareUsageFixture(chronicleClient, studyId)
         val participant = TestDataFactory.participant(ParticipationStatus.ENROLLED)
         chronicleClient.studyApi.registerParticipant(studyId, participant)
-        val device = TestDataFactory.androidDevice()
+        val device = EnrollmentDevice()
         val sourceRandomDeviceId = device.randomDeviceId
         val deviceKey = enrollUsageFixture(studyId, participant.participantId, device).replay.proposedApiKey
         val mapper = ObjectMappers.getJsonMapper()

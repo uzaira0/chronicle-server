@@ -2,6 +2,7 @@ package com.openlattice.chronicle.services.delete
 
 import com.zaxxer.hikari.HikariDataSource
 import com.openlattice.chronicle.storage.PinnedPlatformConnection
+import com.openlattice.chronicle.storage.StorageLayout
 import java.sql.Connection
 import java.time.OffsetDateTime
 import java.util.UUID
@@ -9,6 +10,7 @@ import java.util.UUID
 private const val RECOVERY_SCHEMA = "chronicle_restore_continuity"
 
 internal data class RestoreContinuityCheckpoint(
+    val contractVersion: Int,
     val checkpointId: UUID,
     val sourceSchemaVersion: String,
     val checkpointSha256: String,
@@ -69,7 +71,7 @@ public class RestoreCheckpointRepository(
         connection.createStatement().use { statement ->
             statement.executeQuery(checkpointDigestSql).use { resultSet ->
                 check(resultSet.next()) { "Unable to calculate restore continuity checkpoint digest" }
-                resultSet.getString(1)
+                checkNotNull(resultSet.getString(1)) { "Invalid checkpoint authority shape" }
             }
         }
 
@@ -92,12 +94,35 @@ public class RestoreCheckpointRepository(
         check(computeCheckpointSha256(connection) == checkpoint.checkpointSha256) {
             "Restore continuity checkpoint digest does not match its protected tables"
         }
+        if (checkpoint.contractVersion != RestoreContinuityReconciler.LEGACY_CONTRACT_VERSION) {
+            requireReceiptProjection(connection)
+        }
         connection.createStatement().use { it.execute(tokenKeyContinuitySql) }
         return checkpoint
     }
 
-    internal fun requireCurrentContract(version: Int) {
-        check(version == contractVersion) { "Unsupported restore continuity checkpoint contract" }
+    /** jsonb_populate_record ignores unknown fields. Refuse to discard a proof before replaying any authority. */
+    private fun requireReceiptProjection(connection: Connection) {
+        val query = """
+            WITH proof(name, expected_type) AS (
+                VALUES ('signing_generation', 'bigint'::regtype), ('receipt_signature', 'bytea'::regtype)
+            )
+            SELECT count(source.attname) = 0 OR count(*) FILTER (
+                WHERE source.atttypid = proof.expected_type AND target.atttypid = proof.expected_type
+            ) = count(*)
+            FROM proof
+            LEFT JOIN pg_catalog.pg_attribute source
+              ON source.attrelid = '$RECOVERY_SCHEMA.participant_collection_acknowledgment'::regclass
+             AND source.attname = proof.name AND NOT source.attisdropped
+            LEFT JOIN pg_catalog.pg_attribute target
+              ON target.attrelid = 'public.participant_collection_acknowledgment'::regclass
+             AND target.attname = proof.name AND NOT target.attisdropped
+        """.trimIndent()
+        connection.createStatement().use { statement ->
+            statement.executeQuery(query).use { rows ->
+                check(rows.next() && rows.getBoolean(1)) { "Restore cannot preserve signed acknowledgment evidence" }
+            }
+        }
     }
 
     private fun readCurrentCheckpoint(connection: Connection): RestoreContinuityCheckpoint {
@@ -110,7 +135,10 @@ public class RestoreCheckpointRepository(
                 version
             }
         }
-        requireCurrentContract(contractVersion)
+        check(contractVersion == RestoreContinuityReconciler.LEGACY_CONTRACT_VERSION ||
+                (contractVersion == this.contractVersion && StorageLayout.isModern(connection))) {
+            "Unsupported restore continuity checkpoint contract"
+        }
         val capturedBeforeSourceIds = capturedBeforeSourceIds(connection)
         return connection.createStatement().use { statement ->
             statement.executeQuery(
@@ -118,6 +146,7 @@ public class RestoreCheckpointRepository(
             ).use { resultSet ->
                 check(resultSet.next()) { "Restore continuity checkpoint is missing" }
                 val loaded = RestoreContinuityCheckpoint(
+                    contractVersion = contractVersion,
                     checkpointId = resultSet.getObject("checkpoint_id", UUID::class.java),
                     sourceSchemaVersion = resultSet.getString("source_schema_version"),
                     checkpointSha256 = resultSet.getString("checkpoint_sha256"),
@@ -138,7 +167,7 @@ public class RestoreCheckpointRepository(
                     createdAt = resultSet.getObject("created_at", OffsetDateTime::class.java),
                     capturedBeforeSourceIds = capturedBeforeSourceIds,
                 )
-                requireCurrentContract(resultSet.getInt("contract_version"))
+                check(resultSet.getInt("contract_version") == contractVersion)
                 check(!resultSet.next()) { "Restore continuity checkpoint contains multiple authorities" }
                 loaded
             }

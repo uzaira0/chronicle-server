@@ -33,7 +33,7 @@ internal class ConsentGatePostgres(name: String) {
         const val PARTICIPANT_ID = "participant-1"
     }
 
-    val postgres: PostgreSQLContainer<*> = ChronicleContractTestSchema.prodPostgresContainer(name)
+    val postgres: PostgreSQLContainer<*> = ChronicleContractTestSchema.legacyPostgresContainer(name)
     private val hds: HikariDataSource
     val storageResolver: StorageResolver
     val service: ParticipantCollectionAcknowledgmentService

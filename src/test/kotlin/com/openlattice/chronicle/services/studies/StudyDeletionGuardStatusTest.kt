@@ -17,7 +17,7 @@ class StudyDeletionGuardStatusTest {
 
         @ClassRule
         @JvmField
-        val postgres = ChronicleContractTestSchema.prodPostgresContainer("study_deletion_guard_status")
+        val postgres = ChronicleContractTestSchema.legacyPostgresContainer("study_deletion_guard_status")
 
         @BeforeClass
         @JvmStatic

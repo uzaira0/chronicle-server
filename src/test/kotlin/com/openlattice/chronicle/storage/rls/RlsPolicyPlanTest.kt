@@ -18,7 +18,7 @@ class RlsPolicyPlanTest {
     companion object {
         @ClassRule
         @JvmField
-        val postgres = ChronicleContractTestSchema.prodPostgresContainer("chronicle_rls_plan")
+        val postgres = ChronicleContractTestSchema.legacyPostgresContainer("chronicle_rls_plan")
 
         private val PER_ROW_HELPERS = listOf(
             "chronicle_participant_data_visible(",

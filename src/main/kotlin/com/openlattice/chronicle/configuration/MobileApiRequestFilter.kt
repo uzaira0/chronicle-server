@@ -26,6 +26,7 @@ import com.openlattice.chronicle.filters.writeFilterError
 import com.openlattice.chronicle.controllers.ReviewerEnrollmentController
 import com.openlattice.chronicle.generated.EnrollmentAttemptContracts
 import com.openlattice.chronicle.generated.UploadLimits
+import com.openlattice.chronicle.filters.writeUploadOverflow
 import com.openlattice.chronicle.i18n.Messages
 import com.openlattice.chronicle.services.enrollment.EnrollmentAttemptDigest
 import com.openlattice.chronicle.services.participantaccess.EnrollmentRefusal
@@ -115,6 +116,7 @@ public open class MobileApiRequestFilter(
                 StudyApi.BASE + StudyApi.STUDY_ID_PATH + StudyApi.SETTINGS_PATH + StudyApi.COLLECTION_PATH + platform,
             )
         }
+        internal const val WIRE_BYTES = "chronicle.mobile.wireBytes"
         private const val CONTENT_ENCODING = "Content-Encoding"
         private const val IDENTITY_ENCODING = "identity"
         private const val DEFLATE_ENCODING = "deflate"
@@ -282,8 +284,11 @@ public open class MobileApiRequestFilter(
         }
 
         val decodedBody = try {
-            inflate(request.getCachedBody())
+            val encoded = request.getCachedBody()
+            request.setAttribute(WIRE_BYTES, encoded.size)
+            inflate(encoded)
         } catch (_: DecodedBodyTooLargeException) {
+            if (writeUploadOverflow(request, response)) return
             sendError(response, HttpStatus.CONTENT_TOO_LARGE, "Decoded request body too large")
             return
         } catch (_: IOException) {

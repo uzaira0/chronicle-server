@@ -1,7 +1,11 @@
 package com.openlattice.chronicle.upgrades
 
 import com.geekbeast.hazelcast.PreHazelcastUpgradeService
+import com.openlattice.chronicle.storage.StorageLayout
 import com.openlattice.chronicle.storage.StorageResolver
+import com.openlattice.chronicle.storage.installStorageBaseline
+import com.openlattice.chronicle.storage.storageSql
+import com.openlattice.chronicle.storage.withTransaction
 import com.geekbeast.postgres.PostgresTables
 import org.flywaydb.core.api.configuration.FluentConfiguration
 import org.flywaydb.core.Flyway
@@ -10,8 +14,8 @@ import java.sql.Connection
 import javax.sql.DataSource
 
 /**
- * Applies the fresh V1 and future versioned migrations before Hazelcast starts.
- * Registers Rhizome's framework tables through the explicit bootstrap owner before Flyway.
+ * Installs or verifies the independent PG19 baseline before Hazelcast starts.
+ * On the predecessor, registers Rhizome's framework tables through the explicit bootstrap owner before Flyway.
  * Baseline 0 records that bootstrap without skipping V1. Migration and validation failures
  * abort startup; platform and event storage must share the same physical database.
  */
@@ -66,8 +70,17 @@ public class FlywayMigrationService(
 
     internal fun migrate() {
         storageResolver.requireDefaultDeletionStorageColocated()
-        storageResolver.databaseRoles.registerTables(frameworkTables)
         val dataSource: DataSource = storageResolver.getBootstrapStorage()
+        // Registering the legacy framework tables can recreate names moved into the archive.
+        val modern = dataSource.connection.use { connection ->
+            if (connection.metaData.databaseMajorVersion == 19) installIfEmpty(connection)
+            StorageLayout.isModern(connection)
+        }
+        if (modern) {
+            logger.info("Verified independent PostgreSQL 19 storage baseline")
+            return
+        }
+        storageResolver.databaseRoles.registerTables(frameworkTables)
         dataSource.connection.use { conn ->
             prepareMigrationConnection(conn)
         }
@@ -79,4 +92,27 @@ public class FlywayMigrationService(
         )
     }
 
+    /** Reuse install.sh's empty-target guards and ordered scripts. JDBC needs the psql include expanded. */
+    private fun installIfEmpty(connection: Connection) {
+        connection.createStatement().use { sql ->
+            sql.executeQuery("""
+                SELECT EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                    WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
+                      AND (n.nspname, c.relname) <> ('chronicle_secret_generation', 'chronicle_generated_key')
+                      AND c.relkind IN ('r','p','v','m','S','f'))
+            """).use { rows ->
+                check(rows.next())
+                if (rows.getBoolean(1)) return
+            }
+            connection.withTransaction {
+                sql.execute(MIGRATION_SESSION_SQL)
+                prepareMigrationConnection(connection)
+                val fresh = storageSql("storage-bootstrap/fresh.sql")
+                sql.execute(fresh.replace("\\ir controls.sql", storageSql("storage-bootstrap/controls.sql")))
+                sql.installStorageBaseline()
+                check(StorageLayout.isModern(connection))
+                connection.commit()
+            }
+        }
+    }
 }

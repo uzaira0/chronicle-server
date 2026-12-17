@@ -9,6 +9,7 @@ import com.openlattice.chronicle.android.AndroidSensorSample
 import com.openlattice.chronicle.android.AndroidSensorSetting
 import com.openlattice.chronicle.android.AndroidSensorType
 import com.openlattice.chronicle.android.ChronicleUsageEvent
+import com.openlattice.chronicle.android.StudySensorAvailability
 import com.openlattice.chronicle.apikey.ApiKeyCreateRequest
 import com.openlattice.chronicle.apikey.ApiKeyCreateResponse
 import com.openlattice.chronicle.apikey.ApiKeyInfo
@@ -538,7 +539,6 @@ class DtoSerializationTests {
             osVersion = "14",
             sdkVersion = "34",
             product = "panther",
-            randomDeviceId = "abc-123",
             additionalInfo = mapOf("screenSize" to "6.3", "ram" to 8),
             fcmRegistrationToken = "fcm-token-xyz"
         )
@@ -558,12 +558,10 @@ class DtoSerializationTests {
     @Test
     fun testIOSDeviceSerialization() {
         val device = IOSDevice(
-            name = "iPhone",
             systemName = "iOS",
             model = "iPhone 15",
             localizedModel = "iPhone",
             version = "17.0",
-            randomDeviceId = "test-random-device-id",
             apnDeviceToken = "test-token"
         )
         assertRoundTrip(device, "IOSDevice")
@@ -572,12 +570,10 @@ class DtoSerializationTests {
     @Test
     fun testIOSDeviceMinimalSerialization() {
         val device = IOSDevice(
-            name = "iPad",
             systemName = "iPadOS",
             model = "iPad Pro",
             localizedModel = "iPad Pro",
             version = "17.1",
-            randomDeviceId = "device-456"
         )
         assertRoundTrip(device, "IOSDevice(minimal)")
     }
@@ -585,12 +581,10 @@ class DtoSerializationTests {
     @Test
     fun testIOSDeviceClassMarkerPresent() {
         val device = IOSDevice(
-            name = "iPhone",
             systemName = "iOS",
             model = "iPhone 15",
             localizedModel = "iPhone",
             version = "17.0",
-            randomDeviceId = "test-id"
         )
         val json = mapper.writeValueAsString(device)
         assertTrue("@class should be present", json.contains("@class"))
@@ -649,10 +643,7 @@ class DtoSerializationTests {
 
     @Test
     fun testChronicleUsageEventSerialization() {
-        val studyId = UUID.randomUUID()
         val event = ChronicleUsageEvent(
-            studyId = studyId,
-            participantId = "P001",
             appPackageName = "com.example.app",
             interactionType = "Move to Foreground",
             timestamp = OffsetDateTime.now(ZoneOffset.UTC),
@@ -666,15 +657,16 @@ class DtoSerializationTests {
 
     @Test
     fun testChronicleUsageEventFactorySerialization() {
-        val studyId = UUID.randomUUID()
-        val data = TestDataFactory.chronicleUsageEvents(studyId, "P002", 3)
+        val data = TestDataFactory.chronicleUsageEvents(3)
         data.forEach { event ->
             assertTrue(event is ChronicleUsageEvent)
             event as ChronicleUsageEvent
             val json = mapper.writeValueAsString(event)
             val deserialized: ChronicleUsageEvent = mapper.readValue(json)
-            assertEquals(studyId, deserialized.studyId)
-            assertEquals("P002", deserialized.participantId)
+            val row = mapper.readTree(json)
+            assertNull(row["studyId"])
+            assertNull(row["participantId"])
+            assertEquals(event.clientEventId, deserialized.clientEventId)
             assertEquals(event.activityClass, deserialized.activityClass)
         }
     }
@@ -686,8 +678,6 @@ class DtoSerializationTests {
     @Test
     fun testAndroidDeviceSensorAvailabilitySerialization() {
         val availability = AndroidDeviceSensorAvailability(
-            participantId = "P001",
-            randomDeviceId = "device-123",
             availableSensors = setOf(AndroidSensorType.accelerometer, AndroidSensorType.gyroscope),
             reportedAt = OffsetDateTime.now(ZoneOffset.UTC),
             // Populated static display context — round-trips the six capture-once fields.
@@ -699,6 +689,9 @@ class DtoSerializationTests {
             screenYdpi = 411.891f,
         )
         assertRoundTrip(availability, "AndroidDeviceSensorAvailability")
+        val upload = mapper.readTree(mapper.writeValueAsString(availability))
+        assertTrue(!upload.has("participantId") && !upload.has("randomDeviceId"))
+        assertRoundTrip(StudySensorAvailability("P001", "device-123", availability), "StudySensorAvailability")
     }
 
     @Test

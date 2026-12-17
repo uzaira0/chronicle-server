@@ -2,9 +2,11 @@ package com.openlattice.chronicle.storage
 
 import com.geekbeast.mappers.mappers.ObjectMappers
 import com.fasterxml.jackson.databind.JsonNode
+import com.openlattice.chronicle.collection.CollectionPlatform
 import com.openlattice.chronicle.android.RejectedUploadRow
 import com.openlattice.chronicle.android.UploadRowRejectionReason
 import com.openlattice.chronicle.observability.ChronicleMetrics
+import com.openlattice.chronicle.services.studies.CollectionUploadRequest
 import com.openlattice.chronicle.services.upload.UploadRowRejectedException
 import com.openlattice.chronicle.services.upload.UploadType
 import com.openlattice.chronicle.util.JsonFields
@@ -26,7 +28,8 @@ internal object ParticipantPurgeCutoff {
 
     fun load(connection: Connection, subjects: Collection<Subject>): Map<Subject, OffsetDateTime> {
         if (subjects.isEmpty()) return emptyMap()
-        return connection.prepareStatement(LOAD_QUERY).use { statement ->
+        val sql = if (StorageLayout.isModern(connection)) LOAD_QUERY.replace("erased.cutoff", "erased.cutoff_at") else LOAD_QUERY
+        return connection.prepareStatement(sql).use { statement ->
             statement.setString(1, mapper.writeValueAsString(subjects.distinct().map {
                 mapOf("study_id" to it.studyId, "participant_id" to it.participantId)
             }))
@@ -41,6 +44,57 @@ internal object ParticipantPurgeCutoff {
 
     fun load(connection: Connection, studyId: UUID, participantId: String): OffsetDateTime? =
         load(connection, listOf(Subject(studyId, participantId)))[Subject(studyId, participantId)]
+
+    /** A purge may have removed the stream. Match the immutable phone identity before interpreting timestamps. */
+    fun erasedBursts(connection: Connection, request: CollectionUploadRequest, captures: List<SensorCapture>): Set<String> =
+        connection.prepareStatement("""
+            SELECT s.name, t.capture_seq
+            FROM sensor_erasure_tombstones t JOIN devices d USING (device_id) JOIN sources s USING (source_id)
+            JOIN unnest(?::text[], ?::bigint[]) incoming(name, capture_seq)
+              ON incoming.name = s.name AND incoming.capture_seq = t.capture_seq
+            WHERE d.study_id = ? AND d.participant_id = ? AND d.random_device_id = ?
+        """).use { query ->
+            query.setObject(1, captures.map { it.source.id }.toTypedArray())
+            query.setObject(2, captures.map { it.burst.captureSeq }.toLongArray())
+            query.setObject(3, request.studyId)
+            query.setString(4, request.participantId)
+            query.setObject(5, request.randomDeviceId)
+            query.executeQuery().use { rows -> buildSet {
+                while (rows.next()) add("${rows.getString(1)}:${rows.getLong(2)}")
+            } }
+        }
+
+    /** Keep the cutoff even when the cited decision cannot prove the operation for this enrollment. */
+    fun sensorCutoff(connection: Connection, request: CollectionUploadRequest): SensorCutoff? =
+        operationCutoff(connection, request, CollectionPlatform.android)
+
+    fun operationCutoff(connection: Connection, request: CollectionUploadRequest, platform: CollectionPlatform): SensorCutoff? =
+        connection.prepareStatement("""
+            SELECT p.cutoff_at, CASE WHEN EXISTS (
+                SELECT FROM api_keys k JOIN participant_collection_acknowledgment a ON a.evidence_api_key_id = k.key_id
+                WHERE k.key_id = ? AND k.study_id = p.study_id AND k.participant_id = ? AND k.random_device_id = ?
+                  AND NOT k.is_revoked AND k.expires_at > now()
+                  AND a.study_id = k.study_id AND a.participant_id = k.participant_id AND a.platform = ?
+                  AND a.decision_seq = ? AND a.settings_version BETWEEN 1 AND ? AND a.receipt_provenance IN (2, 3)
+            ) AND public.chronicle_purge_durable(p.erasure_operation_id, p.study_id, p.participant_block_token, p.cutoff_at)
+              THEN p.erasure_operation_id END
+            FROM participant_purge_cutoffs p
+            WHERE p.study_id = ? AND p.participant_block_token = chronicle_participant_block_token(p.study_id, ?)
+        """).use { query ->
+            query.setObject(1, request.apiKeyId)
+            query.setString(2, request.participantId)
+            query.setObject(3, request.randomDeviceId)
+            query.setString(4, platform.name)
+            query.setObject(5, request.decisionSeq)
+            query.setObject(6, request.settingsVersion)
+            query.setObject(7, request.studyId)
+            query.setString(8, request.participantId)
+            query.executeQuery().use { rows ->
+                if (!rows.next()) null else SensorCutoff(
+                    rows.getObject(1, OffsetDateTime::class.java).toInstant(), rows.getObject(2, UUID::class.java),
+                ).also { check(!rows.next()) }
+            }
+        }
 
     // Accepted limitation: device clock skew can admit erased samples from a fast clock or
     // discard fresh samples from a slow clock. This release uses observation-time cutoffs,

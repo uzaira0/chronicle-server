@@ -1,5 +1,6 @@
 package com.openlattice.chronicle.upgrades
 
+import com.openlattice.chronicle.android.AndroidDeviceSensorAvailability
 import com.openlattice.chronicle.android.AndroidSensorType
 import com.openlattice.chronicle.contract.ChronicleContractTestSchema
 import com.openlattice.chronicle.storage.AndroidSensorAvailabilityRepository
@@ -24,7 +25,7 @@ class SensorAvailabilityScreenDpiMigrationTest {
 
     @Test
     fun aPublishedInstallGainsThePixelsPerInchColumnsAndKeepsItsSnapshot() {
-        ChronicleContractTestSchema.prodPostgresContainer("sensor_availability_dpi_upgrade").use { postgres ->
+        ChronicleContractTestSchema.legacyPostgresContainer("sensor_availability_dpi_upgrade").use { postgres ->
             postgres.start()
             ChronicleContractTestSchema.waitForQueryReady(postgres)
             installPublishedRelease(postgres)
@@ -64,7 +65,15 @@ class SensorAvailabilityScreenDpiMigrationTest {
         assertNull(kept.screenXdpi)
         assertNull(kept.screenYdpi)
 
-        repository.upsert(study, PARTICIPANT, device, kept.copy(screenXdpi = 409.432f, screenYdpi = 411.891f))
+        repository.upsert(study, PARTICIPANT, device, AndroidDeviceSensorAvailability(
+            availableSensors = kept.availableSensors,
+            screenWidthPixels = kept.screenWidthPixels,
+            screenHeightPixels = kept.screenHeightPixels,
+            screenDensityDpi = kept.screenDensityDpi,
+            displayRotation = kept.displayRotation,
+            screenXdpi = 409.432f,
+            screenYdpi = 411.891f,
+        ))
         val next = repository.listForStudy(study).single()
         assertEquals(409.432f, next.screenXdpi)
         assertEquals(411.891f, next.screenYdpi)

@@ -39,7 +39,7 @@ class RLSConnectionRoleEnforcementTest {
     companion object {
         @ClassRule
         @JvmField
-        val postgres = ChronicleContractTestSchema.prodPostgresContainer("chronicle_test")
+        val postgres = ChronicleContractTestSchema.legacyPostgresContainer("chronicle_test")
 
         private const val APP_ROLE = "chronicle_app"
         private const val APP_PASSWORD = "chronicle-app-test-password"

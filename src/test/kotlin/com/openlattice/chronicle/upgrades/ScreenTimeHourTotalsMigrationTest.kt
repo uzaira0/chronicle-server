@@ -25,7 +25,7 @@ class ScreenTimeHourTotalsMigrationTest {
 
     @Test
     fun aPublishedInstallGainsTheHourTotalColumnsAndKeepsItsRows() {
-        ChronicleContractTestSchema.prodPostgresContainer("screen_time_hour_totals_upgrade").use { postgres ->
+        ChronicleContractTestSchema.legacyPostgresContainer("screen_time_hour_totals_upgrade").use { postgres ->
             postgres.start()
             ChronicleContractTestSchema.waitForQueryReady(postgres)
             val study = UUID.randomUUID()

@@ -142,7 +142,7 @@ class ResearcherRateLimitTest : ChronicleServerTests() {
         val phones = (1..25).map {
             val participant = TestDataFactory.participant(ParticipationStatus.ENROLLED)
             clientUser1.studyApi.registerParticipant(study, participant)
-            enrollUsageFixture(study, participant.participantId, TestDataFactory.androidDevice())
+            enrollUsageFixture(study, participant.participantId)
         }
         withFrozenQuotaClock {
             assertKilledHeldUploadSpendsNothing(phones)

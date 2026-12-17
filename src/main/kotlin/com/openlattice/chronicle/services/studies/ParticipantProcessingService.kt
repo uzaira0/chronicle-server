@@ -36,11 +36,10 @@ public class ParticipantProcessingService(
             AuditedOperation(connection, op = {
                 DeletionStudyFence.exclusive(it, studyId)
                 val current = lockParticipant(it, studyId, participantId)
-                // An identical replay of a change that already landed is a no-op, whatever revision it carries.
-                val alreadyApplied = current.blocked == (reason != null)
-                if (!alreadyApplied && current.revision != expectedRevision) {
+                if (current.revision != expectedRevision) {
                     throw ResponseStatusException(HttpStatus.PRECONDITION_FAILED, Messages.get("error.participant.statusChanged"))
                 }
+                val alreadyApplied = current.blocked == (reason != null)
                 if (!alreadyApplied) check(update(it, studyId, participantId, reason))
                 !alreadyApplied
             }, auditOp = { changed ->

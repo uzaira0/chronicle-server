@@ -5,6 +5,7 @@ import com.geekbeast.mappers.mappers.ObjectMappers
 import com.openlattice.chronicle.collection.AndroidCaptureHoldReason
 import com.openlattice.chronicle.collection.AndroidUploadIssueCode
 import com.openlattice.chronicle.storage.StorageResolver
+import com.openlattice.chronicle.storage.StorageLayout
 import com.openlattice.chronicle.study.AndroidDiagnosticCodeSummary
 import com.openlattice.chronicle.study.AndroidDiagnosticsHistoryRow
 import com.openlattice.chronicle.study.AndroidDiagnosticsPage
@@ -27,6 +28,10 @@ public class UploadDiagnosticsQueryService(
         val sortRandomDeviceId: String,
         val rowKind: Int,
         val tieBreaker: String,
+    )
+
+    private fun java.sql.Connection.diagnostics(sql: String) = prepareStatement(
+        if (StorageLayout.isModern(this)) sql.replace("FROM upload_diagnostics", "FROM export_upload_diagnostics") else sql,
     )
 
     private companion object {
@@ -56,7 +61,7 @@ public class UploadDiagnosticsQueryService(
     public fun quarantinedRows(studyId: UUID): AndroidQuarantineSummary {
         var deviceCount = 0
         val entries = storageResolver.getPlatformReadStorage().connection.use { connection ->
-            connection.prepareStatement(QUARANTINED_ROWS_SQL).use { statement ->
+            connection.diagnostics(QUARANTINED_ROWS_SQL).use { statement ->
                 statement.queryTimeout = 30
                 statement.setObject(1, studyId)
                 statement.setArray(2, connection.createArrayOf("text", QUARANTINED_CODES.toTypedArray()))
@@ -186,7 +191,7 @@ public class UploadDiagnosticsQueryService(
 
         val rows =
             storageResolver.getPlatformReadStorage().connection.use { connection ->
-                connection.prepareStatement(sql).use { statement ->
+                connection.diagnostics(sql).use { statement ->
                     statement.queryTimeout = 30
                     var index = 1
                     diagnosticParameters.forEach { value ->

@@ -1,5 +1,7 @@
 package com.openlattice.chronicle.services.studies
 
+import com.openlattice.chronicle.storage.MODERN_STUDY_COLUMNS
+import com.openlattice.chronicle.storage.prepareStudyStatement
 import com.fasterxml.jackson.module.kotlin.readValue
 import com.geekbeast.configuration.postgres.PostgresFlavor
 import com.geekbeast.mappers.mappers.ObjectMappers
@@ -27,6 +29,7 @@ import com.openlattice.chronicle.collection.CollectionSettings
 import com.openlattice.chronicle.collection.IosCollectionSection
 import com.openlattice.chronicle.data.ParticipationStatus
 import com.openlattice.chronicle.exceptions.StudyNotFoundException
+import com.openlattice.chronicle.generated.ResearcherEnrollmentContracts
 import com.openlattice.chronicle.hazelcast.HazelcastMap
 import com.openlattice.chronicle.i18n.Messages
 import com.openlattice.chronicle.ids.HazelcastIdGenerationService
@@ -226,6 +229,42 @@ internal fun checkLockedStudyRevision(
     if (expectedRevision == null) return
     val settings = loadLockedStudySettings(connection, studyId)
     requireSettingsRevision(expectedRevision, StudySnapshotRepository(connection).settingsRevision(studyId), settings)
+}
+
+internal class ParticipationStatusNotWritable : ResponseStatusException(
+    HttpStatus.BAD_REQUEST, Messages.get("error.request.invalidParameters"),
+)
+
+internal fun ParticipationStatus.requireWritable() {
+    if (name !in ResearcherEnrollmentContracts.transitions) throw ParticipationStatusNotWritable()
+}
+
+internal class ParticipantWithdrawnException : ResponseStatusException(
+    HttpStatus.CONFLICT,
+    Messages.get("error.participant.withdrawn"),
+) {
+    val code = ResearcherEnrollmentContracts.PARTICIPANT_WITHDRAWN_CODE
+}
+
+/** Called with the participant row locked. An unchanged editable status still requires the current revision. */
+internal fun shouldUpdateParticipationStatus(
+    current: String,
+    revision: Long,
+    requested: ParticipationStatus,
+    expectedRevision: Long,
+    isWithdrawn: () -> Boolean,
+): Boolean {
+    requested.requireWritable()
+    if (revision != expectedRevision) {
+        throw ResponseStatusException(HttpStatus.PRECONDITION_FAILED, Messages.get("error.participant.statusChanged"))
+    }
+    val transitions = ResearcherEnrollmentContracts.transitions
+    if (current == requested.name) return false
+    if (requested !in transitions[current].orEmpty()) {
+        throw ResponseStatusException(HttpStatus.CONFLICT, Messages.get("error.participant.unavailable"))
+    }
+    if (isWithdrawn()) throw ParticipantWithdrawnException()
+    return true
 }
 
 /** The one `If-Match` comparison: a supplied revision must equal the row-locked one; absent means no precondition. */
@@ -726,7 +765,7 @@ public open class StudyService(
     }
 
     private fun insertStudy(connection: Connection, study: Study): Int {
-        return connection.prepareStatement(INSERT_STUDY_SQL).use { ps ->
+        return connection.prepareStudyStatement(INSERT_STUDY_SQL).use { ps ->
             ps.setObject(1, study.id)
             ps.setObject(2, study.title)
             ps.setObject(3, study.description)
@@ -761,7 +800,7 @@ public open class StudyService(
     }
 
     override fun updateStudy(connection: Connection, studyId: UUID, study: StudyUpdate) {
-        connection.prepareStatement(UPDATE_STUDY_SQL).use { ps ->
+        connection.prepareStudyStatement(UPDATE_STUDY_SQL).use { ps ->
             ps.setString(1, study.title)
             ps.setString(2, study.description)
             ps.setObject(3, OffsetDateTime.now()) //Set last updated field.
@@ -833,45 +872,54 @@ public open class StudyService(
         }
 
     /**
-     * A researcher's status change applies only to the status revision their dashboard showed; a stale tab or a
-     * retried request gets 412 instead of undoing a later change. Re-sending the status already in force is a no-op.
+     * A stale status revision gets 412, even if the current status matches the request.
+     * With the current revision, an unchanged status needs no write or change audit.
      */
     override fun updateParticipationStatus(
         studyId: UUID,
         participantId: String,
         participationStatus: ParticipationStatus,
         expectedRevision: Long,
-    ): Boolean = storageResolver.getPlatformStorage().connection.use { connection ->
-        AuditedTransactionBuilder<AuditableEvent?>(connection, auditingManager)
-            .transaction { conn ->
-                DeletionStudyFence.shared(conn, studyId)
-                val (current, revision) = conn.prepareStatement(LOCK_PARTICIPATION_STATUS_SQL).use { ps ->
-                    ps.setObject(1, studyId)
-                    ps.setString(2, participantId)
-                    ps.executeQuery().use { rs ->
-                        if (!rs.next()) {
-                            throw ResponseStatusException(HttpStatus.NOT_FOUND, Messages.get("error.participant.unavailable"))
+    ): Boolean {
+        participationStatus.requireWritable()
+        return storageResolver.getPlatformStorage().connection.use { connection ->
+            AuditedTransactionBuilder<AuditableEvent?>(connection, auditingManager)
+                .transaction { conn ->
+                    DeletionStudyFence.shared(conn, studyId)
+                    val (current, revision) = conn.prepareStatement(LOCK_PARTICIPATION_STATUS_SQL).use { ps ->
+                        ps.setObject(1, studyId)
+                        ps.setString(2, participantId)
+                        ps.executeQuery().use { rs ->
+                            if (!rs.next()) {
+                                throw ResponseStatusException(HttpStatus.NOT_FOUND, Messages.get("error.participant.unavailable"))
+                            }
+                            rs.getString(1) to rs.getLong(2)
                         }
-                        rs.getString(1) to rs.getLong(2)
                     }
-                }
-                when {
-                    // Already in force: an identical replay or a second tab; nothing is written or audited.
-                    current == participationStatus.name -> null
-                    revision != expectedRevision -> throw ResponseStatusException(
-                        HttpStatus.PRECONDITION_FAILED,
-                        Messages.get("error.participant.statusChanged"),
-                    )
-                    else -> updateParticipationStatus(conn, studyId, participantId, participationStatus, current).let { event ->
-                        // Mark not enrolled is the researcher's withdrawal; every other change is a status update.
-                        if (participationStatus == ParticipationStatus.NOT_ENROLLED) {
-                            event.copy(eventType = AuditEventType.PARTICIPANT_WITHDRAW)
-                        } else event
+                    val change = shouldUpdateParticipationStatus(current, revision, participationStatus, expectedRevision) {
+                        // A phone withdrawal locks this row before inserting its receipt. Read in a new statement
+                        // so a receipt committed while we waited for the row lock is visible.
+                        conn.prepareStatement(
+                            "SELECT EXISTS (SELECT 1 FROM mobile_withdrawal_requests WHERE study_id = ? AND participant_id = ?)"
+                        ).use { ps ->
+                            ps.setObject(1, studyId)
+                            ps.setString(2, participantId)
+                            ps.executeQuery().use { rows ->
+                                check(rows.next())
+                                rows.getBoolean(1)
+                            }
+                        }
                     }
+                    if (!change) return@transaction null
+                    val event = updateParticipationStatus(conn, studyId, participantId, participationStatus, current)
+                    // Mark not enrolled is the researcher's withdrawal. Every other change is a status update.
+                    if (participationStatus == ParticipationStatus.NOT_ENROLLED) {
+                        event.copy(eventType = AuditEventType.PARTICIPANT_WITHDRAW)
+                    } else event
                 }
-            }
-            .audit { listOfNotNull(it) }
-            .buildAndRun() != null
+                .audit { listOfNotNull(it) }
+                .buildAndRun() != null
+        }
     }
 
     /** Unconditional: only for callers that own the participant outright (deletion). Uses the caller's transaction. */
@@ -882,6 +930,7 @@ public open class StudyService(
         participationStatus: ParticipationStatus,
         previousStatus: String? = null,
     ): AuditableEvent {
+        participationStatus.requireWritable()
         logger.info(
             "Updating participation status for study {} and {}",
             studyId,
@@ -957,6 +1006,7 @@ public open class StudyService(
     }
 
     override fun registerParticipant(connection: Connection, studyId: UUID, participant: Participant): UUID {
+        participant.participationStatus.requireWritable()
         validateParticipantIdNotPii(participant.participantId)
         // Enrollment codes, form links and uploads all require this format; reject it here, not after registration.
         validateParticipantId(participant.participantId)
@@ -1135,7 +1185,10 @@ public abstract class StudyQueries protected constructor(
 
     override fun getOrgStudies(organizationId: UUID, limit: Int, offset: Int): List<Study> =
         BasePostgresIterable(
-            StreamingReadTransaction(storageResolver.getPlatformStorage(), StudyService.GET_ORG_STUDIES_SQL, 256) { ps ->
+            StreamingReadTransaction(
+                storageResolver.getPlatformStorage(), StudyService.GET_ORG_STUDIES_SQL, 256,
+                modernSql = StudyService.GET_ORG_STUDIES_SQL.replaceFirst("studies.*", MODERN_STUDY_COLUMNS),
+            ) { ps ->
                 ps.setObject(1, Principals.getCurrentUser().id)
                 ps.setObject(2, organizationId)
                 ps.setInt(3, limit)

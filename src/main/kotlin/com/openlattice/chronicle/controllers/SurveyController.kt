@@ -9,6 +9,7 @@ import com.openlattice.chronicle.util.validateParticipantId
 import com.openlattice.chronicle.auditing.AuditEventType
 import com.openlattice.chronicle.audit.AuditEntryBuilder
 import com.openlattice.chronicle.audit.AuditService
+import com.openlattice.chronicle.audit.auditDownload
 import com.openlattice.chronicle.audit.logWithContext
 import com.openlattice.chronicle.auditing.AuditingManager
 import com.openlattice.chronicle.authorization.AclKey
@@ -16,6 +17,7 @@ import com.openlattice.chronicle.authorization.AuthorizationManager
 import com.openlattice.chronicle.authorization.AuthorizingComponent
 import com.openlattice.chronicle.base.OK
 import com.openlattice.chronicle.base.OK.Companion.ok
+import com.openlattice.chronicle.constants.CustomMediaType
 import com.openlattice.chronicle.data.FileType
 import com.openlattice.chronicle.ids.HazelcastIdGenerationService
 import com.openlattice.chronicle.services.download.DataDownloadService
@@ -548,15 +550,22 @@ public open class SurveyController @Inject constructor(
         @PathVariable(STUDY_ID) studyId: UUID,
         @PathVariable(QUESTIONNAIRE_ID) questionnaireId: UUID,
         @PathVariable(TYPE) fileType: FileType,
+    ): Iterable<Map<String, Any>> = questionnaireDownload(studyId, questionnaireId, fileType, 1)
+
+    private fun questionnaireDownload(
+        studyId: UUID, questionnaireId: UUID, fileType: FileType, schemaVersion: Int,
     ): Iterable<Map<String, Any>> {
         ensureReadAccess(AclKey(studyId))
-        val data = downloadService.getQuestionnaireResponses(studyId, questionnaireId)
-        auditService.logWithContext {
-            action(AuditEventType.DOWNLOAD)
+        if (fileType == FileType.parquet) throw ResponseStatusException(HttpStatus.NOT_ACCEPTABLE)
+        val data = when (schemaVersion) {
+            1 -> downloadService.getQuestionnaireResponses(studyId, questionnaireId)
+            2 -> downloadService.getQuestionnaireResponses(studyId, questionnaireId, fileType)
+            else -> throw ResponseStatusException(HttpStatus.BAD_REQUEST)
+        }
+        auditService.auditDownload {
             resourceType("Questionnaire")
             resourceId(questionnaireId)
             studyId(studyId)
-            success(true)
             accessedPHI(true)
             phiFields(listOf("participantId", "questionnaireResponses"))
         }
@@ -566,7 +575,7 @@ public open class SurveyController @Inject constructor(
     @Timed
     @GetMapping(
         path = [STUDY_ID_PATH + QUESTIONNAIRE_PATH + QUESTIONNAIRE_ID_PATH + DATA_PATH],
-        produces = [MediaType.APPLICATION_JSON_VALUE]
+        produces = [MediaType.APPLICATION_JSON_VALUE, CustomMediaType.TEXT_CSV_VALUE, CustomMediaType.TEXT_YAML_VALUE]
     )
     public fun getQuestionnaireResponses(
         @PathVariable(STUDY_ID) studyId: UUID,
@@ -574,9 +583,10 @@ public open class SurveyController @Inject constructor(
         @RequestParam(value = TYPE) fileType: FileType,
         @RequestParam(value = FILE_NAME) fileName: String?,
         httpServletResponse: HttpServletResponse,
+        @RequestParam(value = "schemaVersion", required = false) schemaVersion: Int? = null,
     ): Iterable<Map<String, Any>> {
 
-        val data = getQuestionnaireResponses(studyId, questionnaireId, fileType)
+        val data = questionnaireDownload(studyId, questionnaireId, fileType, schemaVersion ?: 1)
 
         ChronicleServerUtil.setDownloadContentType(httpServletResponse, fileType)
         ChronicleServerUtil.setContentDisposition(
@@ -592,7 +602,7 @@ public open class SurveyController @Inject constructor(
     @Timed
     @PostMapping(
         path = [STUDY_ID_PATH + QUESTIONNAIRE_PATH + QUESTIONNAIRE_ID_PATH + DATA_PATH],
-        produces = [MediaType.APPLICATION_JSON_VALUE]
+        produces = [MediaType.APPLICATION_JSON_VALUE, CustomMediaType.TEXT_CSV_VALUE, CustomMediaType.TEXT_YAML_VALUE]
     )
     public fun postQuestionnaireResponses(
         @PathVariable(STUDY_ID) studyId: UUID,
@@ -600,8 +610,9 @@ public open class SurveyController @Inject constructor(
         @RequestParam(value = TYPE) fileType: FileType,
         @RequestParam(value = FILE_NAME) fileName: String?,
         httpServletResponse: HttpServletResponse,
+        @RequestParam(value = "schemaVersion", required = false) schemaVersion: Int? = null,
     ): Iterable<Map<String, Any>> =
-        getQuestionnaireResponses(studyId, questionnaireId, fileType, fileName, httpServletResponse)
+        getQuestionnaireResponses(studyId, questionnaireId, fileType, fileName, httpServletResponse, schemaVersion)
 
     /**
      * Executes [block] inside a try/catch that logs a success or failure audit entry
