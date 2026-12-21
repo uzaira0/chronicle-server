@@ -1,8 +1,6 @@
 package com.openlattice.chronicle.controllers
 
 import com.openlattice.chronicle.auditing.AuditEventType
-import com.openlattice.chronicle.auditing.AuditableEvent
-import com.openlattice.chronicle.auditing.AuditedTransactionBuilder
 import com.openlattice.chronicle.auditing.AuditingManager
 import com.openlattice.chronicle.audit.AuditService
 import com.openlattice.chronicle.audit.logWithContext
@@ -11,28 +9,23 @@ import com.openlattice.chronicle.authorization.AuthorizationManager
 import com.openlattice.chronicle.authorization.AuthorizingComponent
 import com.openlattice.chronicle.authorization.principals.Principals
 import com.openlattice.chronicle.base.OK
-import com.openlattice.chronicle.ids.IdConstants
 import com.openlattice.chronicle.study.ComplianceViolation
 import com.openlattice.chronicle.study.ParticipantAlertPage
+import com.openlattice.chronicle.study.UploadRefusalSummary
 import com.openlattice.chronicle.study.StudyComplianceManager
 import com.openlattice.chronicle.services.studies.StudyLimitsManager
 import com.openlattice.chronicle.services.studies.StudyService
 import com.openlattice.chronicle.services.studies.requireStudyId
-import com.openlattice.chronicle.services.studies.tasks.StudyComplianceHazelcastTask
-import com.openlattice.chronicle.storage.StorageResolver
+import com.openlattice.chronicle.i18n.Messages
 import com.openlattice.chronicle.study.StudyComplianceApi
-import com.openlattice.chronicle.study.StudyComplianceApi.Companion.NOTIFICATION
 import com.openlattice.chronicle.study.StudyLimitsApi.Companion.STUDY
 import com.openlattice.chronicle.study.StudyLimitsApi.Companion.STUDY_ID
 import com.openlattice.chronicle.study.StudyLimitsApi.Companion.STUDY_ID_PATH
-import jakarta.validation.Valid
-import org.slf4j.LoggerFactory
 import org.springframework.http.HttpStatus
 import org.springframework.http.MediaType
 import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.PathVariable
 import org.springframework.web.bind.annotation.PostMapping
-import org.springframework.web.bind.annotation.RequestBody
 import org.springframework.web.bind.annotation.RequestMapping
 import org.springframework.web.bind.annotation.RequestParam
 import org.springframework.web.bind.annotation.RestController
@@ -57,16 +50,10 @@ public open class StudyComplianceController @Inject constructor(
     private val studyLimitsMgr: StudyLimitsManager,
     private val studyService: StudyService,
     private val studyComplianceManager: StudyComplianceManager,
-    private val studyComplianceHazelcastTask: StudyComplianceHazelcastTask,
-    private val storageResolver: StorageResolver,
     override val auditingManager: AuditingManager,
     override val authorizationManager: AuthorizationManager,
     private val auditService: AuditService,
 ) : StudyComplianceApi, AuthorizingComponent {
-    internal companion object {
-        private val logger = LoggerFactory.getLogger(StudyComplianceController::class.java)
-    }
-
     @GetMapping(
         value = [STUDY + STUDY_ID_PATH],
         produces = [MediaType.APPLICATION_JSON_VALUE]
@@ -118,6 +105,35 @@ public open class StudyComplianceController @Inject constructor(
         return page
     }
 
+    @GetMapping(value = [StudyComplianceApi.COUNTS], produces = [MediaType.APPLICATION_JSON_VALUE])
+    override fun getComplianceCounts(
+        @RequestParam(StudyComplianceApi.STUDY_IDS, required = false) studyIds: Set<UUID>?,
+    ): Map<UUID, Int> {
+        val ids = studyIds.orEmpty()
+        if (ids.size > StudyComplianceApi.MAX_COUNT_STUDIES) {
+            throw ResponseStatusException(HttpStatus.BAD_REQUEST, Messages.get("error.request.invalidParameters"))
+        }
+        ids.forEach { ensureReadAccess(AclKey(it)) }
+        return studyComplianceManager.getComplianceCounts(ids)
+    }
+
+    @GetMapping(value = [StudyComplianceApi.UPLOAD_REFUSALS], produces = [MediaType.APPLICATION_JSON_VALUE])
+    override fun getUploadRefusals(@PathVariable(STUDY_ID) studyId: UUID): UploadRefusalSummary {
+        ensureReadAccess(AclKey(studyId))
+        studyService.requireStudyId(studyId)
+        val summary = studyComplianceManager.getUploadRefusals(studyId)
+        auditService.logWithContext {
+            action(AuditEventType.PARTICIPANT_DATA_ACCESS)
+            resourceType("UploadRefusals")
+            studyId(studyId)
+            success(true)
+            accessedPHI(true)
+            phiFields(listOf("participantId"))
+            additionalData(mapOf("participantCount" to summary.entries.distinctBy { it.participantId }.size))
+        }
+        return summary
+    }
+
     @PostMapping(value = [StudyComplianceApi.ACKNOWLEDGE], produces = [MediaType.APPLICATION_JSON_VALUE])
     override fun acknowledgeParticipantAlert(
         @PathVariable(STUDY_ID) studyId: UUID,
@@ -144,62 +160,6 @@ public open class StudyComplianceController @Inject constructor(
             studyId(studyId)
             success(true)
             additionalData(mapOf("operation" to operation, "alertId" to alertId.toString()))
-        }
-        return OK()
-    }
-
-    @PostMapping(
-        value = [NOTIFICATION],
-        consumes = [MediaType.APPLICATION_JSON_VALUE],
-        produces = [MediaType.APPLICATION_JSON_VALUE]
-    )
-    override fun triggerStudyComplianceNotifications(@Valid @RequestBody studyIds: Set<UUID>): OK {
-        ensureAdminAccess()
-        val nonCompliantStudies = studyComplianceManager.getNonCompliantStudies(studyIds)
-        nonCompliantStudies.forEach { (studyId, violations) ->
-            logger.info("Triggering non-compliance notifications for study {} ({})",
-                studyId, StudyComplianceHazelcastTask.complianceLogSummary(violations))
-        }
-        check(studyIds.containsAll(nonCompliantStudies.keys) ) { "Received unrequested non-compliant studies must be a bug." }
-
-        storageResolver.getPlatformStorage().connection.use { connection ->
-            AuditedTransactionBuilder<Unit>(connection, auditingManager)
-                .transaction {
-                    studyComplianceHazelcastTask.notifyNonCompliantStudies(nonCompliantStudies)
-                }.audit {
-                    studyIds.map { studyId ->
-                        AuditableEvent(
-                            AclKey(studyId),
-                            eventType = AuditEventType.TRIGGER_STUDY_COMPLIANCE_NOTIFICATIONS,
-                            description = "Trigger study compliance notification job"
-                        )
-                    }
-                }.buildAndRun()
-        }
-        return OK()
-    }
-
-    @GetMapping(
-        value = [NOTIFICATION],
-        produces = [MediaType.APPLICATION_JSON_VALUE]
-    )
-    override fun triggerComplianceNotificationsForAllStudies(): OK {
-        ensureAdminAccess()
-        logger.info("Triggering notifications for all non-compliant study participants.")
-        val nonCompliantStudies = studyComplianceManager.getAllNonCompliantStudies()
-        storageResolver.getPlatformStorage().connection.use { connection ->
-            AuditedTransactionBuilder<Unit>(connection, auditingManager)
-                .transaction {
-                    studyComplianceHazelcastTask.notifyNonCompliantStudies(nonCompliantStudies)
-                }.audit {
-                    listOf(
-                        AuditableEvent(
-                            AclKey(IdConstants.CHRONICLE.id),
-                            eventType = AuditEventType.TRIGGER_STUDY_COMPLIANCE_NOTIFICATIONS,
-                            description = "Trigger study compliance notification job"
-                        )
-                    )
-                }.buildAndRun()
         }
         return OK()
     }

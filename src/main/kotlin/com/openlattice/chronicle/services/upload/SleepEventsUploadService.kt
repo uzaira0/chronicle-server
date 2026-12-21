@@ -5,7 +5,7 @@ import com.openlattice.chronicle.collection.AndroidSleepEvent
 import com.openlattice.chronicle.collection.SleepEventType
 import com.openlattice.chronicle.storage.ChroniclePostgresTables
 import com.openlattice.chronicle.storage.StorageResolver
-import com.openlattice.chronicle.storage.ParticipantPurgeCutoff
+import com.openlattice.chronicle.storage.PurgeCutoffBatches
 import org.slf4j.LoggerFactory
 import org.slf4j.event.Level
 import java.sql.PreparedStatement
@@ -68,7 +68,7 @@ public open class SleepEventsUploadService(
             level = Level.INFO,
             logger = logger,
         ).use {
-            ParticipantPurgeCutoff.withFullyPermittedBatch(
+            PurgeCutoffBatches.withFullyPermittedBatch(
                 storageResolver.getPlatformStorage(), studyId, participantId, data,
                 { event ->
                     when (event.eventType) {

@@ -37,6 +37,7 @@ import com.openlattice.chronicle.authorization.AclKey
 import com.openlattice.chronicle.authorization.principals.Principals
 import com.openlattice.chronicle.configuration.ErrorSanitizationConfig
 import com.openlattice.chronicle.configuration.RequestBodyTooLargeException
+import com.openlattice.chronicle.filters.RefusedRequest
 import com.openlattice.chronicle.filters.uploadOverflowProblem
 import com.openlattice.chronicle.constants.CustomMediaType.FILE_TYPE_PARAMETER
 import com.openlattice.chronicle.data.FileType
@@ -65,6 +66,7 @@ import org.springframework.http.HttpHeaders
 import org.springframework.http.MediaType
 import com.openlattice.chronicle.generated.UploadLimits
 import com.openlattice.chronicle.services.studies.CollectionDecisionPendingException
+import com.openlattice.chronicle.storage.CollectionHistoryIncomplete
 import com.openlattice.chronicle.storage.ConsentCopyPending
 import org.springframework.http.HttpStatus
 import org.springframework.http.ResponseEntity
@@ -83,10 +85,13 @@ import org.springframework.web.bind.annotation.ExceptionHandler
 import org.springframework.web.bind.annotation.RestControllerAdvice
 import org.springframework.web.method.annotation.HandlerMethodValidationException
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException
+import org.springframework.web.context.request.RequestContextHolder
+import org.springframework.web.context.request.ServletRequestAttributes
 import org.springframework.web.server.ResponseStatusException
 import com.openlattice.chronicle.services.surveys.AppUsageDayConflictException
 import com.openlattice.chronicle.services.upload.UploadRowRejectedException
 import com.openlattice.chronicle.services.upload.BatteryRequestRejected
+import com.openlattice.chronicle.services.upload.UploadRefusalRecorder
 import com.openlattice.chronicle.services.enrollment.EnrollmentAttemptEndedException
 import com.openlattice.chronicle.generated.EnrollmentAttemptContracts
 import com.openlattice.chronicle.services.participantaccess.EnrollmentAttemptRepository
@@ -130,7 +135,7 @@ public open class ChronicleServerExceptionHandler @Inject constructor(
         e.sqlCause()
             ?.let { return handleSqlException(req, it) }
         val errorId = ApiError.generateErrorId()
-        logging.logExceptionWithId(errorId, req, e)
+        logging.logExceptionWithId(errorId, req, e, status = HttpStatus.INTERNAL_SERVER_ERROR.value())
 
         return errors.internalError(req, errorId)
     }
@@ -149,7 +154,7 @@ public open class ChronicleServerExceptionHandler @Inject constructor(
     )
     public fun handleNotFoundException(req: HttpServletRequest, e: Exception): ResponseEntity<ApiError> {
         val errorId = ApiError.generateErrorId()
-        logging.logExceptionWithId(errorId, req, e, clientError = true)
+        logging.logExceptionWithId(errorId, req, e, status = HttpStatus.NOT_FOUND.value(), clientError = true)
 
         // Audit study not found events
         recordEventBestEffort {
@@ -184,9 +189,14 @@ public open class ChronicleServerExceptionHandler @Inject constructor(
         e.sqlCause()?.let { return databaseErrors.handleSqlException(req, it) }
         val errorId = ApiError.generateErrorId()
         val message = requestErrors.invalidArgumentMessage(e)
-        if (e is HttpMessageNotReadableException) logging.logUnreadableBody(errorId, e)
-        logging.logExceptionWithId(errorId, req, e, logMessage = e !is HttpMessageNotReadableException, clientError = true)
-        return errors.badRequest(req, errorId, message, code = requestErrors.bodyErrorCode(e),
+        val code = requestErrors.bodyErrorCode(e)
+        if (e is HttpMessageNotReadableException) {
+            logging.logUnreadableBody(errorId, e, status = HttpStatus.BAD_REQUEST.value())
+            RefusedRequest.mark(req, errorId, code ?: UploadRefusalRecorder.BODY_UNREADABLE)
+        }
+        logging.logExceptionWithId(errorId, req, e, status = HttpStatus.BAD_REQUEST.value(),
+            logMessage = e !is HttpMessageNotReadableException, clientError = true)
+        return errors.badRequest(req, errorId, message, code = code,
             rejectedRows = (e as? UploadRowRejectedException)?.rejectedRows?.takeIf { it.isNotEmpty() })
     }
 
@@ -200,12 +210,14 @@ public open class ChronicleServerExceptionHandler @Inject constructor(
         e: Exception
     ): ResponseEntity<ApiError> {
         val errorId = ApiError.generateErrorId()
-        logger.warn(
-            "Validation failed for request {} {} [ErrorId: {}]",
-            sanitizeLogValue(req.method),
-            safeErrorPath(req),
-            errorId
-        )
+        logging.withErrorFields(errorId, HttpStatus.BAD_REQUEST.value(), e) {
+            logger.warn(
+                "Validation failed for request {} {} [ErrorId: {}]",
+                sanitizeLogValue(req.method),
+                safeErrorPath(req),
+                errorId
+            )
+        }
 
         return errors.badRequest(req = req, errorId = errorId,
             message = Messages.get("error.request.validationFailed"),
@@ -223,7 +235,7 @@ public open class ChronicleServerExceptionHandler @Inject constructor(
         e: MissingServletRequestParameterException
     ): ResponseEntity<ApiError> {
         val errorId = ApiError.generateErrorId()
-        logging.logExceptionWithId(errorId, req, e, clientError = true)
+        logging.logExceptionWithId(errorId, req, e, status = HttpStatus.BAD_REQUEST.value(), clientError = true)
 
         return errors.badRequest(req = req, errorId = errorId,
             message = Messages.get("error.request.missingParameter"),
@@ -240,7 +252,7 @@ public open class ChronicleServerExceptionHandler @Inject constructor(
         e: MissingRequestHeaderException
     ): ResponseEntity<ApiError> {
         val errorId = ApiError.generateErrorId()
-        logging.logExceptionWithId(errorId, req, e, clientError = true)
+        logging.logExceptionWithId(errorId, req, e, status = HttpStatus.BAD_REQUEST.value(), clientError = true)
 
         return errors.badRequest(req = req, errorId = errorId,
             message = Messages.get("error.request.missingHeader"),
@@ -257,7 +269,7 @@ public open class ChronicleServerExceptionHandler @Inject constructor(
         e: MethodArgumentTypeMismatchException
     ): ResponseEntity<ApiError> {
         val errorId = ApiError.generateErrorId()
-        logging.logExceptionWithId(errorId, req, e, clientError = true)
+        logging.logExceptionWithId(errorId, req, e, status = HttpStatus.BAD_REQUEST.value(), clientError = true)
 
         val expectedType = e.requiredType?.simpleName ?: "unknown"
         return errors.badRequest(req = req, errorId = errorId,
@@ -272,12 +284,13 @@ public open class ChronicleServerExceptionHandler @Inject constructor(
         e: HttpMediaTypeNotAcceptableException,
     ): ResponseEntity<ApiError> {
         val errorId = ApiError.generateErrorId()
-        logging.logExceptionWithId(errorId, req, e, clientError = true)
         val fileType = req.getParameter(FILE_TYPE_PARAMETER)
-        return if (fileType != null && FileType.values().none { it.name == fileType }) {
+        val unknownFileType = fileType != null && FileType.values().none { it.name == fileType }
+        val status = if (unknownFileType) HttpStatus.BAD_REQUEST else HttpStatus.NOT_ACCEPTABLE
+        logging.logExceptionWithId(errorId, req, e, status = status.value(), clientError = true)
+        return if (unknownFileType) {
             errors.badRequest(req, errorId, Messages.get("error.request.invalidParameterType"))
         } else {
-            val status = HttpStatus.NOT_ACCEPTABLE
             errors.response(req, errorId, ApiError(status.value(), status.reasonPhrase, status.reasonPhrase))
         }
     }
@@ -290,7 +303,7 @@ public open class ChronicleServerExceptionHandler @Inject constructor(
         e.sqlCause()
             ?.let { return handleSqlException(req, it) }
         val errorId = ApiError.generateErrorId()
-        logging.logExceptionWithId(errorId, req, e)
+        logging.logExceptionWithId(errorId, req, e, status = HttpStatus.CONFLICT.value())
 
         val message = if (errorSanitizationConfig.sanitizeErrors) {
             errorSanitizationConfig.sanitizeMessage(e.message)
@@ -337,19 +350,18 @@ public open class ChronicleServerExceptionHandler @Inject constructor(
             )
     }
 
-    @ExceptionHandler(ParticipationStatusNotWritable::class)
-    internal fun participationStatusNotWritable(error: ParticipationStatusNotWritable): ResponseEntity<Map<String, Any>> =
-        ResponseEntity.badRequest().contentType(MediaType.APPLICATION_PROBLEM_JSON).body(mapOf(
+    /** 400 problem bodies for a participation status that cannot be written and a refused `If-Match: *`. */
+    @ExceptionHandler(ParticipationStatusNotWritable::class, WildcardPreconditionRefused::class)
+    internal fun badRequestProblem(error: ResponseStatusException): ResponseEntity<Map<String, Any>> {
+        val problem = if (error is WildcardPreconditionRefused) error.problem else mapOf(
             "type" to "tag:chronicle.internal,2026:PARTICIPATION_STATUS_NOT_WRITABLE",
             "status" to error.statusCode.value(),
             "title" to HttpStatus.BAD_REQUEST.reasonPhrase,
             "detail" to requireNotNull(error.reason),
             "instance" to "urn:uuid:${UUID.randomUUID()}",
-        ))
-
-    @ExceptionHandler(WildcardPreconditionRefused::class)
-    internal fun wildcardPreconditionRefused(error: WildcardPreconditionRefused): ResponseEntity<Map<String, Any>> =
-        ResponseEntity.badRequest().contentType(MediaType.APPLICATION_PROBLEM_JSON).body(error.problem)
+        )
+        return ResponseEntity.badRequest().contentType(MediaType.APPLICATION_PROBLEM_JSON).body(problem)
+    }
 
     @ExceptionHandler(ResponseStatusException::class)
     public fun handleResponseStatusException(
@@ -358,8 +370,8 @@ public open class ChronicleServerExceptionHandler @Inject constructor(
     ): ResponseEntity<ApiError> {
         val errorId = ApiError.generateErrorId()
         val status = HttpStatus.resolve(e.statusCode.value()) ?: HttpStatus.INTERNAL_SERVER_ERROR
-        logging.logExceptionWithId(errorId, req, e, logMessage = e !is EnrollmentDisclosurePendingException,
-            clientError = status.is4xxClientError)
+        logging.logExceptionWithId(errorId, req, e, status = status.value(),
+            logMessage = e !is EnrollmentDisclosurePendingException, clientError = status.is4xxClientError)
         if (status.is5xxServerError) {
             return errors.internalError(req, errorId, status)
         }
@@ -372,6 +384,7 @@ public open class ChronicleServerExceptionHandler @Inject constructor(
             code = (e as? ParticipantProcessingBlockedException)?.let { ParticipantProcessingContracts.PARTICIPANT_PROCESSING_BLOCKED_CODE }
                 ?: (e as? AppUsageDayConflictException)?.conflict?.name
                 ?: (e as? EnrollmentAttemptEndedException)?.code
+                ?: (e as? SilenceFormDisabledException)?.code
                 ?: (e as? ParticipantWithdrawnException)?.code
                 ?: (e as? ParticipantAlreadyRegisteredException)?.code
                 ?: (e as? ParticipantSubmissionConflictException)?.code,
@@ -396,7 +409,7 @@ public open class ChronicleServerExceptionHandler @Inject constructor(
     )
     public fun handleAuthenticationException(req: HttpServletRequest, e: Exception): ResponseEntity<ApiError> {
         val errorId = ApiError.generateErrorId()
-        logging.logExceptionWithId(errorId, req, e, clientError = true)
+        logging.logExceptionWithId(errorId, req, e, status = HttpStatus.UNAUTHORIZED.value(), clientError = true)
 
         // Always return generic unauthorized response
         return errors.unauthorized(req, errorId)
@@ -409,7 +422,7 @@ public open class ChronicleServerExceptionHandler @Inject constructor(
     @ExceptionHandler(AccessDeniedException::class, ForbiddenException::class)
     public fun handleUnauthorizedExceptions(req: HttpServletRequest, e: Exception): ResponseEntity<ApiError> {
         val errorId = ApiError.generateErrorId()
-        logging.logExceptionWithId(errorId, req, e, clientError = true)
+        logging.logExceptionWithId(errorId, req, e, status = HttpStatus.FORBIDDEN.value(), clientError = true)
 
         // Always return generic forbidden response
         return errors.forbidden(req, errorId)
@@ -427,14 +440,16 @@ public open class ChronicleServerExceptionHandler @Inject constructor(
         // Log a stable target fingerprint for security monitoring. Do not log the
         // raw URL/host: webhook URLs and callback targets often contain secrets in
         // query strings or hostnames that reveal internal infrastructure.
-        logger.warn(
-            "SSRF violation detected [ErrorId: {}] - Type: {}, targetRef: {}, ipRef: {}, URI: {}",
-            errorId,
-            e.violationType,
-            LogSanitizer.stableFingerprint(e.targetUrl, prefix = "ssrf"),
-            ClientIpRecord.logReference(req),
-            safeErrorPath(req)
-        )
+        logging.withErrorFields(errorId, HttpStatus.FORBIDDEN.value(), e) {
+            logger.warn(
+                "SSRF violation detected [ErrorId: {}] - Type: {}, targetRef: {}, ipRef: {}, URI: {}",
+                errorId,
+                e.violationType,
+                LogSanitizer.stableFingerprint(e.targetUrl, prefix = "ssrf"),
+                ClientIpRecord.logReference(req),
+                safeErrorPath(req)
+            )
+        }
 
         // Return generic error to prevent information disclosure
         return errors.forbidden(req, errorId)
@@ -444,6 +459,8 @@ public open class ChronicleServerExceptionHandler @Inject constructor(
     internal fun batteryRequestRejected(error: BatteryRequestRejected): ResponseEntity<Map<String, Any>> {
         val instance = "urn:uuid:${UUID.randomUUID()}"
         logger.info("Battery upload refused [{}] {}", instance, error.code)
+        (RequestContextHolder.getRequestAttributes() as? ServletRequestAttributes)?.request
+            ?.let { RefusedRequest.mark(it, instance, error.code) }
         val type = when (error.code) {
             UploadLimits.UPLOAD_ROW_REJECTED_CODE -> UploadLimits.UPLOAD_ROW_REJECTED_TYPE
             "UPLOAD_EVIDENCE_MISSING" -> UploadLimits.UPLOAD_EVIDENCE_MISSING_TYPE
@@ -472,11 +489,13 @@ public open class ChronicleServerExceptionHandler @Inject constructor(
     @ExceptionHandler(
         ConsentCopyPending::class,
         com.openlattice.chronicle.services.studies.ReceiptAuthorityUnavailable::class,
-        com.openlattice.chronicle.services.studies.CollectionHistoryIncomplete::class,
+        CollectionHistoryIncomplete::class,
     )
-    public fun consentCopyPending(): ResponseEntity<Map<String, Any>> =
-        ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).header(HttpHeaders.RETRY_AFTER, "5")
+    public fun consentCopyPending(failure: RuntimeException): ResponseEntity<Map<String, Any>> {
+        logger.warn("Consent operation deferred by {}", failure.javaClass.simpleName)
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).header(HttpHeaders.RETRY_AFTER, "5")
             .body(mapOf("status" to 503, "type" to "SERVICE_UNAVAILABLE", "retryAfter" to 5))
+    }
 
     /**
      * Handles database/SQL exceptions.
@@ -498,10 +517,17 @@ public open class ChronicleServerExceptionHandler @Inject constructor(
         val errorId = ApiError.generateErrorId()
         // Log only the field PATH (e.g. "rows[3].timestamp"), never e.originalMessage — the
         // original message embeds the offending field VALUE, which can be participant content/PHI.
-        val fieldPath = e.path.joinToString(".") { ref -> ref.fieldName ?: "[${ref.index}]" }
-        logger.warn("JSON mapping error [ErrorId: {}] at path: {} (value not logged)", errorId, fieldPath)
+        // A name on the path can be a key the client chose, so keep only names shaped like field names.
+        val fieldPath = e.path.take(MAX_LOGGED_PATH_NAMES).joinToString(".") { ref ->
+            ref.fieldName?.let(ExceptionLogging::fieldName) ?: "[${ref.index}]"
+        }
+        logging.withErrorFields(errorId, HttpStatus.BAD_REQUEST.value(), e) {
+            logger.warn("JSON mapping error [ErrorId: {}] at path: {} (value not logged)", errorId, fieldPath)
+        }
         // e.message / stack embed the offending field VALUE (Jackson populates it) — suppress it.
-        logging.logExceptionWithId(errorId, req, e, logMessage = false, clientError = true)
+        logging.logExceptionWithId(errorId, req, e, status = HttpStatus.BAD_REQUEST.value(), logMessage = false,
+            clientError = true)
+        RefusedRequest.mark(req, errorId, UploadRefusalRecorder.BODY_UNREADABLE)
 
         return errors.badRequest(req = req, errorId = errorId,
             message = Messages.get("error.request.invalidJson"),
@@ -518,12 +544,12 @@ public open class ChronicleServerExceptionHandler @Inject constructor(
     @ExceptionHandler(HttpRequestMethodNotSupportedException::class, HttpMediaTypeNotSupportedException::class)
     public fun handleUnsupportedRequest(req: HttpServletRequest, e: Exception): ResponseEntity<ApiError> {
         val errorId = ApiError.generateErrorId()
-        logging.logExceptionWithId(errorId, req, e, clientError = true)
         val status = if (e is HttpRequestMethodNotSupportedException) {
             HttpStatus.METHOD_NOT_ALLOWED
         } else {
             HttpStatus.UNSUPPORTED_MEDIA_TYPE
         }
+        logging.logExceptionWithId(errorId, req, e, status = status.value(), clientError = true)
         val headers = HttpHeaders()
         val allowed = (e as? HttpRequestMethodNotSupportedException)?.supportedHttpMethods
         if (!allowed.isNullOrEmpty()) headers.allow = allowed
@@ -539,7 +565,7 @@ public open class ChronicleServerExceptionHandler @Inject constructor(
         e.sqlCause()
             ?.let { return handleSqlException(req, it) }
         val errorId = ApiError.generateErrorId()
-        logging.logExceptionWithId(errorId, req, e)
+        logging.logExceptionWithId(errorId, req, e, status = HttpStatus.INTERNAL_SERVER_ERROR.value())
 
         // Check if this exception type should always be sanitized
         val shouldAlwaysSanitize = errorSanitizationConfig.shouldAlwaysSanitize(e.javaClass.name)
@@ -556,6 +582,7 @@ public open class ChronicleServerExceptionHandler @Inject constructor(
 
     internal companion object {
         internal const val PAYLOAD_TOO_LARGE_REASON = "Payload Too Large"
+        private const val MAX_LOGGED_PATH_NAMES = 16
         private val logger = LoggerFactory.getLogger(ChronicleServerExceptionHandler::class.java)
     }
 }

@@ -11,6 +11,7 @@ import com.geekbeast.mappers.mappers.ObjectMappers
 import com.openlattice.chronicle.collection.AndroidUploadDiagnosticEvent
 import com.openlattice.chronicle.collection.ConsentTrigger
 import com.openlattice.chronicle.services.upload.UploadDiagnosticsUploadService
+import com.openlattice.chronicle.storage.CollectionHistoryIncomplete
 import org.junit.AfterClass
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse

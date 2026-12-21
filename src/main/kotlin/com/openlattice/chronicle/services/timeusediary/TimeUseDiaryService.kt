@@ -114,6 +114,7 @@ public open class TimeUseDiaryService(
             responses,
             submissionDate
         )
+        executeInsertSummarySql(connection, timeUseDiaryId, studyId, participantId, responses, submissionDate)
         val diaryDay = tudDiaryDay(responses, submissionDate) {
             // Legacy forms with no dated activity need the study calendar. Reuse the form writer's transaction.
             connection.prepareStatement("SELECT settings FROM studies WHERE study_id = ?").use { statement ->
@@ -489,6 +490,26 @@ public open class TimeUseDiaryService(
         }
     }
 
+    /** The Summarized download's row, written with the submission so the two never disagree. */
+    private fun executeInsertSummarySql(
+        connection: Connection,
+        tudId: UUID,
+        studyId: UUID,
+        participantId: String,
+        responses: List<TimeUseDiaryResponse>,
+        submissionDate: OffsetDateTime
+    ) {
+        connection.prepareStatement(insertSummarySql).use { ps ->
+            var index = 1
+            ps.setObject(index++, studyId)
+            ps.setString(index++, participantId)
+            ps.setObject(index++, tudId)
+            ps.setObject(index++, submissionDate)
+            ps.setString(index, mapper.writeValueAsString(TimeUseDiarySummary.summarize(responses)))
+            ps.executeUpdate()
+        }
+    }
+
     private fun executeGetSubmissionByDateSql(
         connection: Connection,
         studyId: UUID,
@@ -558,6 +579,12 @@ public open class TimeUseDiaryService(
      */
     private val insertTimeUseDiarySql = """
         INSERT INTO ${TIME_USE_DIARY_SUBMISSIONS.name}
+        VALUES ( ?, ?, ?, ?, ?::jsonb )
+    """.trimIndent()
+
+    private val insertSummarySql = """
+        INSERT INTO ${TIME_USE_DIARY_SUMMARIZED.name}
+            (${STUDY_ID.name}, ${PARTICIPANT_ID.name}, ${SUBMISSION_ID.name}, ${SUBMISSION_DATE.name}, ${SUMMARY_DATA.name})
         VALUES ( ?, ?, ?, ?, ?::jsonb )
     """.trimIndent()
 

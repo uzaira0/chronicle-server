@@ -4,6 +4,7 @@ import com.openlattice.chronicle.storage.ChroniclePostgresTables
 import com.openlattice.chronicle.services.studies.StudyManager
 import com.openlattice.chronicle.study.StudyFeature
 import com.openlattice.chronicle.study.ParticipantDataType
+import com.openlattice.chronicle.study.StudySettings
 import org.springframework.stereotype.Service
 import java.util.UUID
 
@@ -13,10 +14,15 @@ public data class StudyExportAvailability(val dataTypes: List<ParticipantDataTyp
 @Service
 public class StoredExportTypes(private val storedData: StoredDataRepository, private val studies: StudyManager) {
     public fun availability(studyId: UUID): StudyExportAvailability {
-        val modules = studies.getStudy(studyId).modules
-        val types = if (StudyFeature.CHRONICLE_DATA_COLLECTION in modules) ParticipantDataType.entries else {
-            ParticipantDataType.entries.filter { type ->
-                type == ParticipantDataType.AndroidUploadDiagnostics || rowsFor(type).let { rows ->
+        val study = studies.getStudy(studyId)
+        val modules = study.modules
+        // The Original Chronicle file exists only for a study with the switch on.
+        val offered = ParticipantDataType.entries.filter {
+            it != ParticipantDataType.AndroidOriginalChronicleUsage || StudySettings(study.settings).originalChronicle()
+        }
+        val types = if (StudyFeature.CHRONICLE_DATA_COLLECTION in modules) offered else {
+            offered.filter { type ->
+                type in ALWAYS_LISTED || rowsFor(type).let { rows ->
                     storedData.hasRows(studyId, rows.table, rows.eventStorage)
                 }
             }
@@ -26,6 +32,11 @@ public class StoredExportTypes(private val storedData: StoredDataRepository, pri
             timeUseDiary = StudyFeature.TIME_USE_DIARY in modules ||
                 storedData.hasRows(studyId, ChroniclePostgresTables.TIME_USE_DIARY_SUBMISSIONS),
         )
+    }
+
+    private companion object {
+        /** Diagnostics are offered before any arrive; the server's running record belongs to no study. */
+        val ALWAYS_LISTED = setOf(ParticipantDataType.AndroidChronicleDiagnostics, ParticipantDataType.ServerAvailability)
     }
 
     /** The stored rows one export type reads; every export type names them, from [DataDownloadService.exportRows]. */

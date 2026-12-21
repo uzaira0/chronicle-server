@@ -38,12 +38,6 @@ class AndroidSensorAvailabilityRepositoryTest {
         // Every display field round-trips, including the exact pixels per inch that give the physical screen size.
         val latest = AndroidDeviceSensorAvailability(
             availableSensors = setOf(AndroidSensorType.gyroscope),
-            screenWidthPixels = 1080,
-            screenHeightPixels = 2400,
-            screenDensityDpi = 420,
-            displayRotation = 3,
-            screenXdpi = 409.432f,
-            screenYdpi = 411.891f,
             interactionPointerCaptureCapability = InteractionPointerCaptureCapability.PLATFORM_API_UNAVAILABLE,
         )
         postgres.createConnection("").use { connection ->

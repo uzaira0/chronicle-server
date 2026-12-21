@@ -5,20 +5,6 @@ import java.time.OffsetDateTime
 import java.time.ZoneOffset
 import java.time.temporal.ChronoUnit.MICROS
 
-/** Internal stream keys stay with the burst. Positions refer to the original capture, even after a cutoff. */
-internal class StoredSensorBurst(
-    val streamId: Long,
-    val deviceId: Int,
-    val sourceId: Int,
-    val captureSeq: Long,
-    val timezone: String,
-    val start: OffsetDateTime,
-    val samples: SensorBurstCodec.Decoded,
-) {
-    fun timestamp(index: Int): OffsetDateTime = start.plus(samples.offsetsUs[index], MICROS)
-    fun position(index: Int): Int = samples.positions?.get(index) ?: index
-}
-
 /** Read b.*, streams.device_id, streams.source_id and time_zones.name AS timezone from a scoped query. */
 internal fun readSensorBurst(row: ResultSet): StoredSensorBurst {
     val offset = ZoneOffset.ofTotalSeconds(row.getInt("offset_seconds"))

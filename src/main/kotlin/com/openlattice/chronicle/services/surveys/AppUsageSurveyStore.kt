@@ -19,7 +19,9 @@ import java.util.UUID
 internal class AppUsageSurveyStore(private val storageResolver: StorageResolver) {
     internal companion object {
         private const val SELECTED = "app_package_name, application_label, event_timestamp, event_type, interaction_type"
+        /** Legacy rows carried the device user's label; the participant's own rows have none. */
         private const val PARTICIPANT = "study_id = ? AND participant_id = ? AND (username IS NULL OR username = '')"
+
         private const val FOREGROUND = "(event_type = 1 OR interaction_type = 'Move to Foreground')"
         private const val SESSION = "(event_type IN (1, 2) OR interaction_type IN ('Move to Foreground', 'Move to Background'))"
         private const val RESTART = "event_type IN (26, 27)"
@@ -60,6 +62,35 @@ internal class AppUsageSurveyStore(private val storageResolver: StorageResolver)
             SELECT $SELECTED FROM chronicle_usage_events
             WHERE $PARTICIPANT AND event_timestamp >= ? AND $RESTART
             ORDER BY event_timestamp, event_type LIMIT 1
+        """.trimIndent()
+
+        /**
+         * Original Chronicle includes restarts in usage. Separated collection puts them in System Events.
+         * Keep the nearest transition on either side of the span for each device and app, with a separate
+         * group for that device's restarts. Shared Device Use answers are independent of survey eligibility.
+         */
+        private val MODERN_TRANSITIONS_SQL = """
+            WITH scope AS (
+                SELECT ?::text AS study, ?::text AS participant, ?::timestamptz AS from_time, ?::timestamptz AS to_time
+            ), events AS NOT MATERIALIZED (
+                SELECT $SELECTED, random_device_id, from_time, to_time
+                FROM public.export_chronicle_usage_events CROSS JOIN scope
+                WHERE study_id = study AND participant_id = participant AND ($SESSION OR $RESTART)
+                UNION ALL
+                SELECT app_package_name, NULL::text, event_timestamp, event_type, interaction_type,
+                       random_device_id, from_time, to_time
+                FROM public.export_android_system_events CROSS JOIN scope
+                WHERE study_id = study::uuid AND participant_id = participant AND $RESTART
+            ), timeline AS NOT MATERIALIZED (
+                SELECT *, CASE WHEN $RESTART THEN NULL ELSE app_package_name END AS app_group FROM events
+            )
+            SELECT * FROM timeline WHERE event_timestamp >= from_time AND event_timestamp < to_time
+            UNION ALL
+            (SELECT DISTINCT ON (random_device_id, app_group) * FROM timeline WHERE event_timestamp < from_time
+             ORDER BY random_device_id, app_group, event_timestamp DESC, $FOREGROUND DESC, event_type DESC)
+            UNION ALL
+            (SELECT DISTINCT ON (random_device_id, app_group) * FROM timeline WHERE event_timestamp >= to_time
+             ORDER BY random_device_id, app_group, event_timestamp, $FOREGROUND, event_type)
         """.trimIndent()
 
         private val ANSWERS_SQL = """
@@ -109,9 +140,13 @@ internal class AppUsageSurveyStore(private val storageResolver: StorageResolver)
             val modern = StorageLayout.isModern(connection)
             val start = span.start.atOffset(ZoneOffset.UTC)
             val end = span.endExclusive.atOffset(ZoneOffset.UTC)
-            listOf(IN_SPAN_SQL to listOf(start, end), CARRIED_SQL to listOf(start), LAST_RESTART_SQL to listOf(start),
-                NEXT_SQL to listOf(end), NEXT_RESTART_SQL to listOf(end)).flatMap { (sql, bounds) ->
-                val query = if (modern) sql.replace("FROM chronicle_usage_events", "FROM public.export_chronicle_usage_events") else sql
+            val queries = if (modern) {
+                listOf(MODERN_TRANSITIONS_SQL to listOf(start, end))
+            } else {
+                listOf(IN_SPAN_SQL to listOf(start, end), CARRIED_SQL to listOf(start), LAST_RESTART_SQL to listOf(start),
+                    NEXT_SQL to listOf(end), NEXT_RESTART_SQL to listOf(end))
+            }
+            queries.flatMap { (query, bounds) ->
                 connection.prepareStatement(query).use { statement ->
                     statement.setString(1, studyId.toString())
                     statement.setString(2, participantId)
@@ -121,7 +156,8 @@ internal class AppUsageSurveyStore(private val storageResolver: StorageResolver)
                             val kind = kind(row) ?: return@mapNotNull null
                             val app = row.getString("app_package_name") ?: return@mapNotNull null
                             UsageTransition(app, row.getString("application_label"),
-                                row.getObject("event_timestamp", OffsetDateTime::class.java).toInstant(), kind)
+                                row.getObject("event_timestamp", OffsetDateTime::class.java).toInstant(), kind,
+                                if (modern) row.getObject("random_device_id", UUID::class.java) else null)
                         }.toList()
                     }
                 }

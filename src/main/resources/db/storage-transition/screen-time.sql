@@ -180,12 +180,14 @@ BEGIN
         v.longest_activity_start - (p.longest_activity_start_ns / 500) * interval '1 microsecond',
         v.longest_activity_end - (p.longest_activity_end_ns / 500) * interval '1 microsecond',
         v.screen_time_updated_at - (p.screen_time_updated_ns / 500) * interval '1 microsecond',
-        v.capture_sequence_generation, v.capture_sequence, v.capture_order, input.zone_id, p.offset_seconds, p.build_id, item,
-        p.observation_start_offset_seconds, p.observation_end_offset_seconds, v.duration_seconds,
+        v.capture_sequence_generation, v.capture_sequence, v.capture_order, NULL, input.zone_id, p.offset_seconds,
+        p.build_id, item, p.observation_start_offset_seconds, p.observation_end_offset_seconds, v.duration_seconds,
         v.notification_count, v.pickup_count, p.first_pickup_offset_seconds, p.longest_activity_start_offset_seconds,
         p.longest_activity_end_offset_seconds, v.pickups_without_app_count, p.screen_time_updated_offset_seconds,
+        -- V17 had no selection rows.
+        NULL, NULL, NULL, NULL,
         p.recorded_ns, p.observation_start_ns, p.observation_end_ns, p.first_pickup_ns,
-        p.longest_activity_start_ns, p.longest_activity_end_ns, p.screen_time_updated_ns, v.device_model);
+        p.longest_activity_start_ns, p.longest_activity_end_ns, p.screen_time_updated_ns, NULL, v.device_model);
 
     IF least(expected.recorded_at, expected.observation_start_at) < cutoff THEN
         RAISE check_violation USING MESSAGE = 'V17 Screen Time predates participant purge';

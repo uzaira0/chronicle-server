@@ -8,8 +8,6 @@ import org.springframework.http.HttpStatus
 import org.springframework.web.server.ResponseStatusException
 import com.openlattice.chronicle.services.studies.StudyLimitsManager
 import com.openlattice.chronicle.services.studies.StudyService
-import com.openlattice.chronicle.services.studies.tasks.StudyComplianceHazelcastTask
-import com.openlattice.chronicle.storage.StorageResolver
 import com.openlattice.chronicle.study.StudyComplianceApi
 import com.openlattice.chronicle.study.StudyComplianceManager
 import org.junit.Assert.assertEquals
@@ -39,15 +37,13 @@ class StudyComplianceControllerTest {
     private val studyLimitsMgr = Mockito.mock(StudyLimitsManager::class.java)
     private val studyService = Mockito.mock(StudyService::class.java)
     private val studyComplianceManager = Mockito.mock(StudyComplianceManager::class.java)
-    private val studyComplianceHazelcastTask = Mockito.mock(StudyComplianceHazelcastTask::class.java)
-    private val storageResolver = Mockito.mock(StorageResolver::class.java)
     private val auditingManager = Mockito.mock(AuditingManager::class.java)
     private val authorizationManager = Mockito.mock(AuthorizationManager::class.java)
     private val audit = com.openlattice.chronicle.audit.RecordingAuditingManager()
     private val auditService = com.openlattice.chronicle.audit.AuditService(audit)
     private val controller = StudyComplianceController(
         studyLimitsMgr, studyService, studyComplianceManager,
-        studyComplianceHazelcastTask, storageResolver, auditingManager, authorizationManager, auditService
+        auditingManager, authorizationManager, auditService
     )
 
     
@@ -138,30 +134,29 @@ class StudyComplianceControllerTest {
         }
     }
 
-    // triggerComplianceNotificationsForAllStudies and triggerStudyComplianceNotifications
-    // require ensureAdminAccess() which depends on Principals static context
-    // and use AuditedTransactionBuilder with real DB connections.
-    // Cannot be unit-tested with simple mocks. Covered by integration tests.
-
-
-    @Test fun bothManualTriggersPropagatePersistenceFailureWithoutSuccessAudit() {
+    @Test fun complianceCountsNeedReadAccessToEveryStudyAndRefuseLongLists() {
+        val readable = UUID.randomUUID()
+        val other = UUID.randomUUID()
         TestSecurityUtils.setupSecurityContext()
-        val study = UUID.randomUUID()
-        val violations = mapOf(study to emptyMap<String, List<com.openlattice.chronicle.study.ComplianceViolation>>())
-        val source = org.mockito.kotlin.mock<com.zaxxer.hikari.HikariDataSource>()
-        val connection = org.mockito.kotlin.mock<java.sql.Connection>()
-        Mockito.`when`(storageResolver.getPlatformStorage()).thenReturn(source)
-        Mockito.`when`(source.connection).thenReturn(connection)
-        Mockito.`when`(studyComplianceManager.getNonCompliantStudies(setOf(study))).thenReturn(violations)
-        Mockito.`when`(studyComplianceManager.getAllNonCompliantStudies()).thenReturn(violations)
-        Mockito.doAnswer { throw java.sql.SQLException("insert failed") }
-            .`when`(studyComplianceHazelcastTask).notifyNonCompliantStudies(violations)
-        org.junit.Assert.assertThrows(java.sql.SQLException::class.java) { controller.triggerStudyComplianceNotifications(setOf(study)) }
-        org.junit.Assert.assertThrows(java.sql.SQLException::class.java) { controller.triggerComplianceNotificationsForAllStudies() }
-        Mockito.verify(auditingManager, Mockito.times(2)).transactionStorage
-        Mockito.verifyNoMoreInteractions(auditingManager)
-        Mockito.verify(connection, Mockito.times(2)).rollback()
-        TestSecurityUtils.clearSecurityContext()
+        try {
+            Mockito.`when`(authorizationManager.checkIfHasPermissions(
+                org.mockito.kotlin.eq(com.openlattice.chronicle.authorization.AclKey(readable)), kAny(), kAny(),
+            )).thenReturn(true)
+            Mockito.`when`(studyComplianceManager.getComplianceCounts(setOf(readable))).thenReturn(mapOf(readable to 3))
+            assertEquals(mapOf(readable to 3), controller.getComplianceCounts(setOf(readable)))
+            org.junit.Assert.assertThrows(com.geekbeast.controllers.exceptions.ForbiddenException::class.java) {
+                controller.getComplianceCounts(setOf(readable, other))
+            }
+            val tooMany = (0..StudyComplianceApi.MAX_COUNT_STUDIES).map { UUID.randomUUID() }.toSet()
+            val refused = org.junit.Assert.assertThrows(ResponseStatusException::class.java) {
+                controller.getComplianceCounts(tooMany)
+            }
+            assertEquals(HttpStatus.BAD_REQUEST, refused.statusCode)
+            Mockito.`when`(studyComplianceManager.getComplianceCounts(emptySet())).thenReturn(emptyMap())
+            assertEquals(emptyMap<UUID, Int>(), controller.getComplianceCounts(null))
+            verify(studyComplianceManager).getComplianceCounts(setOf(readable))
+        } finally {
+            TestSecurityUtils.clearSecurityContext()
+        }
     }
-
 }

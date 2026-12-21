@@ -11,7 +11,6 @@ import com.openlattice.chronicle.services.upload.UsageEventColumn
 import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.TIMESTAMP
 import com.openlattice.chronicle.storage.PostgresEventTables
 import com.openlattice.chronicle.users.ChronicleUserProfile
-import com.openlattice.chronicle.storage.StorageResolver
 import com.zaxxer.hikari.HikariDataSource
 import org.apache.logging.log4j.LogManager
 import org.apache.logging.log4j.Level
@@ -142,29 +141,6 @@ class LogPrivacyRegressionTest {
         logger.level = Level.DEBUG
         try { action() } finally { logger.level = previous }
         capture.messages.joinToString("\n")
-    }
-
-    @Test fun complianceTriggerLogsCountsWithoutViolationsOrRawSubjects() {
-        val study = UUID.randomUUID()
-        val compliance = mock<com.openlattice.chronicle.study.StudyComplianceManager>()
-        whenever(compliance.getNonCompliantStudies(setOf(study))).thenReturn(mapOf(study to mapOf(
-            "compliance-subject-sentinel" to listOf(com.openlattice.chronicle.study.ComplianceViolation(
-                com.openlattice.chronicle.study.ViolationReason.NO_DATA_UPLOADED, "private-violation-sentinel")))))
-        val storage = mock<StorageResolver>()
-        val source = mock<HikariDataSource>()
-        whenever(storage.getPlatformStorage()).thenReturn(source)
-        whenever(source.connection).thenReturn(mock<Connection>())
-        val controller = com.openlattice.chronicle.controllers.StudyComplianceController(mock(), mock(), compliance,
-            mock(), storage, mock(), mock(), mock())
-        com.openlattice.chronicle.controllers.TestSecurityUtils.setupSecurityContext()
-        try {
-            val logs = capture(com.openlattice.chronicle.controllers.StudyComplianceController::class.java) {
-                controller.triggerStudyComplianceNotifications(setOf(study))
-            }
-            assertTrue(logs.contains("participantCount=1"))
-            assertFalse(logs.contains("compliance-subject-sentinel"))
-            assertFalse(logs.contains("private-violation-sentinel"))
-        } finally { com.openlattice.chronicle.controllers.TestSecurityUtils.clearSecurityContext() }
     }
 
     @Test fun corsRejectionRedactsParticipantIdsInRequestPaths() {

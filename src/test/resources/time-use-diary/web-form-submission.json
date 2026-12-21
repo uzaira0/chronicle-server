@@ -1,0 +1,235 @@
+[
+ {
+  "code": "activityDate",
+  "question": "activityDate",
+  "response": [
+   "2026-06-01"
+  ]
+ },
+ {
+  "code": "activityDay",
+  "question": "activityDay",
+  "response": [
+   "yesterday"
+  ]
+ },
+ {
+  "code": "dayOfWeek",
+  "question": "Day of week",
+  "response": [
+   "Monday"
+  ]
+ },
+ {
+  "code": "typicalDay",
+  "question": "Typical day",
+  "response": [
+   "Yes"
+  ]
+ },
+ {
+  "code": "dayStartTime",
+  "question": "dayStartTime",
+  "response": [
+   "07:00"
+  ],
+  "startDateTime": "2026-06-01T07:00:00-04:00"
+ },
+ {
+  "code": "dayEndTime",
+  "question": "dayEndTime",
+  "response": [
+   "20:00"
+  ],
+  "endDateTime": "2026-06-01T20:00:00-04:00"
+ },
+ {
+  "code": "primaryActivity",
+  "question": "Primary activity",
+  "response": [
+   "Eating/Drinking"
+  ],
+  "endDateTime": "2026-06-01T07:30:00-04:00",
+  "startDateTime": "2026-06-01T07:00:00-04:00"
+ },
+ {
+  "code": "careGiver",
+  "question": "Caregiver",
+  "response": [
+   "A parent or parental figure"
+  ],
+  "endDateTime": "2026-06-01T07:30:00-04:00",
+  "startDateTime": "2026-06-01T07:00:00-04:00"
+ },
+ {
+  "code": "secondaryActivity",
+  "question": "Secondary activity",
+  "response": [
+   "Using screen media (videos, apps, chat, etc.)"
+  ],
+  "endDateTime": "2026-06-01T07:30:00-04:00",
+  "startDateTime": "2026-06-01T07:00:00-04:00"
+ },
+ {
+  "code": "secondaryMediaActivity",
+  "question": "Secondary media activity",
+  "response": [
+   "Watched video content (TV, movie, YouTube, etc.)"
+  ],
+  "endDateTime": "2026-06-01T07:30:00-04:00",
+  "startDateTime": "2026-06-01T07:00:00-04:00"
+ },
+ {
+  "code": "secondaryMediaAge",
+  "question": "Secondary media age",
+  "response": [
+   "Child's age"
+  ],
+  "endDateTime": "2026-06-01T07:30:00-04:00",
+  "startDateTime": "2026-06-01T07:00:00-04:00"
+ },
+ {
+  "code": "bgTvDay",
+  "question": "Background TV",
+  "response": [
+   "Yes, half of the time"
+  ],
+  "endDateTime": "2026-06-01T07:30:00-04:00",
+  "startDateTime": "2026-06-01T07:00:00-04:00"
+ },
+ {
+  "code": "bgAudioDay",
+  "question": "Background audio",
+  "response": [
+   "No"
+  ],
+  "endDateTime": "2026-06-01T07:30:00-04:00",
+  "startDateTime": "2026-06-01T07:00:00-04:00"
+ },
+ {
+  "code": "adultMedia",
+  "question": "Adult media use",
+  "response": [
+   "Yes, some of the time"
+  ],
+  "endDateTime": "2026-06-01T07:30:00-04:00",
+  "startDateTime": "2026-06-01T07:00:00-04:00"
+ },
+ {
+  "code": "primaryActivity",
+  "question": "Primary activity",
+  "response": [
+   "Playing indoors"
+  ],
+  "endDateTime": "2026-06-01T19:15:00-04:00",
+  "startDateTime": "2026-06-01T07:30:00-04:00"
+ },
+ {
+  "code": "careGiver",
+  "question": "Caregiver",
+  "response": [
+   "A sibling"
+  ],
+  "endDateTime": "2026-06-01T19:15:00-04:00",
+  "startDateTime": "2026-06-01T07:30:00-04:00"
+ },
+ {
+  "code": "bgTvDay",
+  "question": "Background TV",
+  "response": [
+   "No"
+  ],
+  "endDateTime": "2026-06-01T19:15:00-04:00",
+  "startDateTime": "2026-06-01T07:30:00-04:00"
+ },
+ {
+  "code": "bgAudioDay",
+  "question": "Background audio",
+  "response": [
+   "Don't know"
+  ],
+  "endDateTime": "2026-06-01T19:15:00-04:00",
+  "startDateTime": "2026-06-01T07:30:00-04:00"
+ },
+ {
+  "code": "adultMedia",
+  "question": "Adult media use",
+  "response": [
+   "No"
+  ],
+  "endDateTime": "2026-06-01T19:15:00-04:00",
+  "startDateTime": "2026-06-01T07:30:00-04:00"
+ },
+ {
+  "code": "primaryActivity",
+  "question": "Primary activity",
+  "response": [
+   "Using screen media (videos, apps, chat, etc.)"
+  ],
+  "endDateTime": "2026-06-01T20:00:00-04:00",
+  "startDateTime": "2026-06-01T19:15:00-04:00"
+ },
+ {
+  "code": "careGiver",
+  "question": "Caregiver",
+  "response": [
+   "A grandparent"
+  ],
+  "endDateTime": "2026-06-01T20:00:00-04:00",
+  "startDateTime": "2026-06-01T19:15:00-04:00"
+ },
+ {
+  "code": "primaryMediaActivity",
+  "question": "Primary media activity",
+  "response": [
+   "Watched video content (TV, movie, YouTube, etc.)"
+  ],
+  "endDateTime": "2026-06-01T20:00:00-04:00",
+  "startDateTime": "2026-06-01T19:15:00-04:00"
+ },
+ {
+  "code": "primaryMediaAge",
+  "question": "Primary media age",
+  "response": [
+   "Child's age"
+  ],
+  "endDateTime": "2026-06-01T20:00:00-04:00",
+  "startDateTime": "2026-06-01T19:15:00-04:00"
+ },
+ {
+  "code": "primaryMediaName",
+  "question": "Primary media name",
+  "response": [
+   "Bluey"
+  ],
+  "endDateTime": "2026-06-01T20:00:00-04:00",
+  "startDateTime": "2026-06-01T19:15:00-04:00"
+ },
+ {
+  "code": "bgTvDay",
+  "question": "Background TV",
+  "response": [
+   "No"
+  ],
+  "endDateTime": "2026-06-01T20:00:00-04:00",
+  "startDateTime": "2026-06-01T19:15:00-04:00"
+ },
+ {
+  "code": "bgAudioDay",
+  "question": "Background audio",
+  "response": [
+   "No"
+  ],
+  "endDateTime": "2026-06-01T20:00:00-04:00",
+  "startDateTime": "2026-06-01T19:15:00-04:00"
+ },
+ {
+  "code": "adultMedia",
+  "question": "Adult media use",
+  "response": [
+   "No"
+  ],
+  "endDateTime": "2026-06-01T20:00:00-04:00",
+  "startDateTime": "2026-06-01T19:15:00-04:00"
+ }
+]

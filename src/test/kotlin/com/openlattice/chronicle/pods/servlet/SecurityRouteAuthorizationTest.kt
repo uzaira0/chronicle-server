@@ -48,7 +48,6 @@ class SecurityRouteAuthorizationTest : ChronicleServerTests() {
                 "/chronicle/v3/survey/s/participant/p/device-usage", "/chronicle/v3/survey/s/participant/p/questionnaire/q",
                 "/chronicle/v3/auth/set-cookie", "/chronicle/v3/auth/testing-login",
                 "/chronicle/v3/auth/dashboard-login", "/v3/auth/dashboard-login", "/chronicle/v3/auth/logout",
-                "/chronicle/v3/notification/status",
             ),
         )
         routes.forEach { (method, paths) -> paths.forEach { assertDecisions(method, it, anonymousAllowed = true) } }

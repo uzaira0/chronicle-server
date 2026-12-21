@@ -17,6 +17,7 @@ import com.openlattice.chronicle.ios.IosBatteryRecord
 import com.openlattice.chronicle.ios.IosBatteryUpload
 import com.openlattice.chronicle.storage.ParticipantPurgeCutoff
 import java.time.Instant
+import java.time.OffsetDateTime
 import java.time.ZoneOffset
 import java.util.UUID
 
@@ -36,7 +37,34 @@ private val versionPattern = Regex(ProducerVersionConstraints.PATTERN)
 
 internal fun parseIosBattery(body: ByteArray): BatteryBatch {
     if (body.size > UploadLimits.MAX_REQUEST_SIZE_BYTES) throw RequestBodyTooLargeException()
-    val batch = try {
+    val batch = decodeBatteryBatch(body)
+    if (batch.recordsCount !in 1..MAX_UPLOAD_ROWS || batch.unknownFields.asMap().isNotEmpty()) throw BatteryRequestRejected()
+    val version = batch.producerVersion.takeIf { batch.hasProducerVersion() }
+    val labels = listOfNotNull(version, batch.distribution.takeIf { batch.hasDistribution() },
+        batch.buildNumber.takeIf { batch.hasBuildNumber() })
+    if (labels.any { it.codePointCount(0, it.length) > ProducerVersionConstraints.MAX_LENGTH ||
+            '\u0000' in it || !versionPattern.matches(it) }) throw BatteryRequestRejected()
+
+    val operations = mutableMapOf<UUID, UUID>()
+    val ids = mutableSetOf<UUID>()
+    val events = batch.recordsList.mapIndexed { index, record ->
+        val id = record.recordId.uuid()?.takeIf { it.variant() == 2 && (it.version() == 4 || it.version() == 7) }
+        // An ambiguous or malformed id cannot identify which queued row to set aside.
+        if (id == null || !ids.add(id)) {
+            rejectBatteryRow(mapOf("index" to index), "record_id")
+        }
+        val key = mapOf("id" to id.toString())
+        record.unknownFields.asMap().keys.firstOrNull()?.let { rejectBatteryRow(key, it.toString(), "UNKNOWN_FIELD") }
+        if (record.hasErasureOperationId()) {
+            operations[id] = record.erasureOperationId.uuid() ?: rejectBatteryRow(key, "erasure_operation_id")
+        }
+        record.event(id, version, key)
+    }
+    return BatteryBatch(events, batch.distribution, batch.buildNumber, operations)
+}
+
+private fun decodeBatteryBatch(body: ByteArray): IosBatteryUpload =
+    try {
         // Bound the list before the generated parser allocates a message for every empty record.
         val input = CodedInputStream.newInstance(body)
         var count = 0
@@ -51,43 +79,25 @@ internal fun parseIosBattery(body: ByteArray): BatteryBatch {
     } catch (_: InvalidProtocolBufferException) {
         throw BatteryRequestRejected()
     }
-    if (batch.recordsCount !in 1..MAX_UPLOAD_ROWS || batch.unknownFields.asMap().isNotEmpty()) throw BatteryRequestRejected()
-    val version = batch.producerVersion.takeIf { batch.hasProducerVersion() }
-    val labels = listOfNotNull(version, batch.distribution.takeIf { batch.hasDistribution() },
-        batch.buildNumber.takeIf { batch.hasBuildNumber() })
-    if (labels.any { it.codePointCount(0, it.length) > ProducerVersionConstraints.MAX_LENGTH ||
-            '\u0000' in it || !versionPattern.matches(it) }) throw BatteryRequestRejected()
-
-    val operations = mutableMapOf<UUID, UUID>()
-    val ids = mutableSetOf<UUID>()
-    val events = batch.recordsList.mapIndexed { index, record ->
-        val id = record.recordId.uuid()
-        // An ambiguous or malformed id cannot identify which queued row to set aside.
-        if (id == null || id.variant() != 2 || (id.version() != 4 && id.version() != 7) || !ids.add(id)) {
-            rejectBatteryRow(mapOf("index" to index), "record_id")
-        }
-        val key = mapOf("id" to id.toString())
-        record.unknownFields.asMap().keys.firstOrNull()?.let { rejectBatteryRow(key, it.toString(), "UNKNOWN_FIELD") }
-        if (record.hasErasureOperationId()) {
-            operations[id] = record.erasureOperationId.uuid() ?: rejectBatteryRow(key, "erasure_operation_id")
-        }
-        record.event(id, version, key)
-    }
-    return BatteryBatch(events, batch.distribution, batch.buildNumber, operations)
-}
 
 private fun ByteString.uuid(): UUID? = if (size() == 16) asReadOnlyByteBuffer().let { UUID(it.long, it.long) } else null
 
 private fun rejectBatteryRow(key: Map<String, Any>, field: String, reason: String = "INVALID_FIELD"): Nothing =
     throw BatteryRequestRejected(UploadLimits.UPLOAD_ROW_REJECTED_CODE, key + mapOf("field" to field, "reason" to reason))
 
-private fun IosBatteryRecord.event(id: UUID, version: String?, key: Map<String, Any>): IosBatteryEvent {
+private fun IosBatteryRecord.recordedTime(key: Map<String, Any>): OffsetDateTime {
     fun invalid(field: String): Nothing = rejectBatteryRow(key, field)
     if (!hasRecordedAtSeconds() || recordedAtSeconds !in -62135596800L..253402300799L) invalid("recorded_at_seconds")
     if (!hasRecordedAtNanos() || recordedAtNanos !in 0..999_999_999) invalid("recorded_at_nanos")
     if (!hasOffsetSeconds() || offsetSeconds !in -64800..64800) invalid("offset_seconds")
     val at = Instant.ofEpochSecond(recordedAtSeconds, recordedAtNanos.toLong()).atOffset(ZoneOffset.ofTotalSeconds(offsetSeconds))
     if (at.year !in 1..9999) invalid("recorded_at_seconds")
+    return at
+}
+
+private fun IosBatteryRecord.event(id: UUID, version: String?, key: Map<String, Any>): IosBatteryEvent {
+    fun invalid(field: String): Nothing = rejectBatteryRow(key, field)
+    val at = recordedTime(key)
     if (timezone.isBlank() || timezone.length > MAX_CAPTURED_ZONE_LENGTH || '\u0000' in timezone) invalid("timezone")
     if (!hasLowPowerMode()) invalid("low_power_mode")
     if (hasLevel() && level !in 0.0..1.0) invalid("level")

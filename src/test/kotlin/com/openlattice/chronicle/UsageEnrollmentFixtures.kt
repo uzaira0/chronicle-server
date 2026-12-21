@@ -13,6 +13,7 @@ import com.openlattice.chronicle.ChronicleServerTests.Companion.testServer
 import com.openlattice.chronicle.client.ChronicleClient
 import com.openlattice.chronicle.client.Environment
 import com.openlattice.chronicle.client.RetrofitClientFactory
+import com.openlattice.chronicle.generated.ChronicleHeaders
 import com.openlattice.chronicle.participantaccess.ParticipantFormKind
 import com.openlattice.chronicle.services.apikeys.ApiKeyService
 import com.openlattice.chronicle.services.participantaccess.ParticipantAccessCodeIssuerType
@@ -216,7 +217,16 @@ object UsageEnrollmentFixtures {
     private fun publicStudyApi(): StudyApi =
         RetrofitClientFactory.newClient(Environment.TESTING_CHRONICLE).create(StudyApi::class.java)
 
-    fun submitUsageEnrollment(replay: UsageEnrollmentReplay): EnrollmentResponse = publicStudyApi().enrollV4(
+    private fun androidApi(): StudyApi {
+        val http = RetrofitClientFactory.okHttpClient().addInterceptor { chain ->
+            chain.proceed(chain.request().newBuilder().header(ChronicleHeaders.APP_BUILD_HEADER, "android/106").build())
+        }
+        return RetrofitClientFactory.decorateWithOpenLatticeFactories(
+            RetrofitClientFactory.createBaseRhizomeRetrofitBuilder(Environment.TESTING_CHRONICLE, http),
+        ).build().create(StudyApi::class.java)
+    }
+
+    fun submitUsageEnrollment(replay: UsageEnrollmentReplay): EnrollmentResponse = androidApi().enrollV4(
         studyId = replay.studyId,
         participantId = replay.participantId,
         sourceRandomDeviceId = replay.device.randomDeviceId,

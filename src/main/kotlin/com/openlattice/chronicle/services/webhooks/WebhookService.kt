@@ -451,22 +451,20 @@ public open class WebhookService(
                 val rs = ps.executeQuery()
                 if (!rs.next()) throw WebhookNotFoundException()
                 do {
-                    val deliveryId = rs.getObject("delivery_id", UUID::class.java)
-                    if (deliveryId != null) {
-                        deliveries.add(WebhookDeliveryInfo(
-                            deliveryId = deliveryId,
-                            webhookId = rs.getObject("webhook_id", UUID::class.java),
-                            eventType = WebhookEventType.valueOf(rs.getString("event_type")),
-                            status = rs.getInt("status"),
-                            attemptCount = rs.getInt("attempt_count"),
-                            createdAt = rs.getObject("created_at", OffsetDateTime::class.java),
-                            lastAttemptAt = rs.getObject("last_attempt_at", OffsetDateTime::class.java),
-                            deliveryState = WebhookDeliveryState.valueOf(rs.getString("delivery_state")),
-                            outcomeCode = rs.getString("outcome_code"),
-                            availableAt = rs.getObject("available_at", OffsetDateTime::class.java),
-                            completedAt = rs.getObject("completed_at", OffsetDateTime::class.java),
-                        ))
-                    }
+                    val deliveryId = rs.getObject("delivery_id", UUID::class.java) ?: continue
+                    deliveries.add(WebhookDeliveryInfo(
+                        deliveryId = deliveryId,
+                        webhookId = rs.getObject("webhook_id", UUID::class.java),
+                        eventType = WebhookEventType.valueOf(rs.getString("event_type")),
+                        status = rs.getInt("status"),
+                        attemptCount = rs.getInt("attempt_count"),
+                        createdAt = rs.getObject("created_at", OffsetDateTime::class.java),
+                        lastAttemptAt = rs.getObject("last_attempt_at", OffsetDateTime::class.java),
+                        deliveryState = WebhookDeliveryState.valueOf(rs.getString("delivery_state")),
+                        outcomeCode = rs.getString("outcome_code"),
+                        availableAt = rs.getObject("available_at", OffsetDateTime::class.java),
+                        completedAt = rs.getObject("completed_at", OffsetDateTime::class.java),
+                    ))
                 } while (rs.next())
             }
         }

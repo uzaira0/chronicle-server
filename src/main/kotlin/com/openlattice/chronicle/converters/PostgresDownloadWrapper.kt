@@ -1,15 +1,13 @@
 package com.openlattice.chronicle.converters
 
-import com.geekbeast.postgres.streams.BasePostgresIterable
-
 /**
  * Decorates a postgres iterable with a list of columns that can be used to generate a CSV download of data
  * directly from a postgres query. It is expected
- * @param iterable The base postgres iterable to wrap.
+ * @param iterable The rows to wrap: a streaming postgres iterable, or rows the server assembled from several reads.
  * @author Matthew Tamayo-Rios &lt;matthew@openlattice.com&gt;
  */
 public open class PostgresDownloadWrapper(
-    iterable: BasePostgresIterable<Map<String, Any>>
+    iterable: Iterable<Map<String, Any>>
 ) :
     Iterable<Map<String, Any>> by iterable {
     internal companion object {

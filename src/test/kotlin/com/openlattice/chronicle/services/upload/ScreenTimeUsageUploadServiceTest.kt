@@ -240,6 +240,18 @@ class ScreenTimeUsageUploadServiceTest : ServerSweepTestFixture() {
         assertEquals(emptyList<String>(), storedApps(study))
     }
 
+    /** Selection rows have columns only in the PG19 layout; the V17 table refuses them rather than drop their counts. */
+    @Test fun theLegacyLayoutRefusesSelectionRows() = withStudy { study, service ->
+        val at = start.plusMinutes(7)
+        val selection = ScreenTimeUsageRecord(UUID.randomUUID(), ScreenTimeUsageRowKind.SELECTION, end, at, at,
+            "America/Santiago", durationSeconds = 0, selectedAppCount = 2, selectedCategoryCount = 0,
+            selectedWebDomainCount = 1, selectionChangedAt = at)
+        assertThrows(UploadRowRejectedException::class.java) {
+            service.upload(study, PARTICIPANT, device, envelopeV2(app("Maps"), selection))
+        }
+        assertEquals(emptyList<String>(), storedApps(study))
+    }
+
     /** A schema-1 envelope from an app that predates the hour totals is stored exactly as before. */
     @Test fun aSchemaOneEnvelopeIsStoredUnchanged() = withStudy { study, service ->
         val record = app("Maps", "com.apple.Maps").copy(notificationCount = 1, pickupCount = 0, durationSeconds = 0)

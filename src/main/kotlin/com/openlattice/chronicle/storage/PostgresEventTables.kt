@@ -30,6 +30,8 @@ import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.STUDY_ID
 import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.TIMESTAMP
 import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.TIMEZONE
 import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.UNCERTAIN_REREAD
+import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.SERVICE_CLASS
+import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.STANDBY_BUCKET
 import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.UPLOADED_AT
 import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.USAGE_IDENTITY_VERSION
 import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.USAGE_RANDOM_DEVICE_ID
@@ -68,6 +70,10 @@ public class PostgresEventTables private constructor() {
                 USAGE_RANDOM_DEVICE_ID,
                 USAGE_IDENTITY_VERSION,
                 UNCERTAIN_REREAD,
+                // Separated data types: username and activity_class stay empty (Shared Device Use and In-App
+                // Sections have their own tables); App Usage keeps the service class and the standby bucket.
+                SERVICE_CLASS,
+                STANDBY_BUCKET,
             )
             .addDataSourceNames(POSTGRES_EVENT_DATASOURCE_NAME)
 

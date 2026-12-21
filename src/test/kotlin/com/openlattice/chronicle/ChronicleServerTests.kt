@@ -1,6 +1,7 @@
 package com.openlattice.chronicle
 
 import com.auth0.jwt.JWT
+import com.auth0.jwt.interfaces.DecodedJWT
 import com.geekbeast.ResourceConfigurationLoader
 import com.geekbeast.jdbc.DataSourceManager
 import com.geekbeast.mappers.mappers.ObjectMappers
@@ -36,6 +37,7 @@ import com.openlattice.chronicle.users.ConfiguredUserListingService
 import com.zaxxer.hikari.HikariDataSource
 import com.zaxxer.hikari.HikariConfig
 import java.nio.charset.StandardCharsets
+import java.time.Clock
 import java.time.Duration
 import java.time.Instant
 import java.time.temporal.ChronoUnit
@@ -97,7 +99,11 @@ open class ChronicleServerTests {
         val testHttpPort: Int
         private val testHazelcastGroup = "chronicle-test-${UUID.randomUUID()}"
 
-        private val postgres = ChronicleContractTestSchema.legacyPostgresContainer("chronicle").apply {
+        private val androidReplay = System.getProperty("chronicle.android.replay") == "true"
+
+        private val postgres = if (androidReplay) {
+            ChronicleContractTestSchema.prodPostgresContainer("chronicle", "pg_tde,pg_stat_statements")
+        } else ChronicleContractTestSchema.legacyPostgresContainer("chronicle").apply {
             withUsername("oltest")
             withPassword("test")
         }
@@ -124,8 +130,15 @@ open class ChronicleServerTests {
                 "chronicle.security.metrics-password",
                 "chronicle-test-metrics-password-never-for-production",
             )
-            // The release a self-host bundle passes the backend as RELEASE_VERSION (docker-compose.yml).
-            System.setProperty("RELEASE_VERSION", TEST_SERVER_RELEASE)
+            // Native replay runs the current source build. Keep the old release for the refusal tests.
+            val iosReplay = System.getProperty("chronicle.playwright.backend") == "true" &&
+                System.getenv("CHRONICLE_TEST_IOS_REPLAY") == "true"
+            val release = when {
+                androidReplay -> "2026.12.20" // First compatible release for the fresh schema.
+                iosReplay -> "development"
+                else -> TEST_SERVER_RELEASE
+            }
+            System.setProperty("RELEASE_VERSION", release)
         }
 
         @JvmField
@@ -169,7 +182,11 @@ open class ChronicleServerTests {
 
         init {
             postgres.start()
-            ChronicleContractTestSchema.applyFrameworkSchemaAndMigrations(postgres)
+            if (androidReplay) {
+                ChronicleContractTestSchema.applyFreshStorage(postgres)
+            } else {
+                ChronicleContractTestSchema.applyFrameworkSchemaAndMigrations(postgres)
+            }
             testServer.start(*LOCAL_TEST_PROFILES)
 
             testHttpPort = testServer.context.getBean(JettyConfiguration::class.java)
@@ -358,8 +375,7 @@ open class ChronicleServerTests {
             val token = jwtTokens.getValue(user.id).first()
             val jwt = JWT.decode(token)
             val blocklist = testServer.context.getBean(JwtBlocklist::class.java)
-            if (blocklist.credentialRejectionReason(jwt.id, token, jwt.issuedAt?.toInstant(), jwt.expiresAt?.toInstant(),
-                    Duration.ofMinutes(15), subject = user.id) == null) return token
+            if (blocklist.canReuseFixtureToken(user.id, jwt)) return token
 
             // JWT iat has second precision; reauthenticate after the ACL cutoff's second.
             val nextSecond = Instant.now().truncatedTo(ChronoUnit.SECONDS).plusSeconds(1)
@@ -370,3 +386,11 @@ open class ChronicleServerTests {
         }
     }
 }
+
+// A credential valid now can expire in transit. Check both the idle and absolute deadlines
+// through the normal revocation checks before handing the fixture token to the HTTP client.
+internal fun JwtBlocklist.canReuseFixtureToken(userId: String, jwt: DecodedJWT, clock: Clock = Clock.systemUTC()): Boolean =
+    credentialRejectionReason(
+        jwt.id, jwt.token, jwt.issuedAt?.toInstant(), jwt.expiresAt?.toInstant(), Duration.ofMinutes(15),
+        now = { clock.instant().plusSeconds(5) }, subject = userId,
+    ) == null

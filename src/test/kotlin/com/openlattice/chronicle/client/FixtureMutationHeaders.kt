@@ -35,7 +35,9 @@ internal fun fixtureMutationHeaders(chain: Interceptor.Chain): Response {
 
 private fun read(chain: Interceptor.Chain, request: Request, path: String, use: (Response) -> Unit) {
     val url = request.url.newBuilder().encodedPath(path).query(null).build()
-    chain.proceed(request.newBuilder().url(url).get().build()).use { snapshot ->
+    // The test server's Jetty compresses and then issues "7--gzip", which the server refuses in If-Match (only the
+    // self-host proxy's "7-gzip" maps back to a revision). Reading uncompressed returns the revision as issued.
+    chain.proceed(request.newBuilder().url(url).get().header("Accept-Encoding", "identity").build()).use { snapshot ->
         check(snapshot.isSuccessful) { "Fixture revision read failed with HTTP ${snapshot.code}" }
         use(snapshot)
     }

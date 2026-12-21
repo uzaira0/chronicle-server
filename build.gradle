@@ -320,6 +320,16 @@ test {
     exclude androidReplayClass
     // JUnit's enclosing runner owns these cases and their shared migrated database.
     exclude '**/FlywayMigrationCorpusTest$*.class'
+    if (System.getProperty('chronicle.playwright.backend') == 'true' && System.getProperty('chronicle.android.replay') == 'true') {
+        def doneFile = System.getProperty('chronicle.playwright.backend.doneFile')
+        if (!doneFile || !new File(doneFile).isAbsolute()) {
+            throw new GradleException('PG19 Playwright requires an absolute chronicle.playwright.backend.doneFile')
+        }
+        include '**/PlaywrightBackendServer.class'
+        systemProperty 'chronicle.android.replay', 'true'
+        environment 'CHRONICLE_RECEIPT_SOCKET', "build/replay-${UUID.randomUUID()}/signer"
+        outputs.upToDateWhen { false }
+    }
     // The Playwright harness exposes one endpoint, and captureJfr writes one recording.
     if (System.getProperty('chronicle.playwright.backend') != 'true' && !project.hasProperty('captureJfr')) {
         def processors = Runtime.runtime.availableProcessors()
@@ -343,6 +353,9 @@ tasks.register('androidReplayTest', Test) {
     testClassesDirs = sourceSets.test.output.classesDirs
     classpath = sourceSets.test.runtimeClasspath
     include androidReplayClass
+    workingDir = projectDir
+    systemProperty "chronicle.android.replay", "true"
+    environment "CHRONICLE_RECEIPT_SOCKET", "build/replay-${UUID.randomUUID()}/signer"
     outputs.upToDateWhen { false }
 }
 
@@ -483,7 +496,6 @@ dependencies {
     implementation "com.google.guava:guava:${guava_version}"
     implementation "org.apache.commons:commons-text:${commonsText_version}"
 
-    implementation group: "com.twilio.sdk", name: "twilio", version: "9.6.1"
     implementation "org.dmfs:lib-recur:0.10.2"
 
     // Schema migrations: Flyway runs the db/migration corpus (fail-closed at startup via

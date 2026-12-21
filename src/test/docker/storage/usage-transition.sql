@@ -8,6 +8,7 @@ DECLARE
     device integer;
     first_id bigint;
     rid bigint;
+    service record;
     assigned uuid;
 BEGIN
     ASSERT current_database() = 'chronicle_migration_test';
@@ -17,6 +18,8 @@ BEGIN
           OR has_function_privilege(r.oid, 'public.chronicle_v17_cutoff(uuid,text)', 'EXECUTE')
           OR has_table_privilege(r.oid, 'public.v17_usage_evidence', 'SELECT,INSERT,UPDATE,DELETE')
           OR has_table_privilege(r.oid, 'public.v17_usage_identity', 'SELECT,INSERT,UPDATE,DELETE')
+          OR has_column_privilege(r.oid, 'public.v17_usage_identity', 'legacy_activity_class', 'SELECT')
+          OR has_column_privilege(r.oid, 'public.v17_usage_identity', 'legacy_username', 'SELECT')
           OR has_table_privilege(r.oid, 'public.v17_usage_export', 'SELECT'))
     );
     ASSERT public.pg_tde_is_encrypted('public.v17_usage_identity'::regclass);
@@ -84,6 +87,37 @@ BEGIN
         PERFORM public.chronicle_migrate_usage(first_id);
         RAISE EXCEPTION 'Invalid capture metadata accepted';
     EXCEPTION WHEN check_violation THEN NULL; END;
+    -- Exercise service start/stop, an absent class, and a non-service activity with fresh evidence.
+    -- Roll back each probe so the original eight rows still drive the final comparison.
+    FOR service IN SELECT * FROM (VALUES
+        (19, 'org.example.Sync', 'org.example.Sync'), (20, 'org.example.Sync', 'org.example.Sync'),
+        (19, '', NULL), (20, NULL, NULL), (1, 'org.example.MainActivity', NULL)
+    ) AS cases(kind, original_class, expected_class) LOOP
+        BEGIN
+            UPDATE chronicle_v17.chronicle_usage_events SET event_type = service.kind,
+                activity_class = service.original_class WHERE legacy_row_id = first_id;
+            UPDATE public.v17_usage_evidence p SET source_sha256 = sha256(record_send(v))
+                FROM chronicle_v17.chronicle_usage_events v
+                WHERE p.legacy_row_id = first_id AND v.legacy_row_id = first_id;
+            assigned := public.chronicle_migrate_usage(first_id);
+            ASSERT public.chronicle_migrate_usage(first_id) = assigned;
+            ASSERT (SELECT service_class IS NOT DISTINCT FROM service.expected_class
+                    FROM public.android_usage_events WHERE stream_id = sid AND record_id = assigned);
+            ASSERT (SELECT record_send(x) = record_send(v)
+                    FROM public.v17_usage_export x JOIN chronicle_v17.chronicle_usage_events v USING (legacy_row_id)
+                    WHERE x.legacy_row_id = first_id);
+            IF service.expected_class IS NOT NULL THEN
+                UPDATE public.android_usage_events SET service_class = 'changed'
+                    WHERE stream_id = sid AND record_id = assigned;
+                ASSERT NOT EXISTS (SELECT FROM public.v17_usage_export WHERE legacy_row_id = first_id);
+                BEGIN
+                    PERFORM public.chronicle_migrate_usage(first_id);
+                    RAISE EXCEPTION 'Accepted changed service class';
+                EXCEPTION WHEN check_violation THEN ASSERT SQLERRM = 'Conflicting V17 usage replay'; END;
+            END IF;
+            RAISE SQLSTATE 'P1001';
+        EXCEPTION WHEN SQLSTATE 'P1001' THEN NULL; END;
+    END LOOP;
     -- The first observation is exactly at the cutoff. Recording and receipt are later.
     BEGIN
         INSERT INTO public.participant_purge_cutoffs (study_id, participant_block_token, cutoff_at)
@@ -121,6 +155,12 @@ BEGIN
         WHERE v.study_id = study::text AND v.participant_id = 'fixture' AND v.random_device_id = phone
           AND to_jsonb(v) IS DISTINCT FROM to_jsonb(x)
     ), 'Reconstructed usage differs from restored V17 values';
+    ASSERT NOT EXISTS (SELECT FROM public.android_usage_events WHERE stream_id = sid AND service_class IS NOT NULL);
+    BEGIN
+        UPDATE public.v17_usage_identity SET legacy_username = 'changed' WHERE legacy_row_id = first_id;
+        PERFORM public.chronicle_migrate_usage(first_id);
+        RAISE EXCEPTION 'Accepted a changed V17 user label';
+    EXCEPTION WHEN check_violation THEN ASSERT SQLERRM = 'Conflicting V17 usage replay'; END;
     BEGIN
         UPDATE public.v17_usage_evidence SET recorded_ns = 1 WHERE legacy_row_id = first_id;
         PERFORM public.chronicle_migrate_usage(first_id);

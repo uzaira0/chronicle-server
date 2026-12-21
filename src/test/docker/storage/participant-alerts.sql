@@ -17,10 +17,13 @@ DECLARE
     build integer;
     question uuid;
     sensor bigint;
+    lifecycle bigint;
+    stamp timestamptz := date_trunc('milliseconds', now() - interval '1 hour');
     zone integer;
     study_number integer;
     sample_at timestamptz := ((now() AT TIME ZONE 'UTC' - interval '18 hours')::date - 1 + time '04:00') AT TIME ZONE 'UTC';
     event public.android_usage_events;
+    code integer;
     policy jsonb := '{"settings_version":1,"first_contiguous_version":1,
         "epoch_android_usage_events":1,"epoch_android_device_lifecycle":1,
         "epoch_android_sensor_accelerometer":1,"epoch_android_battery":1,
@@ -56,6 +59,104 @@ BEGIN
     SET LOCAL ROLE chronicle_app;
     PERFORM public.chronicle_refresh_alerts(study,policy);
     ASSERT NOT EXISTS (SELECT FROM public.participant_alerts WHERE study_id=study);
+    -- Whole requests the server refused. The backend records them for each device and route, the hourly
+    -- refresh keeps them, and the same device's next accepted request on the route resolves them.
+    -- Undo the fixture rows afterwards.
+    BEGIN
+        ASSERT public.chronicle_record_upload_refusal(study,'same','UPLOAD_REQUEST_REFUSED',
+            '{"device":"00000000-0000-4000-8000-00000000000a","route":"android","code":"BODY_UNREADABLE","app_build":"android/107","error_id":"ERR-1"}');
+        ASSERT public.chronicle_record_upload_refusal(study,'same','UPLOAD_REQUEST_REFUSED',
+            '{"device":"00000000-0000-4000-8000-00000000000a","route":"android","code":"BODY_UNREADABLE","app_build":"android/108","error_id":"ERR-2"}');
+        ASSERT public.chronicle_record_upload_refusal(study,'same','UPLOAD_REQUEST_REFUSED',
+            '{"device":"00000000-0000-4000-8000-00000000000a","route":"android/battery","code":"BAD_REQUEST","error_id":"ERR-3"}');
+        -- The participant's second device on the same route is its own entry.
+        ASSERT public.chronicle_record_upload_refusal(study,'same','UPLOAD_REQUEST_REFUSED',
+            '{"device":"00000000-0000-4000-8000-00000000000b","route":"android","code":"BODY_UNREADABLE","error_id":"ERR-4"}');
+        ASSERT public.chronicle_record_upload_refusal(study,'same','SERVER_UPDATE_REQUIRED',
+            '{"device":"00000000-0000-4000-8000-00000000000a","app_build":"android/108","min_server_release":"2027.1.4","server_release":"2026.12.19"}');
+        ASSERT NOT public.chronicle_record_upload_refusal(study,'absent','SERVER_UPDATE_REQUIRED',
+            '{"device":"00000000-0000-4000-8000-00000000000a","app_build":"android/108"}');
+        ASSERT (SELECT jsonb_array_length(details)=3 AND details->0->>'route'='android'
+                       AND details->0->>'device'='00000000-0000-4000-8000-00000000000a'
+                       AND details->0->>'occurrence_count'='2' AND details->0->>'error_id'='ERR-2'
+                       AND details->0->>'app_build'='android/108' AND details->0 ? 'first' AND details->0 ? 'last'
+                       AND (details->0->>'first')::timestamptz <= (details->0->>'last')::timestamptz
+                       AND details->1->>'route'='android/battery' AND details->1->>'occurrence_count'='1'
+                       AND details->2->>'device'='00000000-0000-4000-8000-00000000000b'
+                       AND details->2->>'occurrence_count'='1' AND details->2->>'error_id'='ERR-4'
+                FROM public.participant_alerts
+                WHERE study_id=study AND kind='UPLOAD_REQUEST_REFUSED' AND cleared_at IS NULL);
+        ASSERT NOT EXISTS (SELECT FROM public.participant_alerts WHERE study_id=other
+                           AND kind IN ('SERVER_UPDATE_REQUIRED','UPLOAD_REQUEST_REFUSED'));
+        PERFORM public.chronicle_refresh_alerts(study,policy);
+        ASSERT (SELECT count(*)=2 FROM public.participant_alerts WHERE study_id=study AND cleared_at IS NULL
+                AND kind IN ('SERVER_UPDATE_REQUIRED','UPLOAD_REQUEST_REFUSED'));
+        ASSERT NOT EXISTS (SELECT FROM public.chronicle_notifiable_alerts WHERE study_id=study);
+        -- Another device's accepted upload resolves nothing of this one.
+        ASSERT NOT public.chronicle_resolve_upload_refusal(study,'same','UPLOAD_REQUEST_REFUSED',
+            '00000000-0000-4000-8000-00000000000c','android');
+        ASSERT public.chronicle_resolve_upload_refusal(study,'same','UPLOAD_REQUEST_REFUSED',
+            '00000000-0000-4000-8000-00000000000a','android');
+        ASSERT NOT public.chronicle_resolve_upload_refusal(study,'same','UPLOAD_REQUEST_REFUSED',
+            '00000000-0000-4000-8000-00000000000a','android');
+        ASSERT (SELECT jsonb_array_length(details)=2 AND details->0->>'route'='android/battery'
+                       AND details->1->>'device'='00000000-0000-4000-8000-00000000000b'
+                FROM public.participant_alerts
+                WHERE study_id=study AND kind='UPLOAD_REQUEST_REFUSED' AND cleared_at IS NULL);
+        ASSERT public.chronicle_resolve_upload_refusal(study,'same','UPLOAD_REQUEST_REFUSED',
+            '00000000-0000-4000-8000-00000000000a','android/battery');
+        ASSERT public.chronicle_resolve_upload_refusal(study,'same','UPLOAD_REQUEST_REFUSED',
+            '00000000-0000-4000-8000-00000000000b','android');
+        ASSERT public.chronicle_resolve_upload_refusal(study,'same','SERVER_UPDATE_REQUIRED',
+            '00000000-0000-4000-8000-00000000000a',NULL);
+        ASSERT NOT EXISTS (SELECT FROM public.participant_alerts WHERE study_id=study AND cleared_at IS NULL);
+        -- A later refusal opens a new alert beside the closed one.
+        ASSERT public.chronicle_record_upload_refusal(study,'same','SERVER_UPDATE_REQUIRED',
+            '{"device":"00000000-0000-4000-8000-00000000000a","app_build":"android/109","min_server_release":"2027.2.1","server_release":"2026.12.19"}');
+        ASSERT (SELECT count(*)=2 AND count(*) FILTER (WHERE cleared_at IS NULL)=1 FROM public.participant_alerts
+                WHERE study_id=study AND kind='SERVER_UPDATE_REQUIRED');
+        FOREACH forbidden_status IN ARRAY ARRAY[
+            '{"device":"00000000-0000-4000-8000-00000000000a","route":"android/battery","note":"x"}',
+            '{"device":"00000000-0000-4000-8000-00000000000a","route":"android/battery","code":7}', '[]',
+            '{"device":"00000000-0000-4000-8000-00000000000a","route":"android/battery","code":""}',
+            '{"route":"android/battery","code":"BAD_REQUEST"}',
+            '{"device":"participant phone","route":"android/battery"}'] LOOP
+            BEGIN
+                PERFORM public.chronicle_record_upload_refusal(study,'same','UPLOAD_REQUEST_REFUSED',forbidden_status::jsonb);
+                RAISE EXCEPTION 'Stored a refusal with request-made fields %', forbidden_status;
+            EXCEPTION WHEN invalid_parameter_value THEN NULL;
+            END;
+        END LOOP;
+        BEGIN
+            PERFORM public.chronicle_record_upload_refusal(study,'same','NO_DATA',
+                '{"device":"00000000-0000-4000-8000-00000000000a","route":"android/battery"}');
+            RAISE EXCEPTION 'Stored a refusal under another alert kind';
+        EXCEPTION WHEN invalid_parameter_value THEN NULL;
+        END;
+        BEGIN
+            PERFORM public.chronicle_record_upload_refusal(study,'same','SERVER_UPDATE_REQUIRED',
+                '{"device":"00000000-0000-4000-8000-00000000000a","route":"android/battery"}');
+            RAISE EXCEPTION 'Stored a route on a server-update refusal';
+        EXCEPTION WHEN invalid_parameter_value THEN NULL;
+        END;
+        PERFORM set_config('app.is_admin','false',true);
+        BEGIN
+            PERFORM public.chronicle_record_upload_refusal(study,'same','SERVER_UPDATE_REQUIRED',
+                '{"device":"00000000-0000-4000-8000-00000000000a","app_build":"android/1"}');
+            RAISE EXCEPTION 'Recorded a refusal outside the system context';
+        EXCEPTION WHEN insufficient_privilege THEN NULL;
+        END;
+        BEGIN
+            PERFORM public.chronicle_resolve_upload_refusal(study,'same','SERVER_UPDATE_REQUIRED',
+                '00000000-0000-4000-8000-00000000000a',NULL);
+            RAISE EXCEPTION 'Resolved a refusal outside the system context';
+        EXCEPTION WHEN insufficient_privilege THEN NULL;
+        END;
+        RAISE EXCEPTION USING ERRCODE = 'CHR01', MESSAGE = 'undo the refusal fixture';
+    EXCEPTION WHEN SQLSTATE 'CHR01' THEN
+        PERFORM set_config('app.is_admin','true',true);
+    END;
+    ASSERT NOT EXISTS (SELECT FROM public.participant_alerts WHERE study_id=study);
     RESET ROLE;
     UPDATE public.study_participants SET updated_at=now()-interval '2 days' WHERE study_id=other;
     PERFORM public.chronicle_refresh_alerts(other,policy);
@@ -74,17 +175,51 @@ BEGIN
                                records_rejected,body_bytes,wire_bytes,family,outcome)
         VALUES (now()-interval '1 hour',device,1,1,0,0,100,90,23,1) RETURNING upload_id INTO receipt;
     event := ROW(timestamptz '1970-01-01 00:00:00.001999+00',receipt,'00000000-0001-7000-8000-000000000000',
-                 sid,now()-interval '1 hour',-14400,-10800,0x10001,build,999,23,2,2,false,'android',NULL,'Example','device',
+                 sid,now()-interval '1 hour',-14400,-10800,0x10001,build,999,23,2,2,NULL,false,'android',NULL,'Example',
                  'America/Santiago','Unrecognized');
-    INSERT INTO public.android_usage_events SELECT event.*;
+    -- android_usage_events holds App Usage rows alone (19 Dec 2026): Chronicle's snapshots and the screen, lock
+    -- and power events have their own uploads and tables, so whatever is stored here counts as App Usage.
+    FOREACH code IN ARRAY ARRAY[0x10001,0x10002,0x10003,0x10004,0x10010,0x10011,0x10020,0x10021,0x10030,
+                                15,16,17,18,26,27,28,29] LOOP
+        ASSERT public.chronicle_usage_source('other',code) = 'android_usage_events';
+        ASSERT public.chronicle_usage_source('android',code) = 'android_usage_events';
+    END LOOP;
+
+    -- Low Memory alone is event-driven. Without App Usage there is no heartbeat.
+    PERFORM public.chronicle_refresh_alerts(study,policy - 'android_usage_events' - 'android_battery');
+    ASSERT NOT EXISTS (SELECT FROM public.participant_alerts WHERE study_id=study
+                       AND source_id=3 AND kind='NO_DATA' AND cleared_at IS NULL);
+    FOREACH code IN ARRAY ARRAY[0x10003,0x10010,0x10020] LOOP
+        event.event_type := code;
+        event.record_id := ('00000000-0001-7000-8000-' || lpad(to_hex(code),12,'0'))::uuid;
+        INSERT INTO public.android_usage_events SELECT event.*;
+    END LOOP;
+    ASSERT (SELECT last_usage_at=now()-interval '1 hour' AND last_lifecycle_at IS NULL AND last_battery_at IS NULL
+            AND last_device_settings_at IS NULL AND last_connectivity_at IS NULL
+            FROM public.stream_status WHERE stream_id=sid);
+    ASSERT (SELECT array_agg(source_id ORDER BY source_id)=ARRAY[1]::smallint[]
+            FROM public.chronicle_source_activity WHERE device_id=device AND last_stored_at IS NOT NULL);
+    PERFORM public.chronicle_refresh_alerts(study,policy);
+    ASSERT EXISTS (SELECT FROM public.participant_alerts WHERE study_id=study
+                   AND source_id=3 AND kind='NO_DATA' AND cleared_at IS NULL);
+    DELETE FROM public.android_usage_events WHERE upload_id=receipt;
+
+    -- A study with Device State enabled and Battery Telemetry off sees a screen event (a System Events row on
+    -- the Device State stream) with no battery sample. App Usage must remain independently silent.
+    INSERT INTO public.time_zones(name) VALUES ('America/Santiago') RETURNING zone_id INTO zone;
+    INSERT INTO public.streams(study_id,study_key,participant_id,device_id,source_id)
+        SELECT study,study_key,'same',device,3 FROM public.studies WHERE study_id=study RETURNING stream_id INTO lifecycle;
+    INSERT INTO public.android_system_events(recorded_at,upload_id,record_id,stream_id,zone_id,offset_seconds,
+        build_id,event_type,recorded_ns,zone_provenance,usage_identity_version,is_uncertain_reread,
+        app_package_name,interaction_type)
+        VALUES (stamp,receipt,(lpad(to_hex((extract(epoch FROM stamp)*1000)::bigint),12,'0')
+                || '70008000000000000000')::uuid,lifecycle,zone,-14400,build,15,0,2,2,false,'android','Screen Interactive');
     INSERT INTO public.uploads(received_at,device_id,records_sent,records_stored,records_duplicate,
                                records_rejected,body_bytes,wire_bytes,family,outcome)
-        VALUES (now(),device,1,0,1,0,100,90,23,1) RETURNING upload_id INTO receipt;
-    event.upload_id := receipt;
-    INSERT INTO public.android_usage_events SELECT event.* ON CONFLICT DO NOTHING;
+        VALUES (now(),device,1,0,1,0,100,90,28,1) RETURNING upload_id INTO receipt;
     SET LOCAL ROLE chronicle_app;
-    PERFORM public.chronicle_refresh_alerts(study,policy);
-    PERFORM public.chronicle_refresh_alerts(study,policy);
+    PERFORM public.chronicle_refresh_alerts(study,policy - 'android_battery');
+    PERFORM public.chronicle_refresh_alerts(study,policy - 'android_battery');
     ASSERT (SELECT array_agg(source_id ORDER BY source_id)=ARRAY[1,9]::smallint[]
             FROM public.participant_alerts WHERE study_id=study AND kind='NO_DATA' AND cleared_at IS NULL);
     ASSERT (SELECT last_data_at=now()-interval '1 hour' AND last_contact_at=now()
@@ -117,11 +252,13 @@ BEGIN
                                records_rejected,body_bytes,wire_bytes,family,outcome)
         VALUES (now(),device,1,1,0,0,100,90,23,1) RETURNING upload_id INTO receipt;
     event.record_id := '00000000-0001-7000-8000-000000000001';
-    -- SCREEN_INTERACTIVE belongs to usage even with package android.
-    event.event_type := 15;
+    -- A resumed activity updates only the App Usage timestamp.
+    event.event_type := 1;
     event.upload_id := receipt;
     INSERT INTO public.android_usage_events SELECT event.*;
     PERFORM public.chronicle_refresh_alerts(study,policy);
+    ASSERT (SELECT last_lifecycle_at IS NULL AND last_usage_at=now()
+            AND last_battery_at IS NULL FROM public.stream_status WHERE stream_id=sid);
     ASSERT (SELECT cleared_at IS NOT NULL FROM public.participant_alerts WHERE alert_id=question);
     ASSERT (SELECT count(*)=1 FROM public.participant_alerts WHERE study_id=study AND cleared_at IS NULL);
     DELETE FROM public.android_usage_events WHERE upload_id=receipt;
@@ -188,7 +325,9 @@ BEGIN
     INSERT INTO public.uploads(received_at,device_id,records_sent,records_stored,records_duplicate,
                                records_rejected,body_bytes,wire_bytes,family,outcome)
         VALUES (now(),device,1,1,0,0,100,90,24,1) RETURNING upload_id INTO receipt;
-    INSERT INTO public.upload_diagnostics VALUES
+    INSERT INTO public.upload_diagnostics (recorded_at,upload_id,record_id,stream_id,first_occurred_at,
+        last_occurred_at,build_id,diagnostic_day,occurrence_count,recorded_ns,module_family,issue_code,
+        first_occurred_ns,last_occurred_ns,http_status,capture_hold_reason,error_type) VALUES
         (now(),receipt,'00000000-0001-7000-8000-000000000000',diagnostic,
          '1970-01-01 00:00:00.001999+00',now(),build,current_date-5,1,0,1,30,0,0,NULL,NULL,NULL);
     PERFORM public.chronicle_refresh_alerts(study,policy);

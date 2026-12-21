@@ -26,7 +26,7 @@ class JacksonSecurityConfigTest {
         val body = """[{"@class":"com.openlattice.chronicle.android.ChronicleUsageEvent",
             "studyId":"${java.util.UUID.randomUUID()}","participantId":"old-subject",
             "appPackageName":"org.example","interactionType":"Activity Resumed","eventType":1,
-            "timestamp":"2026-07-01T12:00:00Z","timezone":"UTC","user":"","applicationLabel":"Example",
+            "timestamp":"2026-07-01T12:00:00Z","timezone":"UTC","applicationLabel":"Example",
             "clientEventId":"$id","usageIdentityVersion":2,"uncertainReread":false}]"""
         val event = mapper.readValue(body, ChronicleData::class.java).single() as ChronicleUsageEvent
         assertEquals(id, event.clientEventId)

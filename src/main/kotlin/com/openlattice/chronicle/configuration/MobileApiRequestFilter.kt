@@ -283,21 +283,25 @@ public open class MobileApiRequestFilter(
             return
         }
 
-        val decodedBody = try {
+        val decodedBody = inflateOrRespond(request, response) ?: return
+        filterChain.doFilter(DecodedBodyHttpServletRequest(request, decodedBody), response)
+    }
+
+    /** The inflated body, or null once the error response for an oversized or invalid deflate body is written. */
+    private fun inflateOrRespond(request: CachedBodyHttpServletRequest, response: HttpServletResponse): ByteArray? =
+        try {
             val encoded = request.getCachedBody()
             request.setAttribute(WIRE_BYTES, encoded.size)
             inflate(encoded)
         } catch (_: DecodedBodyTooLargeException) {
-            if (writeUploadOverflow(request, response)) return
-            sendError(response, HttpStatus.CONTENT_TOO_LARGE, "Decoded request body too large")
-            return
+            if (!writeUploadOverflow(request, response)) {
+                sendError(response, HttpStatus.CONTENT_TOO_LARGE, "Decoded request body too large")
+            }
+            null
         } catch (_: IOException) {
             sendError(response, HttpStatus.BAD_REQUEST, "Invalid deflate request body")
-            return
+            null
         }
-
-        filterChain.doFilter(DecodedBodyHttpServletRequest(request, decodedBody), response)
-    }
 
     private fun inflate(encodedBody: ByteArray): ByteArray {
         if (encodedBody.isEmpty()) {

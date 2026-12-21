@@ -148,10 +148,12 @@ BEGIN
     PERFORM FROM public.v17_diagnostic_evidence WHERE legacy_row_id = p_legacy_row_id FOR UPDATE;
     SELECT * INTO STRICT input FROM chronicle_v17.diagnostic_inputs WHERE legacy_row_id = p_legacy_row_id;
 
+    -- V17 reports carry none of the detail fields (read window, clock shift, rows, bucket, prompt, versions).
     merged := ROW(input.recorded_at, input.upload_id, input.record_id, input.stream_id,
-        original.first_occurred_at, original.last_occurred_at, input.build_id, original.diagnostic_day,
-        original.occurrence_count, 0, input.module_family, input.issue_code, 0, 0, original.http_status,
-        input.capture_hold_reason, original.error_type);
+        original.first_occurred_at, original.last_occurred_at, NULL, NULL, NULL, input.build_id, original.diagnostic_day,
+        original.occurrence_count, NULL, NULL, NULL, 0, input.module_family, input.issue_code, 0, 0, original.http_status,
+        input.capture_hold_reason, NULL, NULL, NULL, NULL, NULL, NULL, NULL, original.error_type,
+        NULL, NULL, NULL, NULL, NULL, NULL);
     IF input.record_id IS NOT NULL THEN
         SELECT t.* INTO STRICT previous FROM public.v17_diagnostic_identity m
         JOIN public.upload_diagnostics t USING (stream_id,record_id)

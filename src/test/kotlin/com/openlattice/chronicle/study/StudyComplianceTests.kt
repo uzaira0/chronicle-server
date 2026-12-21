@@ -82,24 +82,18 @@ class StudyComplianceTests : ChronicleServerTests() {
         Assert.assertTrue("Empty study should have no violations", violations.isEmpty())
     }
 
+    /** The server sends no messages to anyone: the compliance notification trigger is gone and records nothing. */
     @Test
-    fun testTriggerComplianceNotifications() {
-        val studyId1 = clientUser1.studyApi.createStudy(TestDataFactory.study())
-        val studyId2 = clientUser1.studyApi.createStudy(TestDataFactory.study())
-
-        val before = listOf(studyId1, studyId2).associateWith(::complianceTriggerAudits)
-
-        clientAdmin.testStudyComplianceApi.triggerStudyComplianceNotifications(
-            setOf(studyId1, studyId2)
-        )
-
-        // The trigger is recorded once for each requested study, in the same transaction as the notifications.
-        for (studyId in listOf(studyId1, studyId2)) {
-            Assert.assertEquals(before.getValue(studyId) + 1, complianceTriggerAudits(studyId))
+    fun complianceNotificationTriggerNoLongerExists() {
+        val studyId = clientUser1.studyApi.createStudy(TestDataFactory.study())
+        val before = complianceTriggerAudits(studyId)
+        val refused = Assert.assertThrows(com.geekbeast.retrofit.RhizomeRetrofitCallException::class.java) {
+            clientAdmin.testStudyComplianceApi.triggerStudyComplianceNotifications(setOf(studyId))
         }
+        Assert.assertEquals(404, refused.code)
+        Assert.assertEquals(before, complianceTriggerAudits(studyId))
     }
 
-    /** The trigger's audit rows carry the study only in their ACL key (`AuditableEvent.study` is left unset). */
     private fun complianceTriggerAudits(studyId: UUID): Int = hds.connection.use { connection ->
         connection.prepareStatement("SELECT count(*) FROM audit WHERE acl_key = ? AND audit_event_type = ?").use {
             it.setString(1, AclKey(studyId).index)

@@ -12,7 +12,10 @@ import com.openlattice.chronicle.collection.CollectionSettings
 import com.openlattice.chronicle.collection.CollectionSource
 import com.openlattice.chronicle.collection.IosSourceSetting
 import com.openlattice.chronicle.collection.SourceSetting
+import com.openlattice.chronicle.filters.ServerRelease
+import com.openlattice.chronicle.filters.ServerReleaseHeaderFilter
 import com.openlattice.chronicle.notifications.StudyNotificationSettings
+import com.openlattice.chronicle.services.upload.UploadRefusalRecorder
 import com.openlattice.chronicle.storage.StorageLayout
 import com.openlattice.chronicle.storage.StorageResolver
 import com.openlattice.chronicle.storage.withTransaction
@@ -23,10 +26,13 @@ import com.openlattice.chronicle.study.ParticipantAlertDetail
 import com.openlattice.chronicle.study.ParticipantAlertPage
 import com.openlattice.chronicle.study.StudySetting
 import com.openlattice.chronicle.study.StudySettingType
+import com.openlattice.chronicle.study.UploadRefusalEntry
+import com.openlattice.chronicle.study.UploadRefusalSummary
 import com.openlattice.chronicle.study.ViolationReason
 import com.openlattice.chronicle.util.PaginationDefaults
 import java.sql.Connection
 import java.sql.ResultSet
+import java.time.Instant
 import java.time.LocalDate
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
@@ -47,6 +53,55 @@ internal class ParticipantAlerts(private val storage: StorageResolver) {
                 statement.executeQuery().use { rows -> readPage(rows, size, start) }
             }
         }
+
+    /** Participants of each of [studies] with an open alert nobody has acknowledged; 0 when none. */
+    fun counts(studies: Collection<UUID>): Map<UUID, Int> =
+        storage.getPlatformStorage().connection.use { connection ->
+            if (studies.isEmpty() || !StorageLayout.isModern(connection)) return emptyMap()
+            val counts = studies.associateWith { 0 }.toMutableMap()
+            connection.prepareStatement(COUNTS).use { statement ->
+                statement.setArray(1, connection.createArrayOf("uuid", studies.toTypedArray()))
+                statement.executeQuery().use { rows -> readCounts(rows, counts) }
+            }
+            counts
+        }
+
+    private fun readCounts(rows: ResultSet, counts: MutableMap<UUID, Int>) {
+        while (rows.next()) counts[rows.getObject("study_id", UUID::class.java)] = rows.getInt("participants")
+    }
+
+    /**
+     * The open refused-upload alerts of [study] for the study notice. An app that needed a newer release than
+     * [configuredRelease] stops counting once this server names that release or a newer one: its uploads resume on
+     * the phone's next contact, which also closes the alert.
+     */
+    fun uploadRefusals(study: UUID, configuredRelease: String?): UploadRefusalSummary {
+        val releaseName = ServerReleaseHeaderFilter.releaseOrNull(configuredRelease)
+        val release = ServerRelease.parse(releaseName)
+        val entries = storage.getPlatformStorage().connection.use { connection ->
+            if (!StorageLayout.isModern(connection)) return@use emptyList()
+            connection.prepareStatement(REFUSALS).use { statement ->
+                statement.setObject(1, study)
+                statement.executeQuery().use { rows ->
+                    buildList { while (rows.next()) readRefusal(rows)?.let(::add) }
+                }
+            }
+        }.filter { entry ->
+            entry.kind != UploadRefusalRecorder.SERVER_UPDATE_REQUIRED || release == null ||
+                ServerRelease.parse(entry.minServerRelease)?.let { it > release } != false
+        }
+        val (updates, refused) = entries.partition { it.kind == UploadRefusalRecorder.SERVER_UPDATE_REQUIRED }
+        return UploadRefusalSummary(
+            serverRelease = releaseName,
+            serverUpdateDevices = updates.distinctBy { it.participantId to it.deviceId }.size,
+            requiredServerRelease = updates.mapNotNull { entry -> ServerRelease.parse(entry.minServerRelease)?.let { it to entry } }
+                .maxWithOrNull(compareBy { it.first })?.second?.minServerRelease,
+            refusedDevices = refused.distinctBy { it.participantId to it.deviceId }.size,
+            refusedUploads = refused.sumOf { it.uploads.toBigInteger() }.toString(),
+            refusedSince = refused.minOfOrNull { Instant.parse(it.firstRefusedAt) }?.toString(),
+            entries = entries.take(MAX_REFUSAL_ENTRIES),
+        )
+    }
 
     fun acknowledge(study: UUID, alert: UUID, actor: String): Boolean =
         update(study, alert, "SELECT public.chronicle_acknowledge_alert(?, ?, ?)", actor)
@@ -153,7 +208,14 @@ internal class ParticipantAlerts(private val storage: StorageResolver) {
             }
         }
 
-        // Keep the existing SMS recipient and repeat policy. Quality flags are for the dashboard only.
+        private const val COUNTS = """
+            SELECT study_id, count(DISTINCT participant_id)::int AS participants
+            FROM public.participant_alerts
+            WHERE study_id = ANY(?) AND cleared_at IS NULL AND acknowledged_at IS NULL
+            GROUP BY study_id
+        """
+
+        // What the hourly refresh reports per participant. Quality flags stay out of it.
         private const val NOTIFICATIONS = """
             SELECT DISTINCT participant_id, kind FROM public.chronicle_notifiable_alerts WHERE study_id = ?
         """
@@ -171,11 +233,9 @@ internal class ParticipantAlerts(private val storage: StorageResolver) {
             SELECT p.participant_id, p.last_data_at, p.last_contact_at, a.alert_id, a.kind, s.name AS source,
                    a.first_seen_at, a.last_seen_at, a.acknowledged_at,
                    a.details, (
-                       SELECT max(CASE a.source_id WHEN 1 THEN st.last_usage_at
-                           WHEN 3 THEN st.last_lifecycle_at ELSE st.last_stored_at END)
-                       FROM public.streams stream JOIN public.stream_status st USING (stream_id)
-                       WHERE (stream.study_id, stream.participant_id) = (p.study_id, p.participant_id)
-                           AND stream.source_id = CASE WHEN a.source_id = 3 THEN 1 ELSE a.source_id END
+                       SELECT max(last_stored_at)
+                       FROM public.chronicle_source_activity st
+                       WHERE (st.study_id, st.participant_id, st.source_id) = (p.study_id, p.participant_id, a.source_id)
                    ) AS source_last_data
             FROM page p LEFT JOIN public.participant_alerts a
                 ON a.study_id = p.study_id AND a.participant_id = p.participant_id AND a.cleared_at IS NULL
@@ -183,7 +243,27 @@ internal class ParticipantAlerts(private val storage: StorageResolver) {
             ORDER BY p.has_alerts DESC, p.participant_id COLLATE "C", a.alert_id
         """
 
-        private fun ResultSet.time(column: String): String? = getObject(column, OffsetDateTime::class.java)?.toInstant()?.toString()
+        internal const val MAX_REFUSAL_ENTRIES = 500
+
+        // One row per refused route, newest first. The values were written by chronicle_record_upload_refusal.
+        private const val REFUSALS = """
+            SELECT a.participant_id, a.kind, d.value AS detail
+            FROM public.participant_alerts a CROSS JOIN LATERAL jsonb_array_elements(a.details) d
+            WHERE a.study_id = ? AND a.cleared_at IS NULL
+              AND a.kind IN ('${UploadRefusalRecorder.SERVER_UPDATE_REQUIRED}', '${UploadRefusalRecorder.UPLOAD_REQUEST_REFUSED}')
+            ORDER BY (d.value->>'last')::timestamptz DESC, a.participant_id COLLATE "C", d.value->>'route'
+        """
+
+        private fun readRefusal(rows: ResultSet): UploadRefusalEntry? {
+            val detail = details(rows.getString("detail")).singleOrNull() ?: return null
+            return UploadRefusalEntry(
+                participantId = rows.getString("participant_id"), deviceId = detail.device ?: return null,
+                kind = rows.getString("kind"), route = detail.route,
+                code = detail.code, appBuild = detail.appBuild, minServerRelease = detail.minServerRelease,
+                errorId = detail.errorId, uploads = detail.occurrenceCount ?: "1",
+                firstRefusedAt = detail.first ?: return null, lastRefusedAt = detail.last ?: return null,
+            )
+        }
 
         internal fun readPage(rows: ResultSet, limit: Int, offset: Int): ParticipantAlertPage {
             val participants = mutableListOf<ParticipantActivity>()
@@ -219,13 +299,12 @@ internal class ParticipantAlerts(private val storage: StorageResolver) {
                     reason = item["reason"]?.textValue()?.takeIf { it in setOf("refused", "dropped", "deleted", "expired") },
                     total = item.number("total"), first = item.instant("first"), last = item.instant("last"),
                     occurrenceCount = item.number("occurrence_count"),
+                    device = item.refusalText("device"), route = item.refusalText("route"), code = item.refusalText("code"),
+                    appBuild = item.refusalText("app_build"), minServerRelease = item.refusalText("min_server_release"),
+                    serverRelease = item.refusalText("server_release"), errorId = item.refusalText("error_id"),
                 )
             }
         }
-
-        private fun JsonNode.number(key: String): String? = get(key)?.takeIf { it.isNumber }?.asText()
-        private fun JsonNode.instant(key: String): String? =
-            get(key)?.textValue()?.let { OffsetDateTime.parse(it).toInstant().toString() }
 
         private val researchStreams = CollectionSource.entries.filter { source ->
             source.active && source.table != null && source.privacyClass !in setOf(
@@ -270,9 +349,10 @@ internal class ParticipantAlerts(private val storage: StorageResolver) {
                 put("gap_factor", factor)
                 put("volume_percent", policy.lowVolumePercent.toLong())
                 put("clock_skew_seconds", policy.clockSkewSeconds.toLong())
-                for (source in researchStreams) {
-                    val setting = collection?.effectiveSettings(source) ?: continue
-                    if (!setting.enabled) continue
+                val enabled = researchStreams.mapNotNull { source ->
+                    collection?.effectiveSettings(source)?.takeIf { it.enabled }?.let { source to it }
+                }
+                for ((source, setting) in enabled) {
                     val cadence = cadenceSeconds(source, setting)
                     // Event-driven sources have no daily quota. Allow at least the normal polling interval.
                     val interval = cadence ?: CollectionCadence.DEFAULT_COLLECTION.intervalSeconds
@@ -286,3 +366,12 @@ internal class ParticipantAlerts(private val storage: StorageResolver) {
         }
     }
 }
+
+private fun ResultSet.time(column: String): String? = getObject(column, OffsetDateTime::class.java)?.toInstant()?.toString()
+
+private val REFUSAL_TEXT = Regex("[A-Za-z0-9_./:+-]{1,128}")
+private fun JsonNode.refusalText(key: String): String? = get(key)?.textValue()?.takeIf(REFUSAL_TEXT::matches)
+
+private fun JsonNode.number(key: String): String? = get(key)?.takeIf { it.isNumber }?.asText()
+private fun JsonNode.instant(key: String): String? =
+    get(key)?.textValue()?.let { OffsetDateTime.parse(it).toInstant().toString() }

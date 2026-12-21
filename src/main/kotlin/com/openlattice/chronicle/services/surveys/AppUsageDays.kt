@@ -16,11 +16,13 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
+import java.util.UUID
 
 /** Tie order at one instant: a session closes before the next one opens, so an activity switch keeps both. */
 internal enum class UsageTransitionKind { BACKGROUND, SHUTDOWN, STARTUP, FOREGROUND }
 
-internal data class UsageTransition(val app: String, val label: String?, val at: Instant, val kind: UsageTransitionKind)
+internal data class UsageTransition(val app: String, val label: String?, val at: Instant, val kind: UsageTransitionKind,
+                                    val device: UUID? = null)
 
 /** How a study asks about one survey day. */
 public data class AppUsageDayRules(val zone: ZoneId, val thresholdSeconds: Int, val frequency: AppUsageFrequency)
@@ -72,7 +74,7 @@ internal object AppUsageDays {
     /**
      * Foreground intervals per app inside [span]. A session counts by the transition that ends it, wherever that falls,
      * so pass each app's last transition before the span and its first one from the span end, with the restarts
-     * around them: use across midnight, and a whole day in one app, counts. A shutdown closes every session; a startup
+     * around them: use across midnight, and a whole day in one app, counts. A shutdown closes every session on that device; a startup
      * without one (power loss) drops them, as nothing tells how long they lasted. A foreground while open re-anchors
      * the session for the same reason. A session with nothing after it yet counts only to the last transition the
      * server has: the phone's later events may simply not be uploaded, so nothing tells it lasted longer.
@@ -81,27 +83,11 @@ internal object AppUsageDays {
      */
     fun foreground(transitions: List<UsageTransition>, span: OpenEndRange<Instant>,
                    stops: List<Instant> = emptyList()): Map<String, List<OpenEndRange<Instant>>> {
-        val lastSeen = transitions.maxOfOrNull { it.at } ?: return emptyMap()
         val ends = stops.map { UsageTransition("", null, it, UsageTransitionKind.SHUTDOWN) }
-        val open = HashMap<String, Instant>()
         val intervals = HashMap<String, MutableList<OpenEndRange<Instant>>>()
-        fun close(app: String, from: Instant, to: Instant) {
-            val start = maxOf(from, span.start)
-            val end = minOf(to, span.endExclusive)
-            if (start < end) intervals.getOrPut(app) { mutableListOf() }.add(start..<end)
+        transitions.groupBy { it.device }.values.forEach { events ->
+            collectDeviceForeground(events, span, ends, intervals)
         }
-        (transitions + ends).sortedWith(compareBy({ it.at }, { it.kind })).forEach { event ->
-            when (event.kind) {
-                UsageTransitionKind.FOREGROUND -> open[event.app] = event.at
-                UsageTransitionKind.BACKGROUND -> open.remove(event.app)?.let { close(event.app, it, event.at) }
-                UsageTransitionKind.SHUTDOWN -> {
-                    open.forEach { (app, from) -> close(app, from, event.at) }
-                    open.clear()
-                }
-                UsageTransitionKind.STARTUP -> open.clear()
-            }
-        }
-        open.forEach { (app, from) -> close(app, from, lastSeen) }
         return intervals
     }
 
@@ -183,6 +169,34 @@ internal object AppUsageDays {
         val end = minOf(first.endExclusive, second.endExclusive)
         return if (start < end) start..<end else null
     }
+}
+
+/** All session boundaries, including the last known timestamp, belong to a single phone. */
+private fun collectDeviceForeground(
+    transitions: List<UsageTransition>,
+    span: OpenEndRange<Instant>,
+    ends: List<UsageTransition>,
+    intervals: MutableMap<String, MutableList<OpenEndRange<Instant>>>,
+) {
+    val lastSeen = transitions.maxOf { it.at }
+    val open = HashMap<String, Instant>()
+    fun close(app: String, from: Instant, to: Instant) {
+        val start = maxOf(from, span.start)
+        val end = minOf(to, span.endExclusive)
+        if (start < end) intervals.getOrPut(app) { mutableListOf() }.add(start..<end)
+    }
+    (transitions + ends).sortedWith(compareBy({ it.at }, { it.kind })).forEach { event ->
+        when (event.kind) {
+            UsageTransitionKind.FOREGROUND -> open[event.app] = event.at
+            UsageTransitionKind.BACKGROUND -> open.remove(event.app)?.let { close(event.app, it, event.at) }
+            UsageTransitionKind.SHUTDOWN -> {
+                open.forEach { (app, from) -> close(app, from, event.at) }
+                open.clear()
+            }
+            UsageTransitionKind.STARTUP -> open.clear()
+        }
+    }
+    open.forEach { (app, from) -> close(app, from, lastSeen) }
 }
 
 /** The study settings that shape its survey days. */

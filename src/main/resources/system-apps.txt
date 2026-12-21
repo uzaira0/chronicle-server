@@ -1,0 +1,32 @@
+# Android packages hidden by default from a new study's app list (default_filtered_apps).
+# The server adds every package below at start and hourly; it never removes one, and a
+# study team can still change its own study's list in the dashboard.
+# One package name per line. A line starting with # is a comment.
+#
+# The Android system process and system UI (notification shade, lock screen, recents).
+android
+com.android.systemui
+com.android.settings
+com.android.providers.settings
+com.android.keychain
+com.android.intentresolver
+com.android.server.telecom
+# Installers and permission prompts.
+com.android.packageinstaller
+com.google.android.packageinstaller
+com.android.permissioncontroller
+com.google.android.permissioncontroller
+# Emergency and wireless alerts.
+com.android.cellbroadcastreceiver
+com.google.android.cellbroadcastreceiver
+# Home screens shipped with the phone or tablet.
+com.android.launcher3
+com.google.android.apps.nexuslauncher
+com.sec.android.app.launcher
+com.miui.home
+com.huawei.android.launcher
+com.oppo.launcher
+net.oneplus.launcher
+com.motorola.launcher3
+com.lge.launcher3
+com.amazon.firelauncher

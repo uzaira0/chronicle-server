@@ -12,6 +12,7 @@ import com.openlattice.chronicle.filters.ApiKeyAuthenticationFilter
 import com.openlattice.chronicle.filters.ConcurrentEditFilter
 import com.openlattice.chronicle.filters.CreateReceiptFilter
 import com.openlattice.chronicle.filters.JwtBlocklistFilter
+import com.openlattice.chronicle.filters.MinServerReleaseFilter
 import com.openlattice.chronicle.filters.ParticipantFormAccessFilter
 import com.openlattice.chronicle.filters.RLSContextFilter
 import com.openlattice.chronicle.filters.ServerReleaseHeaderFilter
@@ -19,6 +20,7 @@ import com.openlattice.chronicle.observability.ApiMetricsFilter
 import com.openlattice.chronicle.security.MetricsAuthenticationFilter
 import com.openlattice.chronicle.services.apikeys.ApiKeyService
 import com.openlattice.chronicle.services.participantaccess.ParticipantFormAccessService
+import com.openlattice.chronicle.services.upload.UploadRefusalRecorder
 import com.openlattice.chronicle.storage.StorageResolver
 import com.openlattice.chronicle.storage.rls.RLSContextManager
 import jakarta.servlet.Filter
@@ -119,6 +121,7 @@ public open class SecurityFilterRegistrationsPod(
         chronicleAuthConfiguration: ChronicleAuthConfiguration,
         jwtBlocklist: JwtBlocklist? = null,
         rlsContextManager: RLSContextManager? = null,
+        @Value("\${RELEASE_VERSION:}") release: String = "",
     ): SecurityFilterRegistration = SecurityFilterRegistration { http ->
         http.addFilterBefore(
             ParticipantFormAccessFilter(participantFormAccessService),
@@ -144,6 +147,10 @@ public open class SecurityFilterRegistrationsPod(
             )
         }
 
+        // After authentication and authorization, so a refusal is recorded only for the device a key proved, and
+        // before any controller reads a body.
+        http.addFilterAfter(MinServerReleaseFilter(release, UploadRefusalRecorder(storageResolver)),
+            AuthorizationFilter::class.java)
         http.addFilterAfter(ConcurrentEditFilter(storageResolver, studyAuthorizationService),
             AuthorizationFilter::class.java)
         http.addFilterAfter(CreateReceiptFilter(storageResolver, studyAuthorizationService) { mobileSecurityConfiguration.internalWebSecret },

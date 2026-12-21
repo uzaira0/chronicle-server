@@ -1,6 +1,8 @@
 package com.openlattice.chronicle.services.enrollment
 
+import com.openlattice.chronicle.generated.EnrollmentAttemptContracts
 import com.openlattice.chronicle.services.studies.CollectionUploadRequest
+import com.openlattice.chronicle.services.studies.StudyLimitsService
 import com.openlattice.chronicle.services.studies.requireWritable
 import com.openlattice.chronicle.services.upload.StorageIngest
 import com.openlattice.chronicle.storage.StorageLayout
@@ -23,6 +25,8 @@ import com.openlattice.chronicle.participants.Participant
 import com.openlattice.chronicle.postgres.ResultSetAdapters
 import com.openlattice.chronicle.services.candidates.CandidateManager
 import com.openlattice.chronicle.sources.AndroidDevice
+import com.openlattice.chronicle.i18n.Messages
+import com.openlattice.chronicle.storage.ParticipantHistoryRepository
 import com.openlattice.chronicle.sources.IOSDevice
 import com.openlattice.chronicle.sources.SourceDevice
 import com.openlattice.chronicle.sources.SourceDeviceType
@@ -52,6 +56,7 @@ import org.springframework.security.access.AccessDeniedException
 import org.springframework.stereotype.Service
 import org.springframework.web.server.ResponseStatusException
 import java.sql.Connection
+import java.sql.ResultSet
 import java.sql.SQLException
 import java.time.OffsetDateTime
 import java.util.*
@@ -119,6 +124,38 @@ public open class EnrollmentService(
                 WHERE ${STUDY_ID.name} = ? AND ${PARTICIPANT_ID.name} = ? AND ${RANDOM_DEVICE_ID.name} = ?
         """.trimIndent()
 
+
+        internal val PARTICIPANT_LIMIT_SQL = """
+            SELECT participant_limit FROM study_limits
+            WHERE study_id = ? AND participant_limit IS NOT NULL FOR UPDATE
+        """.trimIndent()
+
+        /** The caller holds a shared study lock so that even a previously unlimited study cannot change under us. */
+        internal fun requireParticipantLimit(connection: Connection, studyId: UUID, participantId: String, restoring: Boolean = false) {
+            val limit = connection.prepareStatement(PARTICIPANT_LIMIT_SQL).use { ps ->
+                ps.setObject(1, studyId)
+                ps.executeQuery().use { rows ->
+                    if (!rows.next()) return
+                    (rows.getObject(1) as? Number)?.toInt() ?: return
+                }
+            }
+            // Read again after the lock wait. Count every other device holder so retries cannot use a second place.
+            if (StudyLimitsService.enrolledParticipants(connection, studyId, excluding = participantId) < limit) return
+            // A status change without a device does not use a place until a phone actually enrolls.
+            if (restoring && !hasDevice(connection, studyId, participantId)) return
+            throw EnrollmentAttemptEndedException(
+                HttpStatus.CONFLICT, Messages.get("error.enrollment.participantLimitReached"),
+                EnrollmentAttemptContracts.PARTICIPANT_LIMIT_REACHED_CODE,
+            )
+        }
+
+        private fun hasDevice(connection: Connection, studyId: UUID, participantId: String): Boolean =
+            connection.prepareStatement("SELECT 1 FROM ${DEVICES.name} WHERE study_id = ? AND participant_id = ?").use { ps ->
+                ps.setObject(1, studyId)
+                ps.setString(2, participantId)
+                ps.executeQuery().use { it.next() }
+            }
+
         private val COUNT_STUDY_PARTICIPANTS = """
             SELECT count(*) FROM ${STUDY_PARTICIPANTS.name} WHERE ${STUDY_ID.name} = ? AND ${PARTICIPANT_ID.name} = ?
         """.trimIndent()
@@ -163,7 +200,7 @@ public open class EnrollmentService(
                                       '${ParticipationStatus.ENROLLED.name}', '${ParticipationStatus.PAUSED.name}',
                                       '${ParticipationStatus.COLLECTION_COMPLETED.name}')
                             THEN '${ParticipationStatus.PAUSED.name}'
-                            WHEN (study.lifecycle_status <> '${StudyLifecycleStatus.ACTIVE.name}' OR limits.study_ends <= now())
+                            WHEN (study.lifecycle_status <> '${StudyLifecycleStatus.ACTIVE.name}' OR least(limits.study_ends, limits.data_expires) <= now())
                                   AND participant.${PARTICIPATION_STATUS.name} = '${ParticipationStatus.ENROLLED.name}'
                             THEN '${ParticipationStatus.PAUSED.name}' ELSE participant.${PARTICIPATION_STATUS.name}
                        END AS ${PARTICIPATION_STATUS.name},
@@ -268,6 +305,7 @@ public open class EnrollmentService(
                 DeletionStudyFence.shared(connection, studyId)
                 ParticipantErasureFence.requireReusable(connection, studyId, participantId)
                 ParticipantCollectionGate(connection).requireActive(studyId)
+                requireParticipantLimit(connection, studyId, participantId)
                 val modern = StorageLayout.isModern(connection)
                 val (result, inserted) = connection.prepareStatement(insertDeviceSql(modern)).use { ps ->
                     ps.setObject(1, studyId)
@@ -289,6 +327,16 @@ public open class EnrollmentService(
                         check(rs.next()) { "INSERT RETURNING produced no result" }
                         rs.getObject(RANDOM_DEVICE_ID.name, UUID::class.java) to (modern && rs.getBoolean(2))
                     }
+                }
+                val sharedDevice = when (sourceDevice) {
+                    is AndroidDevice -> sourceDevice.sharedDevice
+                    is IOSDevice -> sourceDevice.sharedDevice
+                    else -> null
+                }
+                if (modern && inserted && sharedDevice != null) {
+                    ParticipantHistoryRepository(connection).recordSharedDevice(
+                        studyId, participantId, result, deviceType, sharedDevice, OffsetDateTime.now(),
+                    )
                 }
                 if (modern && sourceDevice is IOSDevice) {
                     val request = CollectionUploadRequest(studyId, participantId, result, null, null)
@@ -430,6 +478,7 @@ public open class EnrollmentService(
                     val modern = StorageLayout.isModern(connection)
                     val query = if (modern) {
                         GET_DEVICE_PARTICIPATION_STATUS.replace("limits.study_ends", "limits.study_ends_at")
+                            .replace("limits.data_expires", "limits.data_expires_at")
                     } else GET_DEVICE_PARTICIPATION_STATUS
                     connection.prepareStatement(query).use { ps ->
                         ps.setObject(1, studyId)
@@ -438,23 +487,7 @@ public open class EnrollmentService(
                         ps.setString(4, participantId)
                         ps.executeQuery().use {
                             check(it.next()) { "Device participation status returned no result" }
-                            val status = when {
-                                it.getBoolean("erased") -> ParticipationStatus.ERASED
-                                it.getString(PARTICIPATION_STATUS.name) == null ->
-                                    error("No row returned for study=$studyId, participant=$participantId")
-                                else -> ResultSetAdapters.participantStatus(it)
-                            }
-                            val serverTime = it.getObject("server_time", OffsetDateTime::class.java)
-                            val published = keyId != null && status != ParticipationStatus.ERASED
-                            MobileParticipationStatus(status, serverTime,
-                                if (published) ParticipantCollectionGate(connection).captureWindows(studyId, participantId)
-                                else emptyList(),
-                                it.getObject("hard_stopped_at", OffsetDateTime::class.java)?.takeIf { published }
-                                    ?.let { at -> HardStop(it.getLong("hard_stop_generation"), at) },
-                                iosUserIdentificationClockReversal = true.takeIf { published },
-                                purgeCutoff = if (published && modern) {
-                                    currentPurgeCutoff(connection, studyId, participantId, keyId)
-                                } else null)
+                            mobileStatus(it, connection, studyId, participantId, keyId, modern)
                         }
                     }
                 }
@@ -464,6 +497,28 @@ public open class EnrollmentService(
                 }
             }
         }
+
+    private fun mobileStatus(
+        row: ResultSet, connection: Connection, studyId: UUID, participantId: String, keyId: UUID?, modern: Boolean,
+    ): MobileParticipationStatus {
+        val status = when {
+            row.getBoolean("erased") -> ParticipationStatus.ERASED
+            row.getString(PARTICIPATION_STATUS.name) == null ->
+                error("No row returned for study=$studyId, participant=$participantId")
+            else -> ResultSetAdapters.participantStatus(row)
+        }
+        val serverTime = row.getObject("server_time", OffsetDateTime::class.java)
+        val published = keyId != null && status != ParticipationStatus.ERASED
+        return MobileParticipationStatus(status, serverTime,
+            if (published) ParticipantCollectionGate(connection).captureWindows(studyId, participantId)
+            else emptyList(),
+            row.getObject("hard_stopped_at", OffsetDateTime::class.java)?.takeIf { published }
+                ?.let { at -> HardStop(row.getLong("hard_stop_generation"), at) },
+            iosUserIdentificationClockReversal = true.takeIf { published },
+            purgeCutoff = if (published && modern) {
+                currentPurgeCutoff(connection, studyId, participantId, keyId)
+            } else null)
+    }
 
     override fun getStudyParticipants(studyId: UUID): Set<Participant> {
         val hds = storageResolver.getPlatformStorage()

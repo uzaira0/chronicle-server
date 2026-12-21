@@ -60,38 +60,46 @@ class FreshAuditTest {
             whenever(resolver.getDefaultPlatformStorage()).thenReturn(store)
             whenever(resolver.getAuditStorage()).thenReturn(store)
             val audit = PostgresAuditingManager(resolver)
-            fun event(type: AuditEventType) = AuditableEvent(AclKey(UUID.randomUUID()), UUID.randomUUID(),
-                Principal(PrincipalType.USER, "fixture"), type, data = mapOf("label" to "Café"))
-            val denial = event(AuditEventType.ACCESS_DENIED)
-            val success = event(AuditEventType.UPDATE_STUDY)
-            assertEquals(1, audit.recordEvents(listOf(denial)))
-            assertEquals(0, audit.recordEvents(listOf(denial)))
-            pool.connection.use { connection ->
-                connection.autoCommit = false
-                PinnedPlatformConnection.committing(pool, connection) {
-                    audit.recordEvents(connection, listOf(success))
-                }
-            }
-            DriverManager.getConnection(url, "fresh_owner", pass).use { db ->
-                db.prepareStatement("""
-                    SELECT count(*) FROM public.audit WHERE event_id IN (?, ?)
-                      AND details->>'label' = 'Café' AND occurred_at IS NOT NULL
-                """).use { query ->
-                    query.setObject(1, denial.eventId)
-                    query.setObject(2, success.eventId)
-                    query.executeQuery().use { rows -> assertTrue(rows.next()); assertEquals(2, rows.getInt(1)) }
-                }
-                checkDownloads(AuditService(audit), db)
-            }
-            val maps = mock<HazelcastInstance>()
-            val map = mock<IMap<String, Long>>()
-            whenever(maps.getMap<String, Long>(any())).thenReturn(map)
-            whenever(map.name).thenReturn("JWT_BLOCKLIST")
-            val state = JwtBlocklist(maps, resolver)
-            val id = UUID.randomUUID().toString()
-            repeat(2) { assertTrue(state.blockToken(id, Instant.now().plusSeconds(600))) }
-            assertTrue(state.isBlocked(id))
+            recordTypedEvents(pool, url, pass, audit)
+            checkSessionState(resolver)
         }
+    }
+
+    private fun recordTypedEvents(pool: HikariDataSource, url: String, pass: String?, audit: PostgresAuditingManager) {
+        fun event(type: AuditEventType) = AuditableEvent(AclKey(UUID.randomUUID()), UUID.randomUUID(),
+            Principal(PrincipalType.USER, "fixture"), type, data = mapOf("label" to "Café"))
+        val denial = event(AuditEventType.ACCESS_DENIED)
+        val success = event(AuditEventType.UPDATE_STUDY)
+        assertEquals(1, audit.recordEvents(listOf(denial)))
+        assertEquals(0, audit.recordEvents(listOf(denial)))
+        pool.connection.use { connection ->
+            connection.autoCommit = false
+            PinnedPlatformConnection.committing(pool, connection) {
+                audit.recordEvents(connection, listOf(success))
+            }
+        }
+        DriverManager.getConnection(url, "fresh_owner", pass).use { db ->
+            db.prepareStatement("""
+                SELECT count(*) FROM public.audit WHERE event_id IN (?, ?)
+                  AND details->>'label' = 'Café' AND occurred_at IS NOT NULL
+            """).use { query ->
+                query.setObject(1, denial.eventId)
+                query.setObject(2, success.eventId)
+                query.executeQuery().use { rows -> assertTrue(rows.next()); assertEquals(2, rows.getInt(1)) }
+            }
+            checkDownloads(AuditService(audit), db)
+        }
+    }
+
+    private fun checkSessionState(resolver: StorageResolver) {
+        val maps = mock<HazelcastInstance>()
+        val map = mock<IMap<String, Long>>()
+        whenever(maps.getMap<String, Long>(any())).thenReturn(map)
+        whenever(map.name).thenReturn("JWT_BLOCKLIST")
+        val state = JwtBlocklist(maps, resolver)
+        val id = UUID.randomUUID().toString()
+        repeat(2) { assertTrue(state.blockToken(id, Instant.now().plusSeconds(600))) }
+        assertTrue(state.isBlocked(id))
     }
 
     @RestController

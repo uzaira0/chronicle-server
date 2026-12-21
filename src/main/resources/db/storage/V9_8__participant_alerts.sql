@@ -1,18 +1,18 @@
 -- Sensor bursts already maintain stream_status in V6. For other research streams use
 -- actual inserted rows, never an upload attempt, diagnostics, a receipt or a duplicate.
--- Android lifecycle snapshots share the usage stream. A healthy lifecycle
--- heartbeat must never hide a silent application usage source, or vice versa.
+-- Android snapshots travel with usage events. Track their owners separately so that
+-- a battery heartbeat can neither clear a Device State alert nor mask silent app usage.
 ALTER TABLE public.stream_status ADD COLUMN last_usage_at timestamptz,
-                                 ADD COLUMN last_lifecycle_at timestamptz;
+                                 ADD COLUMN last_lifecycle_at timestamptz,
+                                 ADD COLUMN last_battery_at timestamptz,
+                                 ADD COLUMN last_connectivity_at timestamptz,
+                                 ADD COLUMN last_device_settings_at timestamptz;
 CREATE FUNCTION public.chronicle_record_status() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     affected bigint[];
     fields text := 'stream_id, upload_id, recorded_at, offset_seconds, ' || CASE WHEN TG_TABLE_NAME = 'android_usage_events'
-        -- AndroidUsageEventSources.LIFECYCLE_EVENT_TYPES. System UI and
-        -- screen events also use package android but belong to usage.
-        THEN '(app_package_name = ''android'' AND event_type IN
-            (0x10001,0x10002,0x10003,0x10004,0x10010,0x10011,0x10020,0x10021,0x10030))' ELSE 'NULL::boolean' END || ' AS lifecycle';
+        THEN 'public.chronicle_usage_source(app_package_name, event_type)' ELSE 'NULL::text' END || ' AS owner_name';
     records text := 'SELECT ' || fields || ' FROM arrivals';
 BEGIN
     IF TG_OP = 'DELETE' THEN
@@ -32,7 +32,11 @@ BEGIN
         INSERT INTO public.stream_status AS s
         SELECT stream_id, min(received_at), max(received_at), min(recorded_at), max(recorded_at),
                count(*), max(upload_id) FILTER (WHERE received_at = newest),
-               max(received_at) FILTER (WHERE NOT lifecycle), max(received_at) FILTER (WHERE lifecycle)
+               max(received_at) FILTER (WHERE owner_name = 'android_usage_events'),
+               max(received_at) FILTER (WHERE owner_name = 'android_device_lifecycle'),
+               max(received_at) FILTER (WHERE owner_name = 'android_battery'),
+               max(received_at) FILTER (WHERE owner_name = 'android_connectivity'),
+               max(received_at) FILTER (WHERE owner_name = 'android_device_settings')
         FROM batch GROUP BY stream_id ORDER BY stream_id
         ON CONFLICT (stream_id) DO UPDATE SET
             first_stored_at = least(s.first_stored_at, excluded.first_stored_at),
@@ -41,6 +45,9 @@ BEGIN
             last_recorded_at = greatest(s.last_recorded_at, excluded.last_recorded_at),
             last_usage_at = greatest(s.last_usage_at, excluded.last_usage_at),
             last_lifecycle_at = greatest(s.last_lifecycle_at, excluded.last_lifecycle_at),
+            last_battery_at = greatest(s.last_battery_at, excluded.last_battery_at),
+            last_connectivity_at = greatest(s.last_connectivity_at, excluded.last_connectivity_at),
+            last_device_settings_at = greatest(s.last_device_settings_at, excluded.last_device_settings_at),
             records_total = s.records_total + excluded.records_total,
             last_upload_id = CASE WHEN (excluded.last_stored_at, excluded.last_upload_id)
                                      > (s.last_stored_at, s.last_upload_id)
@@ -90,6 +97,21 @@ BEGIN
             EXECUTE FUNCTION public.chronicle_record_status()', family);
     END LOOP;
 END $$;
+
+-- Both the alert refresh and the participant page read the same logical sources.
+-- A source may have arrivals in its native stream and in the shared usage stream.
+CREATE VIEW public.chronicle_source_activity WITH (security_invoker=true) AS
+SELECT s.study_id, s.participant_id, s.device_id, value.source_id, value.last_stored_at
+FROM public.streams s JOIN public.stream_status st USING (stream_id)
+CROSS JOIN LATERAL (VALUES
+    (s.source_id, CASE WHEN s.source_id=1 THEN st.last_usage_at ELSE st.last_stored_at END),
+    (3::smallint, st.last_lifecycle_at),
+    (8::smallint, st.last_battery_at),
+    (28::smallint, st.last_connectivity_at),
+    (30::smallint, st.last_device_settings_at)
+) AS value(source_id, last_stored_at)
+WHERE value.last_stored_at IS NOT NULL;
+GRANT SELECT ON public.chronicle_source_activity TO chronicle_app;
 
 -- Retain the arrival time independently of the capture date. A late phone
 -- upload can report an old day. Unchanged retries must not renew a loss.
@@ -248,7 +270,7 @@ BEGIN
             FROM current_history h JOIN choices c USING (device_id)
             JOIN public.sources source ON source.name=c.name AND source.is_active AND p_windows ? source.name
                 AND split_part(source.name,'_',1) = h.platform
-                AND source.name NOT IN ('android_upload_diagnostics','android_sensor_availability','ios_upload_diagnostics')
+                AND source.name NOT IN ('android_upload_diagnostics','android_sensor_availability','ios_chronicle_diagnostics')
             WHERE h.ordinal=1 AND c.accepted AND c.settings_version>0
               AND c.settings_version BETWEEN (p_windows->>('epoch_'||source.name))::int
                                          AND (p_windows->>'settings_version')::int
@@ -256,12 +278,17 @@ BEGIN
         ), missing AS (
             SELECT d.participant_id, d.source_id, d.seconds, timing.last_stored_at,
                    -- Count only open seconds, even across overlapping study and participant pauses.
-                   greatest(timing.last_stored_at,d.active_from) AS since,d.closed
-            FROM decisions d LEFT JOIN public.streams s
-              ON s.device_id = d.device_id AND s.source_id = CASE WHEN d.source_id=3 THEN 1 ELSE d.source_id END
-            LEFT JOIN public.stream_status st USING (stream_id)
-            CROSS JOIN LATERAL (SELECT CASE d.source_id WHEN 1 THEN st.last_usage_at
-                WHEN 3 THEN st.last_lifecycle_at ELSE st.last_stored_at END AS last_stored_at) timing
+                   greatest(timing.last_stored_at,d.active_from,app.active_from) AS since,d.closed
+            FROM decisions d
+            LEFT JOIN decisions app ON d.name='android_device_lifecycle'
+                AND app.device_id=d.device_id AND app.name='android_usage_events'
+            CROSS JOIN LATERAL (
+                SELECT max(st.last_stored_at) AS last_stored_at
+                FROM public.chronicle_source_activity st
+                WHERE st.device_id=d.device_id AND st.source_id=d.source_id
+            ) timing
+            -- Without App Usage, Device State can only report low memory, which may never occur.
+            WHERE d.name<>'android_device_lifecycle' OR app.device_id IS NOT NULL
         ), daily AS (
             -- Inspect recent arrivals by receipt, including backlogged days.
             -- Also synthesize a zero when a fully elapsed scheduled day has no
@@ -356,7 +383,9 @@ BEGIN
     WHEN NOT MATCHED BY TARGET THEN
         INSERT (study_id,participant_id,source_id,kind,first_seen_at,last_seen_at,details)
         VALUES (p_study,needed.participant_id,needed.source_id,needed.kind,now(),now(),needed.details)
+    -- The backend opens and resolves refused-upload alerts as it answers each request (below).
     WHEN NOT MATCHED BY SOURCE AND a.study_id = p_study AND a.cleared_at IS NULL
+        AND a.kind NOT IN ('SERVER_UPDATE_REQUIRED','UPLOAD_REQUEST_REFUSED')
         THEN UPDATE SET cleared_at = now();
 END $$;
 REVOKE ALL ON FUNCTION public.chronicle_refresh_alerts(uuid,jsonb) FROM PUBLIC;
@@ -400,3 +429,85 @@ REVOKE ALL ON FUNCTION public.chronicle_acknowledge_alert(uuid,uuid,text),
     public.chronicle_clear_alert(uuid,uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.chronicle_acknowledge_alert(uuid,uuid,text),
     public.chronicle_clear_alert(uuid,uuid) TO chronicle_app;
+
+-- An upload the server refused as a whole request never reaches a stream, so no arrival and no phone
+-- counter shows it. The backend records it here after authenticating the device: either the app
+-- needs a newer server release (SERVER_UPDATE_REQUIRED, one entry), or the server could not accept
+-- the request on a route (UPLOAD_REQUEST_REFUSED, one entry per route). Values are server-made.
+CREATE FUNCTION public.chronicle_record_upload_refusal(
+    p_study uuid, p_participant text, p_kind text, p_detail jsonb
+) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    stamp jsonb := to_jsonb(now());
+    entry jsonb;
+BEGIN
+    IF NOT public.chronicle_rls_is_admin() THEN
+        RAISE insufficient_privilege USING MESSAGE = 'Recording an upload refusal requires the system context';
+    END IF;
+    IF p_kind NOT IN ('SERVER_UPDATE_REQUIRED','UPLOAD_REQUEST_REFUSED')
+       OR jsonb_typeof(p_detail) IS DISTINCT FROM 'object'
+       OR (p_kind = 'UPLOAD_REQUEST_REFUSED') IS DISTINCT FROM (p_detail ? 'route')
+       OR p_detail->>'device' !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+       OR NOT p_detail ? 'device'
+       OR EXISTS (
+        SELECT FROM jsonb_each(p_detail) f
+        WHERE f.key NOT IN ('device','route','code','app_build','min_server_release','server_release','error_id')
+           OR jsonb_typeof(f.value) <> 'string' OR length(f.value #>> '{}') NOT BETWEEN 1 AND 128
+    ) THEN
+        RAISE invalid_parameter_value USING MESSAGE = 'Expected a refusal kind, its device and its server-made fields';
+    END IF;
+    entry := p_detail || jsonb_build_object('first', stamp, 'last', stamp, 'occurrence_count', 1);
+    -- One entry for each device and route; a repeat keeps its first time and counts up.
+    INSERT INTO public.participant_alerts AS a
+        (study_id,participant_id,kind,source_id,first_seen_at,last_seen_at,details)
+    SELECT p_study, p_participant, p_kind, NULL, now(), now(), jsonb_build_array(entry)
+    FROM public.chronicle_alert_eligible e
+    WHERE e.study_id = p_study AND e.participant_id = p_participant
+    ON CONFLICT (study_id, participant_id, kind, source_id) WHERE cleared_at IS NULL DO UPDATE SET
+        last_seen_at = now(),
+        details = (
+            SELECT coalesce(jsonb_agg(
+                       CASE WHEN (d.value->>'device', d.value->>'route')
+                                 IS NOT DISTINCT FROM (p_detail->>'device', p_detail->>'route')
+                            THEN d.value || p_detail || jsonb_build_object('last', stamp, 'occurrence_count',
+                                     coalesce((d.value->>'occurrence_count')::bigint, 0) + 1)
+                            ELSE d.value END ORDER BY d.ordinality), '[]'::jsonb)
+                   || CASE WHEN bool_or((d.value->>'device', d.value->>'route')
+                                        IS NOT DISTINCT FROM (p_detail->>'device', p_detail->>'route'))
+                           THEN '[]'::jsonb ELSE jsonb_build_array(entry) END
+            FROM jsonb_array_elements(a.details) WITH ORDINALITY d
+        );
+    RETURN FOUND;
+END $$;
+
+-- The same device's next accepted request on that route (or, for SERVER_UPDATE_REQUIRED, its next
+-- request this server release can serve) removes the entry. The alert closes with its last entry.
+CREATE FUNCTION public.chronicle_resolve_upload_refusal(
+    p_study uuid, p_participant text, p_kind text, p_device uuid, p_route text
+) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    IF NOT public.chronicle_rls_is_admin() THEN
+        RAISE insufficient_privilege USING MESSAGE = 'Resolving an upload refusal requires the system context';
+    END IF;
+    UPDATE public.participant_alerts a
+    SET details = rest.details, cleared_at = CASE WHEN rest.details = '[]'::jsonb THEN now() END
+    FROM (
+        SELECT x.alert_id, coalesce((
+                   SELECT jsonb_agg(d.value ORDER BY d.ordinality)
+                   FROM jsonb_array_elements(x.details) WITH ORDINALITY d
+                   WHERE (d.value->>'device', d.value->>'route') IS DISTINCT FROM (p_device::text, p_route)),
+                   '[]'::jsonb) AS details
+        FROM public.participant_alerts x
+        WHERE x.study_id = p_study AND x.participant_id = p_participant AND x.kind = p_kind
+          AND x.kind IN ('SERVER_UPDATE_REQUIRED','UPLOAD_REQUEST_REFUSED') AND x.cleared_at IS NULL
+        FOR UPDATE
+    ) rest
+    WHERE a.alert_id = rest.alert_id AND rest.details IS DISTINCT FROM a.details;
+    RETURN FOUND;
+END $$;
+REVOKE ALL ON FUNCTION public.chronicle_record_upload_refusal(uuid,text,text,jsonb),
+    public.chronicle_resolve_upload_refusal(uuid,text,text,uuid,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.chronicle_record_upload_refusal(uuid,text,text,jsonb),
+    public.chronicle_resolve_upload_refusal(uuid,text,text,uuid,text) TO chronicle_app;

@@ -95,7 +95,7 @@ class WebhookServiceTest {
         val reference = ParticipantRef.fromParticipantId(participantId)
         val payloads = mapOf(
             WebhookEventType.PARTICIPANT_ENROLLED to WebhookPayload.ParticipantEnrolled(reference, ParticipationStatus.ENROLLED.name),
-            WebhookEventType.DATA_SUBMITTED to WebhookPayload.DataSubmitted(reference, ParticipantDataType.AndroidUsageEvents, 2),
+            WebhookEventType.DATA_SUBMITTED to WebhookPayload.DataSubmitted(reference, ParticipantDataType.AndroidAppUsage, 2),
         )
         payloads.forEach { (event, payload) -> service.enqueueEvent(mockConnection, UUID.randomUUID(), event, payload) }
         val bodies = ArgumentCaptor.forClass(String::class.java)
@@ -129,7 +129,7 @@ class WebhookServiceTest {
         }
         assertEquals(refused.reason, test.reason)
         assertEquals(0, disabled.enqueueEvent(mockConnection, UUID.randomUUID(), WebhookEventType.DATA_SUBMITTED,
-            WebhookPayload.DataSubmitted(ParticipantRef.fromParticipantId("p"), ParticipantDataType.AndroidUsageEvents, 1)))
+            WebhookPayload.DataSubmitted(ParticipantRef.fromParticipantId("p"), ParticipantDataType.AndroidAppUsage, 1)))
         disabled.dispatchPendingDeliveries()
         verify(idGenerationService, never()).getNextId()
         verify(storageResolver, never()).getPlatformStorage()
@@ -270,14 +270,14 @@ class WebhookServiceTest {
     }
 
     private fun publishFixtureEvent() = PinnedPlatformConnection.committing(mockHds, mockConnection) {
-        service.withDataSubmission(UUID.randomUUID(), "fixture-participant", ParticipantDataType.AndroidUsageEvents) { 1 }
+        service.withDataSubmission(UUID.randomUUID(), "fixture-participant", ParticipantDataType.AndroidAppUsage) { 1 }
     }
 
     @Test
     fun dataSubmissionRequiresItsTransactionBeforeExecutingTheWrite() {
         var written = false
         assertThrows(IllegalStateException::class.java) {
-            service.withDataSubmission(UUID.randomUUID(), "fixture-participant", ParticipantDataType.AndroidUsageEvents) {
+            service.withDataSubmission(UUID.randomUUID(), "fixture-participant", ParticipantDataType.AndroidAppUsage) {
                 written = true
                 1
             }

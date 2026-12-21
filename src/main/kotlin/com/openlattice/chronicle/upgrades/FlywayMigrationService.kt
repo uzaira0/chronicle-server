@@ -74,7 +74,7 @@ public class FlywayMigrationService(
         // Registering the legacy framework tables can recreate names moved into the archive.
         val modern = dataSource.connection.use { connection ->
             if (connection.metaData.databaseMajorVersion == 19) installIfEmpty(connection)
-            StorageLayout.isModern(connection)
+            StorageLayout.verifyForStartup(connection)
         }
         if (modern) {
             logger.info("Verified independent PostgreSQL 19 storage baseline")
@@ -110,7 +110,7 @@ public class FlywayMigrationService(
                 val fresh = storageSql("storage-bootstrap/fresh.sql")
                 sql.execute(fresh.replace("\\ir controls.sql", storageSql("storage-bootstrap/controls.sql")))
                 sql.installStorageBaseline()
-                check(StorageLayout.isModern(connection))
+                check(StorageLayout.verifyForStartup(connection))
                 connection.commit()
             }
         }

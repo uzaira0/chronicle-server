@@ -256,7 +256,7 @@ internal object CollectionModuleContractMatrix {
             ingestionTimestampColumn = "uploaded_at",
             rls = RlsExpectation.Policy("study_isolation_usage_events"),
             exportEligible = true,
-            exportNote = "ParticipantDataType.AndroidUsageEvents lane (StudyController export -> " +
+            exportNote = "ParticipantDataType.AndroidAppUsage lane (StudyController export -> " +
                 "DataDownloadService.getParticipantsUsageEventsData).",
         ),
         ModuleContractRow(
@@ -356,33 +356,46 @@ internal object CollectionModuleContractMatrix {
             exportNote = "No server-side data to export.",
         ),
 
-        // ---- snapshot upsert ----
+        // ---- PG19-only modules: the legacy V17 layout has no table for them ----
         ModuleContractRow(
-            module = AndroidCollectionSource.SENSOR_AVAILABILITY,
-            // Ingested directly by StudyController.reportAndroidSensorAvailability via
-            // UPSERT_SENSOR_AVAILABILITY_SQL (no services.upload class exists for it).
-            handlerClass = "com.openlattice.chronicle.controllers.StudyController",
+            module = AndroidCollectionSource.NOTIFICATIONS,
+            // The controller builds AndroidNotificationsUploadService itself, like the other separated Android types.
+            handlerClass = STUDY_CONTROLLER,
             handlerIsPodBean = false,
-            controllerMethod = "reportAndroidSensorAvailability",
+            controllerMethod = "uploadNotifications",
             controllerClass = STUDY_CONTROLLER,
-            v4EndpointMethod = "reportAndroidSensorAvailabilityV4",
-            endpoint = "POST /v4/study/{studyId}/participant/{participantId}/android/sensors/availability",
-            table = "android_device_sensor_availability",
-            idempotency = Idempotency.UniqueKey(
-                setOf("study_id", "participant_id", "random_device_id"),
-                "PRIMARY KEY (study_id, participant_id, random_device_id); latest-snapshot upsert via " +
-                    "ON CONFLICT ... DO UPDATE (overwriteOnConflict)",
-            ),
-            studyScopeColumn = "study_id",
-            participantScopeColumn = "participant_id",
-            deviceScopeColumn = "random_device_id",
-            eventTimestampColumn = "reported_at",
-            ingestionTimestampColumn = "reported_at",
-            ingestionTimestampNote = "Snapshot table: reported_at is set to now() at ingestion and " +
-                "doubles as the event time of the latest report.",
-            rls = RlsExpectation.Policy("study_isolation_android_device_sensor_availability"),
-            exportEligible = true,
-            exportNote = "ParticipantDataType.AndroidSensorAvailability exports the latest device-capability snapshot.",
+            v4EndpointMethod = "uploadAndroidNotifications",
+            endpoint = "POST ${requireNotNull(AndroidCollectionSource.NOTIFICATIONS.uploadPath).removePrefix("/chronicle")}",
+            table = null,
+            noTableReason = "Stored only by the PG19 layout (android_notifications); a legacy V17 server has no such table.",
+            idempotency = null,
+            studyScopeColumn = null,
+            participantScopeColumn = null,
+            eventTimestampColumn = null,
+            ingestionTimestampColumn = null,
+            rls = RlsExpectation.NotApplicable("No legacy table; PG19 android_notifications carries the stream policy."),
+            exportEligible = false,
+            exportNote = "ParticipantDataType.AndroidNotifications downloads android_notifications on the PG19 layout.",
+        ),
+        ModuleContractRow(
+            module = IosCollectionSource.CHRONICLE_DIAGNOSTICS,
+            handlerClass = "com.openlattice.chronicle.services.upload.UploadDiagnosticsUploadService",
+            handlerIsPodBean = true,
+            controllerMethod = "uploadIosDiagnostics",
+            controllerClass = STUDY_CONTROLLER,
+            v4EndpointMethod = "uploadIosDiagnosticsV4",
+            endpoint = "POST ${requireNotNull(IosCollectionSource.CHRONICLE_DIAGNOSTICS.uploadPath).removePrefix("/chronicle")}",
+            table = null,
+            noTableReason = "Stored only by the PG19 layout (upload_diagnostics rows of the ios_chronicle_diagnostics " +
+                "stream); a legacy V17 server has no iPhone diagnostics table.",
+            idempotency = null,
+            studyScopeColumn = null,
+            participantScopeColumn = null,
+            eventTimestampColumn = null,
+            ingestionTimestampColumn = null,
+            rls = RlsExpectation.NotApplicable("No legacy table; PG19 upload_diagnostics carries the stream policy."),
+            exportEligible = false,
+            exportNote = "ParticipantDataType.IosChronicleDiagnostics downloads export_ios_upload_diagnostics on the PG19 layout.",
         ),
 
         // ---- questionnaire ----
@@ -745,7 +758,9 @@ class CollectionModuleCoverageMatrixTest {
         val unsupported = rows.filterNot { row ->
             row.exportEligible ||
                 row.module == AndroidCollectionSource.QUESTIONNAIRE ||
-                (row.module == AndroidCollectionSource.UPLOAD_DIAGNOSTICS && row.table == null)
+                (row.module == AndroidCollectionSource.UPLOAD_DIAGNOSTICS && row.table == null) ||
+                // PG19-only modules download from their PG19 tables; the legacy layout has none.
+                (row.table == null && row.noTableReason.orEmpty().startsWith("Stored only by the PG19 layout"))
         }
         assertTrue(
             "Modules silently collect data without a researcher download path: " +

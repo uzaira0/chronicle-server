@@ -43,6 +43,7 @@ public open class StudyLimitsMapstore(hds: HikariDataSource) :
         ps.setObject(index + 1, mapper.writeValueAsString(value.dataRetentionDuration))
         ps.setObject(index + 2, value.studyEnds)
         ps.setObject(index + 3, value.studyDataExpires)
+        ps.setObject(index + 4, value.participantLimit)
     }
 
     override fun mapToKey(rs: ResultSet): UUID = rs.getObject(STUDY_ID.name, UUID::class.java)

@@ -4,7 +4,7 @@ import com.geekbeast.util.StopWatch
 import com.openlattice.chronicle.collection.AndroidActivityRecognitionEvent
 import com.openlattice.chronicle.storage.ChroniclePostgresTables
 import com.openlattice.chronicle.storage.StorageResolver
-import com.openlattice.chronicle.storage.ParticipantPurgeCutoff
+import com.openlattice.chronicle.storage.PurgeCutoffBatches
 import org.slf4j.LoggerFactory
 import org.slf4j.event.Level
 import java.sql.PreparedStatement
@@ -55,7 +55,7 @@ public open class ActivityRecognitionEventsUploadService(
             level = Level.INFO,
             logger = logger,
         ).use {
-            ParticipantPurgeCutoff.withFullyPermittedBatch(
+            PurgeCutoffBatches.withFullyPermittedBatch(
                 storageResolver.getPlatformStorage(), studyId, participantId, data, { it.timestamp }, "activity_recognition",
             ) { connection, retained ->
                 connection.prepareStatement(INSERT_ACTIVITY_EVENTS_SQL).use { ps ->

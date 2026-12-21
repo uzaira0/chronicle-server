@@ -12,7 +12,8 @@ import java.time.OffsetDateTime
 import java.time.ZoneOffset
 import java.util.UUID
 
-internal const val IOS_DIAGNOSTICS = "ios_upload_diagnostics"
+/** The iPhone Chronicle Diagnostics source (sources.name); its rows share upload_diagnostics with Android's. */
+internal const val IOS_DIAGNOSTICS = "ios_chronicle_diagnostics"
 
 internal fun StorageIngest.persistDiagnostics(
     platform: CollectionPlatform,
@@ -22,7 +23,7 @@ internal fun StorageIngest.persistDiagnostics(
     activation: OffsetDateTime,
     cutoff: OffsetDateTime?,
 ): UploadReceipt {
-    val source = "${platform.name}_upload_diagnostics"
+    val source = if (platform == CollectionPlatform.ios) IOS_DIAGNOSTICS else "android_upload_diagnostics"
     val family = if (platform == CollectionPlatform.ios) 26 else 27
     val submitted = events.mapTo(linkedSetOf()) { it.id }
     releaseSpans.mapTo(submitted) { it.id }
@@ -34,7 +35,8 @@ internal fun StorageIngest.persistDiagnostics(
     ParticipantPurgeCutoff.requireResolvedCutoff(lossCounts.count {
         !ParticipantPurgeCutoff.permits(cutoff, it.day.atStartOfDay().atOffset(ZoneOffset.UTC))
     }, "upload_loss_counts")
-    requireUploadRow(lossCounts.none { it.day.isBefore(activation.withOffsetSameInstant(ZoneOffset.UTC).toLocalDate()) }) { "Counter predates enrollment" }
+    val activationDay = activation.withOffsetSameInstant(ZoneOffset.UTC).toLocalDate()
+    requireUploadRow(lossCounts.none { it.day.isBefore(activationDay) }) { "Counter predates enrollment" }
     val (study, participant) = request
     val erased = query("""
         SELECT event_id FROM upload_diagnostic_erasures WHERE study_id = ?
@@ -59,6 +61,16 @@ internal fun StorageIngest.persistDiagnostics(
             fields["module_family"] = code("V17DiagnosticModule", e.moduleFamily)
             fields["issue_code"] = code("V17DiagnosticIssue", e.issueCode)
             fields["http_status"] = e.httpStatus
+            fields["exit_reason"] = e.exitReason
+            fields["read_outcome"] = code("upload_diagnostics.read_outcome", e.readOutcome?.name)
+            fields["read_trigger"] = code("upload_diagnostics.read_trigger", e.readTrigger?.name)
+            fields["hours_read"] = e.hoursRead
+            fields["is_enabled"] = e.enabled
+            fields["version_before"] = e.versionBefore
+            fields["version_after"] = e.versionAfter
+            fields["clock_shift_seconds"] = e.clockShiftSeconds
+            fields["time_zone_before"] = e.timeZoneBefore
+            fields["time_zone_after"] = e.timeZoneAfter
         }
     }, submitted.size, spans)
     if (lossCounts.isNotEmpty()) mergeCounters(platform, lossCounts)
@@ -67,8 +79,9 @@ internal fun StorageIngest.persistDiagnostics(
     return UploadReceipt(accepted, submitted - accepted, 0)
 }
 
+// One MetricKit report can carry several process exits over the same window, one per exit reason.
 internal fun checkBatchIntervals(intervals: List<UploadDiagnosticEvent>) {
-    intervals.groupBy { it.issueCode }.values.forEach { group ->
+    intervals.groupBy { it.issueCode to it.exitReason }.values.forEach { group ->
         group.sortedBy { it.firstOccurredAt.toInstant() }.zipWithNext { a, b ->
             if (a.lastOccurredAt.isAfter(b.firstOccurredAt)) conflict(listOf(a.id, b.id))
         }
@@ -85,6 +98,7 @@ internal fun StorageIngest.checkStoredIntervals(payload: String) {
         FROM json_populate_recordset(NULL::public.upload_diagnostics, ?::json) i
         JOIN public.upload_diagnostics r USING (stream_id, issue_code)
         WHERE r.record_id <> i.record_id
+          AND r.exit_reason IS NOT DISTINCT FROM i.exit_reason
           AND (i.first_occurred_at, i.first_occurred_ns) < (i.last_occurred_at, i.last_occurred_ns)
           AND (r.first_occurred_at, r.first_occurred_ns) < (i.last_occurred_at, i.last_occurred_ns)
           AND (r.last_occurred_at, r.last_occurred_ns) > (i.first_occurred_at, i.first_occurred_ns)

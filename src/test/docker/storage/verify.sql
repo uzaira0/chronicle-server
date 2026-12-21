@@ -25,7 +25,7 @@ DECLARE
     burst public.android_sensor_bursts;
     usage public.android_usage_events;
 BEGIN
-    ASSERT (SELECT count(*) = 45 AND count(*) FILTER (WHERE is_sensor) = 12 FROM public.sources);
+    ASSERT (SELECT count(*) = 46 AND count(*) FILTER (WHERE is_sensor) = 12 FROM public.sources);
     ASSERT (SELECT count(*) = 3 FROM pg_partition_tree('public.android_sensor_bursts') WHERE isleaf);
     ASSERT (SELECT count(*) = 2 FROM public.streams);
     burst := ROW(boundary - interval '1 microsecond', now(), now() + interval '30 seconds',
@@ -52,7 +52,7 @@ BEGIN
         RAISE EXCEPTION 'Burst accepted on usage stream';
     EXCEPTION WHEN insufficient_privilege THEN NULL; END;
     usage := ROW(timestamptz '1970-01-01 00:00:00.001999+00',2,'00000000-0001-7000-8000-000000000000',
-                 2,now(),-14400,-10800,2147483646,1,999,23,2,2,false,'org.example',NULL,'Example','device','America/Santiago','Unrecognized');
+                 2,now(),-14400,-10800,2147483646,1,999,23,2,2,NULL,false,'org.example',NULL,'Example','America/Santiago','Unrecognized');
     BEGIN
         usage.upload_id := -1;
         INSERT INTO public.android_usage_events SELECT usage.*;

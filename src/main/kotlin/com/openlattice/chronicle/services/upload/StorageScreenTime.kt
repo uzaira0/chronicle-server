@@ -14,6 +14,7 @@ internal fun StorageIngest.screenTime(envelope: ScreenTimeUsageEnvelope): Int {
             ScreenTimeUsageRowKind.webDomain -> 2
             ScreenTimeUsageRowKind.DEVICE_HOUR -> 3
             ScreenTimeUsageRowKind.CATEGORY_HOUR -> 4
+            ScreenTimeUsageRowKind.SELECTION -> 5
         }
         IngestRow(e.id.toString(), e.capturedAt, ScreenTimeUsageCaptures.firstCoveredInstant(e.capturedAt, e.observationStart)).apply {
             screenLabels = mapOf(
@@ -36,6 +37,10 @@ internal fun StorageIngest.screenTime(envelope: ScreenTimeUsageEnvelope): Int {
             fields["pickup_count"] = e.pickupCount
             fields["pickups_without_app_count"] = e.pickupsWithoutAppCount
             fields["device_model"] = e.deviceModel
+            fields["selected_app_count"] = e.selectedAppCount
+            fields["selected_category_count"] = e.selectedCategoryCount
+            fields["selected_web_domain_count"] = e.selectedWebDomainCount
+            clock("selection_changed", e.selectionChangedAt)
         }
     })
 }
@@ -47,10 +52,10 @@ internal fun StorageIngest.screenTimeItem(stream: Long, labels: Map<String, Any?
     return query("""
         INSERT INTO screen_time_items (stream_id, row_kind, app_name, bundle_identifier, web_domain, category_name)
         VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING screen_time_item_id
-    """, *values) { it.getInt(1) }.singleOrNull() ?: query("""
+    """, args = values) { it.getInt(1) }.singleOrNull() ?: query("""
         SELECT screen_time_item_id FROM screen_time_items WHERE stream_id = ? AND row_kind = ?
         AND (app_name, bundle_identifier, web_domain, category_name) IS NOT DISTINCT FROM (?, ?, ?, ?)
-    """, *values) { it.getInt(1) }.single()
+    """, args = values) { it.getInt(1) }.single()
 }
 
 private val enrich = setOf("pickups_without_app_count", "device_model") +
@@ -67,23 +72,28 @@ internal fun groupLegacyScreenTime(rows: List<IngestRow>): Set<UUID> {
         val key = row.fields.filterKeys {
             it !in enrich && it != "record_id" && !it.endsWith("offset_seconds")
         }.mapValues { (column, value) ->
-            if (column.endsWith("_at")) OffsetDateTime.parse(value as String).toInstant() else value
+            // A selection row's time is empty on every other row kind.
+            if (column.endsWith("_at") && value != null) OffsetDateTime.parse(value as String).toInstant() else value
         }
         key + labels + ("app_name" to name)
     }
     val duplicates = mutableSetOf<UUID>()
     for (group in groups.values) {
         if (group.size == 1) continue
-        val evidence = enrich + group.first().fields.keys.filter { it.endsWith("offset_seconds") }
-        for (column in evidence) {
-            val values = group.mapNotNull { it.fields[column] }.distinct()
-            if (values.size > 1) throw UploadRowRejectedException("Conflicting Screen Time copies", rejectedRows =
-                group.map { RejectedUploadRow(it.clientId, UploadRowRejectionReason.CONTENT_DIFFERS) })
-            if (values.isNotEmpty()) group.forEach { it.fields[column] = values.single() }
-        }
+        mergeScreenTimeFields(group)
         group.drop(1).mapTo(duplicates) { it.fields.getValue("record_id") as UUID }
     }
     return duplicates
+}
+
+private fun mergeScreenTimeFields(group: List<IngestRow>) {
+    val columns = enrich + group.first().fields.keys.filter { it.endsWith("offset_seconds") }
+    for (column in columns) {
+        val values = group.mapNotNull { it.fields[column] }.distinct()
+        if (values.size > 1) throw UploadRowRejectedException("Conflicting Screen Time copies", rejectedRows =
+            group.map { RejectedUploadRow(it.clientId, UploadRowRejectionReason.CONTENT_DIFFERS) })
+        if (values.isNotEmpty()) group.forEach { it.fields[column] = values.single() }
+    }
 }
 
 // Older devices can resend the same capture with a new UUID. Sequence-aware devices retry by ID.

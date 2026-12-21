@@ -16,7 +16,7 @@ import com.openlattice.chronicle.collection.IosScreenStateKind
 import com.openlattice.chronicle.collection.IosSoundClassificationWindow
 import com.openlattice.chronicle.collection.IosSoundLabel
 import com.openlattice.chronicle.collection.IosSourceRecord
-import com.openlattice.chronicle.collection.IosUserIdentificationAnswer
+import com.openlattice.chronicle.study.SharedDeviceUseAnswer
 import com.openlattice.chronicle.collection.IosUserIdentificationPrompt
 import com.openlattice.chronicle.collection.IosUserIdentificationTrigger
 import java.time.OffsetDateTime
@@ -45,7 +45,7 @@ internal object IosSourceRecordFixtures {
             IosCollectionSource.SOUND_CLASSIFICATION -> IosSoundClassificationWindow(id, captured.plusSeconds(3), ZONE, PRODUCER,
                 captured, 3, listOf(IosSoundLabel("speech", 0.91), IosSoundLabel("music", 0.12)))
             IosCollectionSource.USER_IDENTIFICATION -> IosUserIdentificationPrompt(id, captured.plusSeconds(20), ZONE, PRODUCER,
-                captured, captured.plusSeconds(20), IosUserIdentificationAnswer.participant,
+                captured, captured.plusSeconds(20), SharedDeviceUseAnswer.STUDY_PARTICIPANT,
                 IosUserIdentificationTrigger.device_activity_threshold, 30)
             else -> throw IllegalArgumentException("${source.id} has no table of its own")
         }

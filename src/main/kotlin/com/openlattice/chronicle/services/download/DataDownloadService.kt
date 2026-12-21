@@ -98,11 +98,11 @@ public open class DataDownloadService(
                 CollectionExportDefinition(ACTIVITY_RECOGNITION_EVENTS),
             StudyParticipantDataType.AndroidHealthConnect to
                 CollectionExportDefinition(HEALTH_METRICS),
-            StudyParticipantDataType.AndroidConnectivity to
+            StudyParticipantDataType.AndroidConnectionStatus to
                 CollectionExportDefinition(CONNECTIVITY_STATE_EVENTS),
             StudyParticipantDataType.AndroidAppNetworkUsage to
                 CollectionExportDefinition(APP_NETWORK_USAGE),
-            StudyParticipantDataType.AndroidDeviceSettings to
+            StudyParticipantDataType.AndroidSettingsHistory to
                 CollectionExportDefinition(DEVICE_SETTINGS),
             // Each window is exported once, at its newest capture, and selected by the window it measures.
             StudyParticipantDataType.IosScreenTime to CollectionExportDefinition(
@@ -110,7 +110,39 @@ public open class DataDownloadService(
             ),
         ) + IosSourceTables.BY_SOURCE.values.associate { table ->
             checkNotNull(table.source.exportType) to CollectionExportDefinition(table.definition)
+        } + listOf(
+            StudyParticipantDataType.AndroidSystemEvents to "android_system_events",
+            StudyParticipantDataType.AndroidInAppSections to "android_in_app_sections",
+            StudyParticipantDataType.AndroidSharedDeviceUse to "android_shared_device_use",
+            StudyParticipantDataType.AndroidNotifications to "android_notifications",
+            StudyParticipantDataType.IosChronicleDiagnostics to "ios_upload_diagnostics",
+        ).associate { (type, table) -> type to pg19OnlyExport(type, table) }
+
+        /**
+         * A type that has a table only in the PG19 layout (the separated data types, 19 Dec 2026): its columns are the
+         * generated projection, read from `public.export_<table>`; the V17 layout answers no rows.
+         */
+        private fun pg19OnlyExport(type: StudyParticipantDataType, table: String): CollectionExportDefinition {
+            val projection = ResearchExportContracts.projection(type)
+            val fields = projection.fields + projection.typedOnlyFields
+            val definition = PostgresTableDefinition(table)
+            fields.forEach { definition.addColumns(projectedColumn(it)) }
+            // The empty V17 answer keeps study_id a uuid, as the shared scope binds it, so the scope still type-checks.
+            val absent = fields.joinToString { field ->
+                if (field.name == PostgresColumns.STUDY_ID.name) "NULL::uuid AS ${field.name}"
+                else "NULL::${ServerMadeExports.sqlType(field.type)} AS ${field.name}"
+            }
+            return CollectionExportDefinition(definition) { where, columns, modern ->
+                if (modern) "SELECT $columns FROM public.export_$table WHERE $where"
+                else "SELECT $columns FROM (SELECT $absent) absent WHERE false AND $where"
+            }
         }
+
+        /** Tables that exist only in the PG19 layout; the V17 layout reports no rows for them. */
+        internal val PG19_ONLY_TABLES: Set<String> = setOf(
+            "android_system_events", "android_in_app_sections", "android_shared_device_use", "android_notifications",
+            "ios_upload_diagnostics", "participant_history", "study_team_notes",
+        )
 
         /** The storage table and connection type for an export. */
         internal data class ExportRows(
@@ -121,11 +153,20 @@ public open class DataDownloadService(
         internal fun exportRows(dataType: StudyParticipantDataType): ExportRows {
             COLLECTION_EXPORTS[dataType]?.let { return ExportRows(it.table) }
             return when (dataType) {
-                StudyParticipantDataType.AndroidUsageEvents -> ExportRows(CHRONICLE_USAGE_EVENTS, eventStorage = true)
+                StudyParticipantDataType.AndroidAppUsage -> ExportRows(CHRONICLE_USAGE_EVENTS, eventStorage = true)
                 StudyParticipantDataType.AndroidSensor -> ExportRows(ANDROID_SENSOR_DATA)
                 StudyParticipantDataType.AppUsageSurvey -> ExportRows(APP_USAGE_SURVEY)
-                StudyParticipantDataType.AndroidUploadDiagnostics ->
+                StudyParticipantDataType.AndroidChronicleDiagnostics ->
                     ExportRows(PostgresTableDefinition(UploadDiagnosticsUploadService.TABLE))
+                // Put together from App Usage and the other usage-log and change rows; present whenever App Usage is.
+                StudyParticipantDataType.AndroidCombinedUsage,
+                StudyParticipantDataType.AndroidOriginalChronicleUsage -> ExportRows(CHRONICLE_USAGE_EVENTS, eventStorage = true)
+                StudyParticipantDataType.StudyDates,
+                StudyParticipantDataType.EnrolledDevices,
+                StudyParticipantDataType.DeviceSharing -> ExportRows(PostgresTableDefinition("devices"))
+                StudyParticipantDataType.ParticipantHistory -> ExportRows(PostgresTableDefinition("participant_history"))
+                StudyParticipantDataType.StudyTeamNotes -> ExportRows(PostgresTableDefinition("study_team_notes"))
+                StudyParticipantDataType.ServerAvailability -> ExportRows(PostgresTableDefinition("server_availability"))
                 else -> error("Missing export source for ${dataType.name}")
             }
         }
@@ -148,10 +189,19 @@ public open class DataDownloadService(
                 ${participantFilterSql(filterParticipants)}
                 AND $bounds
             """.trimIndent()
-            val columns = projection.fieldsFor(typed && modern).joinToString(",") { it.exportColumn(typed) }
+            // A column the separated types added exists only in the PG19 export view.
+            val absent = if (modern) emptySet() else projection.fields.filterTo(hashSetOf()) { field ->
+                definition.table.columns.none { it.name == field.name }
+            }
+            val columns = projection.fieldsFor(typed && modern).joinToString(",") { field ->
+                if (field in absent) "NULL::${ServerMadeExports.sqlType(field.type)} AS ${field.name}" else field.exportColumn(typed)
+            }
             val rows = definition.rows(where, columns, modern)
             val query = if (typed && !modern && dataType == StudyParticipantDataType.IosScreenTime) {
                 "SELECT captures.*, 'unknown'::text AS timezone_provenance FROM ($rows) captures"
+            } else if (absent.isNotEmpty()) {
+                // ORDER BY expressions (array and JSON casts) read input columns, so order the projected rows.
+                "SELECT * FROM ($rows) exported"
             } else rows
             return "$query\n${exportOrder(projection.fields, range)}"
         }
@@ -183,8 +233,6 @@ public open class DataDownloadService(
                 }
             }
 
-        public fun associateString(rs: ResultSet, pcd: PostgresColumnDefinition) = pcd.name to rs.getString(pcd.name)
-        public fun associateInteger(rs: ResultSet, pcd: PostgresColumnDefinition) = pcd.name to rs.getInt(pcd.name)
         public fun associateOffsetDatetimeWithTimezone(
             rs: ResultSet,
             timezoneColumn: PostgresColumnDefinition,
@@ -265,7 +313,7 @@ public open class DataDownloadService(
         endDateTime: OffsetDateTime,
         typed: Boolean,
     ): Iterable<Map<String, Any>> {
-        val projection = ResearchExportContracts.projection(StudyParticipantDataType.AndroidUsageEvents)
+        val projection = ResearchExportContracts.projection(StudyParticipantDataType.AndroidAppUsage)
         val fields = projection.fieldsFor(typed)
         val columns = storageColumns(projection.fields, CHRONICLE_USAGE_EVENTS)
         val hds = storageResolver.resolveAndGetFlavor(studyId).dataSource
@@ -458,23 +506,13 @@ public open class DataDownloadService(
             diagnosticDataSupplier(studyId, participantIds, startDateTime, endDateTime, studyZone),
         ) { resultSet ->
             if (typed) return@BasePostgresIterable typedRow(resultSet, DIAGNOSTIC_FIELDS)
-            val httpStatus = resultSet.getInt("http_status").let { if (resultSet.wasNull()) "" else it }
-            mapOf(
-                "study_id" to resultSet.getString("study_id").orEmpty(),
-                "participant_id" to resultSet.getString("participant_id").orEmpty(),
-                "random_device_id" to resultSet.getString("random_device_id").orEmpty(),
-                "event_id" to resultSet.getString("event_id").orEmpty(),
-                "diagnostic_day" to (resultSet.getObject("diagnostic_day") ?: ""),
-                "module_family" to resultSet.getString("module_family").orEmpty(),
-                "issue_code" to resultSet.getString("issue_code").orEmpty(),
-                "occurrence_count" to resultSet.getLong("occurrence_count"),
-                "first_occurred_at" to (resultSet.getObject("first_occurred_at", OffsetDateTime::class.java) ?: ""),
-                "last_occurred_at" to (resultSet.getObject("last_occurred_at", OffsetDateTime::class.java) ?: ""),
-                "http_status" to httpStatus,
-                "error_type" to resultSet.getString("error_type").orEmpty(),
-                "uploaded_at" to (resultSet.getObject("uploaded_at", OffsetDateTime::class.java) ?: ""),
-                "capture_hold_reason" to resultSet.getString("capture_hold_reason").orEmpty(),
-            )
+            DIAGNOSTIC_FIELDS.associate { field ->
+                field.name to when (field.type) {
+                    ResearchFieldType.TEXT -> resultSet.getString(field.name).orEmpty()
+                    ResearchFieldType.INSTANT -> resultSet.getObject(field.name, OffsetDateTime::class.java) ?: ""
+                    else -> resultSet.getObject(field.name) ?: ""
+                }
+            }
         }
         return PostgresDownloadWrapper(iterable).withColumnAdvice(DIAGNOSTIC_FIELDS.map { it.name })
     }
@@ -550,8 +588,20 @@ private fun typedRow(
 
 private fun ResearchExportProjection.fieldsFor(typed: Boolean) = if (typed) fields + typedOnlyFields else fields
 
+private fun projectedColumn(field: ResearchExportField): PostgresColumnDefinition =
+    PostgresColumnDefinition(field.name, when (field.type) {
+        ResearchFieldType.TEXT -> PostgresDatatype.TEXT
+        ResearchFieldType.INSTANT -> PostgresDatatype.TIMESTAMPTZ
+        ResearchFieldType.DAY -> PostgresDatatype.DATE
+        ResearchFieldType.INTEGER -> PostgresDatatype.BIGINT
+        ResearchFieldType.NUMBER -> PostgresDatatype.DOUBLE
+        ResearchFieldType.BOOLEAN -> PostgresDatatype.BOOLEAN
+        ResearchFieldType.ARRAY -> PostgresDatatype.TEXT_ARRAY
+        ResearchFieldType.JSON -> PostgresDatatype.JSONB
+    })
+
 private fun storageColumns(fields: List<ResearchExportField>, table: PostgresTableDefinition) =
-    fields.map { field -> table.columns.single { it.name == field.name } }
+    fields.map { field -> table.columns.singleOrNull { it.name == field.name } ?: projectedColumn(field) }
 
 private fun usageEventSql(filterParticipants: Boolean, fields: List<ResearchExportField>, modern: Boolean = false): String {
     val expressions = fields.joinToString(",") { field ->
@@ -573,7 +623,7 @@ private fun usageEventSql(filterParticipants: Boolean, fields: List<ResearchExpo
     """.trimIndent()
 }
 
-private val USAGE_EVENT_FIELDS = ResearchExportContracts.projection(StudyParticipantDataType.AndroidUsageEvents).fields
+private val USAGE_EVENT_FIELDS = ResearchExportContracts.projection(StudyParticipantDataType.AndroidAppUsage).fields
 
 /**
  * Rows by [leading] and then by every other exported column, so rows that tie on the leading columns (several at
@@ -647,7 +697,14 @@ internal fun androidSensorDataSql(filterParticipants: Boolean, filterSensors: Bo
     ORDER BY ${PostgresColumns.SAMPLE_TIMESTAMP.name} ASC, ${PostgresColumns.SAMPLE_ID.name} ASC
 """.trimIndent()
 
-private val DIAGNOSTIC_FIELDS = ResearchExportContracts.projection(StudyParticipantDataType.AndroidUploadDiagnostics).fields
+private val DIAGNOSTIC_FIELDS = ResearchExportContracts.projection(StudyParticipantDataType.AndroidChronicleDiagnostics).fields
+
+/** The V17 upload_diagnostics columns; the detail columns of 19 Dec 2026 are in the PG19 export view only. */
+private val LEGACY_DIAGNOSTIC_COLUMNS = setOf(
+    "study_id", "participant_id", "random_device_id", "event_id", "diagnostic_day", "module_family", "issue_code",
+    "occurrence_count", "first_occurred_at", "last_occurred_at", "http_status", "error_type", "uploaded_at",
+    "capture_hold_reason",
+)
 
 private fun retainedDiagnosticsSql(
     filterParticipants: Boolean,
@@ -655,7 +712,9 @@ private fun retainedDiagnosticsSql(
     filterEnd: Boolean,
     modern: Boolean = false,
 ): String = """
-    SELECT ${DIAGNOSTIC_FIELDS.joinToString(",") { it.name }}
+    SELECT ${DIAGNOSTIC_FIELDS.joinToString(",") { field ->
+        if (modern || field.name in LEGACY_DIAGNOSTIC_COLUMNS) field.name else "NULL::${ServerMadeExports.sqlType(field.type)} AS ${field.name}"
+    }}
     FROM ${if (modern) "public.export_upload_diagnostics" else "upload_diagnostics"}
     WHERE study_id = ?
       ${participantFilterSql(filterParticipants)}
@@ -664,6 +723,8 @@ private fun retainedDiagnosticsSql(
     ORDER BY diagnostic_day, participant_id, random_device_id, module_family, issue_code, event_id
 """.trimIndent()
 
+private fun associateString(rs: ResultSet, pcd: PostgresColumnDefinition) = pcd.name to rs.getString(pcd.name)
+private fun associateInteger(rs: ResultSet, pcd: PostgresColumnDefinition) = pcd.name to rs.getInt(pcd.name)
 private fun associateObject(rs: ResultSet, pcd: PostgresColumnDefinition, clazz: Class<*>) =
     pcd.name to rs.getObject(pcd.name, clazz)
 

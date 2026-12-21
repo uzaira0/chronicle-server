@@ -2,21 +2,13 @@ package com.openlattice.chronicle.storage
 
 import com.geekbeast.configuration.postgres.PostgresFlavor
 import com.geekbeast.jdbc.DataSourceManager
-import com.openlattice.chronicle.authorization.Principal
 import com.openlattice.chronicle.authorization.reservations.AclKeyReservationService
 import com.openlattice.chronicle.configuration.ChronicleStorageConfiguration
-import com.openlattice.chronicle.notifications.DeliveryType
-import com.openlattice.chronicle.notifications.NotificationType
-import com.openlattice.chronicle.services.jobs.ChronicleJob
-import com.openlattice.chronicle.services.notifications.Notification
-import com.openlattice.chronicle.services.notifications.NotificationJobRunner
-import com.openlattice.chronicle.services.twilio.TwilioService
 import com.openlattice.chronicle.services.upload.UsageEventQueueEntry
 import com.openlattice.chronicle.study.Study
 import com.zaxxer.hikari.HikariDataSource
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
-import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.mockito.Mockito
 import org.mockito.kotlin.any
@@ -112,36 +104,6 @@ class PoolBorrowRegressionTest {
             }
             Mockito.verify(owner, Mockito.never()).close()
             Mockito.verify(owner, Mockito.never()).commit()
-        }
-        Mockito.verify(slot.dataSource, Mockito.times(1)).connection
-    }
-
-    @Test
-    fun `sms job passes its owned connection to the sender`() {
-        val slot = SingleSlot()
-        val prepared = mock<PreparedStatement>()
-        whenever(slot.connection.prepareStatement(any())).thenReturn(prepared)
-        val notification = Notification(
-            UUID.randomUUID(), UUID.randomUUID(), "participant", status = "pending", messageId = "",
-            notificationType = NotificationType.ENROLLMENT, deliveryType = DeliveryType.SMS,
-            body = "message", destination = "+15555550100",
-        )
-        val sender = Mockito.mock(TwilioService::class.java) { invocation ->
-            if (invocation.method.name.startsWith("sendNotification")) {
-                if (invocation.arguments.size == 1) slot.dataSource.connection.use { }
-                else assertSame(slot.connection, invocation.arguments[1])
-                notification
-            } else Mockito.RETURNS_DEFAULTS.answer(invocation)
-        }
-        val job = ChronicleJob(
-            securablePrincipalId = UUID.randomUUID(), principal = mock<Principal>(), definition = notification,
-        )
-        slot.dataSource.connection.use { owner ->
-            val runner = object : NotificationJobRunner(sender) {
-                fun send(owned: Connection, ownedJob: ChronicleJob) = runJob(owned, ownedJob)
-            }
-            assertTrue(runner.send(owner, job).isNotEmpty())
-            Mockito.verify(prepared).executeUpdate()
         }
         Mockito.verify(slot.dataSource, Mockito.times(1)).connection
     }

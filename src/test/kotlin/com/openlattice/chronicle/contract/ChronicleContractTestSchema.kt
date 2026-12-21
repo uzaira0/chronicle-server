@@ -10,6 +10,7 @@ import com.openlattice.chronicle.upgrades.FlywayMigrationService
 import org.flywaydb.core.Flyway
 import org.flywaydb.core.api.output.MigrateResult
 import org.testcontainers.containers.PostgreSQLContainer
+import org.testcontainers.utility.MountableFile
 import org.testcontainers.containers.wait.strategy.Wait
 import org.testcontainers.containers.wait.strategy.WaitAllStrategy
 import org.testcontainers.utility.DockerImageName
@@ -36,7 +37,8 @@ object ChronicleContractTestSchema {
     // Testcontainers needs a digest without a tag. Only the production pin follows toolchain-manifest.yaml.
     const val PROD_POSTGRES_IMAGE = "percona/percona-distribution-postgresql@sha256:2af146d94fab086733f5e338b8b58322ff499ec288512d3afd7c341985918b8e"
     // Percona 18.7.1-2, the same V17 predecessor used by docker/storage/run-transition.sh.
-    private const val LEGACY_POSTGRES_IMAGE = "percona/percona-distribution-postgresql@sha256:f4749a863c836416261ad31f5b2af77a4841c39314dff92310f8a8dd08e86638"
+    private const val LEGACY_POSTGRES_IMAGE = "percona/percona-distribution-postgresql@sha256:" +
+        "f4749a863c836416261ad31f5b2af77a4841c39314dff92310f8a8dd08e86638"
     const val TEST_PASSWORD = "testpass"
     const val BOOTSTRAP_MAXIMUM_POOL_SIZE = 2
     const val RUNTIME_USERNAME = "chronicle_app"
@@ -87,18 +89,22 @@ object ChronicleContractTestSchema {
         val deadline = Instant.now().plus(timeout)
         var last: Exception? = null
         while (Instant.now().isBefore(deadline)) {
-            try {
-                container.createConnection("").use { conn ->
-                    conn.createStatement().use { it.execute("SELECT 1") }
-                }
-                return
-            } catch (e: Exception) {
-                last = e
-                Thread.sleep(500)
-            }
+            last = queryOnce(container) ?: return
+            Thread.sleep(500)
         }
         throw IllegalStateException("Postgres container never became query-ready", last)
     }
+
+    /** Runs `SELECT 1` once; returns the failure, or null when the container answered. */
+    private fun queryOnce(container: PostgreSQLContainer<*>): Exception? =
+        try {
+            container.createConnection("").use { conn ->
+                conn.createStatement().use { it.execute("SELECT 1") }
+            }
+            null
+        } catch (e: Exception) {
+            e
+        }
 
     /**
      * The table definitions `FlywayMigrationCommand` registers before Flyway runs, from the same list
@@ -159,6 +165,28 @@ object ChronicleContractTestSchema {
         container.createConnection("").use(::applyFrameworkBootstrap)
         val result = migrate(container)
         check(result.success) { "Flyway corpus failed to apply: ${result.warnings}" }
+    }
+
+    /** Use the shipped PG19 installer. V17 has no combined usage export for the native replay. */
+    fun applyFreshStorage(container: PostgreSQLContainer<*>) {
+        waitForQueryReady(container)
+        container.createConnection("").use { connection ->
+            bootstrapApplicationRoles(connection)
+            connection.createStatement().use { sql ->
+                sql.execute("CREATE EXTENSION pg_tde")
+                sql.execute("SELECT pg_tde_add_database_key_provider_file('fixture', '/dev/shm/replay.per')")
+                sql.execute("SELECT pg_tde_create_key_using_database_key_provider('replay_key', 'fixture')")
+                sql.execute("SELECT pg_tde_set_key_using_database_key_provider('replay_key', 'fixture')")
+                sql.execute("ALTER DATABASE \"${container.databaseName}\" SET default_table_access_method = tde_heap")
+            }
+        }
+        for (path in listOf("storage", "storage-bootstrap")) {
+            container.copyFileToContainer(MountableFile.forHostPath("src/main/resources/db/$path"), "/db/$path")
+        }
+        val result = container.execInContainer(
+            "bash", "/db/storage-bootstrap/install.sh", "-U", container.username, "-d", container.databaseName,
+        )
+        check(result.exitCode == 0) { "Fresh storage installation failed: ${result.stderr}" }
     }
 
     /** Restore the standard public schema only inside a suite's private container. */

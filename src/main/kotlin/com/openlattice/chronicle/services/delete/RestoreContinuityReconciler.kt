@@ -167,40 +167,11 @@ public open class RestoreContinuityReconciler(
     internal fun withRestoredSubject(operation: RestoredDeletionOperation): RestoredDeletionOperation {
         if (operation.mode == DataDeletionMode.STUDY_ERASURE || operation.status != "COMPLETED") return operation
         val token = requireNotNull(operation.participantBlockToken)
-        fun sources(connection: Connection) = buildList<Pair<String, UUID>> {
-            val assets = ChronicleDataAssetRegistry.assetsFor(operation.mode, connection)
-            val controls = if (StorageLayout.isModern(connection)) listOf("study_participants", "api_keys", "streams")
-                else listOf("study_participants", "api_keys")
-            add(
-                "SELECT participant_id FROM data_deletion_operations " +
-                    "WHERE operation_id = ? AND participant_block_token = ?" to operation.operationId,
-            )
-            (controls + assets
-                .filter { it.participantScope != ParticipantScope.TEXT_ARRAY_COLUMN &&
-                    it.participantScope != ParticipantScope.BLOCK_TOKEN_COLUMN }
-                .map(ParticipantDataAsset::tableName))
-                .forEach { table ->
-                    require(table.matches(Regex("^[a-z_]+$")))
-                    add(
-                        "SELECT DISTINCT participant_id FROM $table WHERE study_id::text = ?::text " +
-                            "AND chronicle_participant_block_token(study_id::uuid, participant_id) = ? LIMIT 2" to operation.studyId,
-                    )
-                }
-            assets.filter { it.participantScope == ParticipantScope.TEXT_ARRAY_COLUMN }
-                .forEach { asset ->
-                    require(asset.tableName.matches(Regex("^[a-z_]+$")))
-                    add(
-                        "SELECT DISTINCT subject FROM ${asset.tableName}, unnest(participant_ids) subject " +
-                            "WHERE study_id::text = ?::text AND chronicle_participant_block_token(study_id::uuid, subject) = ? LIMIT 2" to
-                            operation.studyId,
-                    )
-                }
-        }
         val subjects = storageResolver.getPlatformStorage().connection.use { connection ->
             connection.withTransaction(rollbackOnSuccess = true) {
                 setDeletionWorkerContext(connection, transactionLocal = true)
                 buildSet {
-                    for ((sql, scope) in sources(connection)) {
+                    for ((sql, scope) in subjectQueries(connection, operation)) {
                         connection.prepareStatement(sql).use { statement ->
                             statement.setObject(1, scope)
                             statement.setString(2, token)
@@ -274,20 +245,24 @@ public open class RestoreContinuityReconciler(
                         statement.executeUpdate()
                     }
                 }
-                ChronicleDataAssetRegistry.assetsFor(operation.mode, connection)
-                    .filter { it.participantScope == ParticipantScope.BLOCK_TOKEN_COLUMN }
-                    .forEach { asset ->
-                        require(asset.tableName.matches(Regex("^[a-z_]+$")))
-                        connection.prepareStatement(
-                            "DELETE FROM ${asset.tableName} WHERE study_id = ? AND participant_block_token = ?",
-                        ).use { statement ->
-                            statement.setObject(1, operation.studyId)
-                            statement.setString(2, operation.participantBlockToken)
-                            statement.executeUpdate()
-                        }
-                    }
+                eraseTokenRows(connection, operation)
             }
         }
+    }
+
+    private fun eraseTokenRows(connection: Connection, operation: RestoredDeletionOperation) {
+        ChronicleDataAssetRegistry.assetsFor(operation.mode, connection)
+            .filter { it.participantScope == ParticipantScope.BLOCK_TOKEN_COLUMN }
+            .forEach { asset ->
+                require(asset.tableName.matches(Regex("^[a-z_]+$")))
+                connection.prepareStatement(
+                    "DELETE FROM ${asset.tableName} WHERE study_id = ? AND participant_block_token = ?",
+                ).use { statement ->
+                    statement.setObject(1, operation.studyId)
+                    statement.setString(2, operation.participantBlockToken)
+                    statement.executeUpdate()
+                }
+            }
     }
 
     private fun applyCapturedAuthorities(checkpoint: RestoreContinuityCheckpoint) {
@@ -428,74 +403,9 @@ public open class RestoreContinuityReconciler(
             withTransaction(connection) {
                 setDeletionWorkerContext(connection, transactionLocal = true)
                 connection.createStatement().use { statement ->
-                    statement.execute(
-                        """
-                            DO ${'$'}block${'$'}
-                            DECLARE revision RECORD;
-                            BEGIN
-                                FOR revision IN
-                                    SELECT source.study_id, source.setting, source.study_modules
-                                    FROM ${applicableAuthority("data_collection_settings_revisions")} source
-                                    ORDER BY source.study_id, source.settings_version
-                                LOOP
-                                    UPDATE studies
-                                    SET settings = jsonb_set(
-                                        COALESCE(settings, '{}'::jsonb),
-                                        '{DataCollection}', revision.setting, true
-                                    ), modules = revision.study_modules
-                                    WHERE study_id = revision.study_id;
-                                END LOOP;
-
-                                FOR revision IN
-                                    SELECT source.study_id, source.setting, source.study_modules
-                                    FROM ${collectionAuthority("published_data_collection_settings", moduleEra)} source
-                                LOOP
-                                    UPDATE studies
-                                    SET settings = jsonb_set(
-                                        COALESCE(settings, '{}'::jsonb),
-                                        '{DataCollection}', revision.setting, true
-                                    ), modules = revision.study_modules
-                                    WHERE study_id = revision.study_id;
-                                END LOOP;
-                            END
-                            ${'$'}block${'$'}
-                        """.trimIndent(),
-                    )
+                    statement.execute(restoreSettingsSql(moduleEra))
                 }
-                connection.prepareStatement(
-                    """
-                    INSERT INTO participant_form_access_codes (
-                        access_code_id, token_hash, study_id, participant_id, form_kind,
-                        resource_id, logical_date, issuer_type, issued_by, expires_at,
-                        exchanged_at, revoked_at, created_at, enrollment_attempt_id,
-                        enrollment_source_device_hash, enrollment_random_device_id,
-                        enrollment_manifest_digest, enrollment_request_hash,
-                        enrollment_proposed_key_hash, enrollment_replay_expires_at,
-                        enrollment_settings_version, enrollment_disclosure_version,
-                        enrollment_enabled_modules, enrollment_required_modules
-                    )
-                    SELECT source.access_code_id, source.token_hash, source.study_id,
-                           source.participant_id, source.form_kind, source.resource_id,
-                           source.logical_date, source.issuer_type, source.issued_by,
-                           source.expires_at, source.exchanged_at, source.revoked_at,
-                           source.created_at, source.enrollment_attempt_id,
-                           source.enrollment_source_device_hash, source.enrollment_random_device_id,
-                           source.enrollment_manifest_digest, source.enrollment_request_hash,
-                           source.enrollment_proposed_key_hash,
-                           source.enrollment_replay_expires_at,
-                           source.enrollment_settings_version,
-                           source.enrollment_disclosure_version,
-                           source.enrollment_enabled_modules,
-                           source.enrollment_required_modules
-                    FROM ${collectionAuthority("enrollment_invitations", moduleEra)} source
-                    WHERE NOT EXISTS (
-                        SELECT 1
-                        FROM participant_form_access_codes target
-                        WHERE target.access_code_id = source.access_code_id
-                           OR target.token_hash = source.token_hash
-                    )
-                    """.trimIndent(),
-                ).use { it.executeUpdate() }
+                connection.prepareStatement(insertInvitationsSql(moduleEra)).use { it.executeUpdate() }
                 connection.prepareStatement(
                     """
                         UPDATE participant_form_access_codes target
@@ -617,6 +527,101 @@ private val AUTHORITY_SUBJECTS = run {
             "AND parent.study_id = source.study_id AND parent.participant_id = source.participant_id))",
     )
 }
+
+private fun subjectQueries(connection: Connection, operation: RestoredDeletionOperation) = buildList<Pair<String, UUID>> {
+    val assets = ChronicleDataAssetRegistry.assetsFor(operation.mode, connection)
+    val controls = if (StorageLayout.isModern(connection)) listOf("study_participants", "api_keys", "streams")
+        else listOf("study_participants", "api_keys")
+    add(
+        "SELECT participant_id FROM data_deletion_operations " +
+            "WHERE operation_id = ? AND participant_block_token = ?" to operation.operationId,
+    )
+    (controls + assets
+        .filter { it.participantScope != ParticipantScope.TEXT_ARRAY_COLUMN &&
+            it.participantScope != ParticipantScope.BLOCK_TOKEN_COLUMN }
+        .map(ParticipantDataAsset::tableName))
+        .forEach { table ->
+            require(table.matches(Regex("^[a-z_]+$")))
+            add(
+                "SELECT DISTINCT participant_id FROM $table WHERE study_id::text = ?::text " +
+                    "AND chronicle_participant_block_token(study_id::uuid, participant_id) = ? LIMIT 2" to operation.studyId,
+            )
+        }
+    assets.filter { it.participantScope == ParticipantScope.TEXT_ARRAY_COLUMN }
+        .forEach { asset ->
+            require(asset.tableName.matches(Regex("^[a-z_]+$")))
+            add(
+                "SELECT DISTINCT subject FROM ${asset.tableName}, unnest(participant_ids) subject " +
+                    "WHERE study_id::text = ?::text AND chronicle_participant_block_token(study_id::uuid, subject) = ? LIMIT 2" to
+                    operation.studyId,
+            )
+        }
+}
+
+private fun restoreSettingsSql(moduleEra: Boolean): String = """
+    DO ${'$'}block${'$'}
+    DECLARE revision RECORD;
+    BEGIN
+        FOR revision IN
+            SELECT source.study_id, source.setting, source.study_modules
+            FROM ${applicableAuthority("data_collection_settings_revisions")} source
+            ORDER BY source.study_id, source.settings_version
+        LOOP
+            UPDATE studies
+            SET settings = jsonb_set(
+                COALESCE(settings, '{}'::jsonb),
+                '{DataCollection}', revision.setting, true
+            ), modules = revision.study_modules
+            WHERE study_id = revision.study_id;
+        END LOOP;
+
+        FOR revision IN
+            SELECT source.study_id, source.setting, source.study_modules
+            FROM ${collectionAuthority("published_data_collection_settings", moduleEra)} source
+        LOOP
+            UPDATE studies
+            SET settings = jsonb_set(
+                COALESCE(settings, '{}'::jsonb),
+                '{DataCollection}', revision.setting, true
+            ), modules = revision.study_modules
+            WHERE study_id = revision.study_id;
+        END LOOP;
+    END
+    ${'$'}block${'$'}
+""".trimIndent()
+
+private fun insertInvitationsSql(moduleEra: Boolean): String = """
+    INSERT INTO participant_form_access_codes (
+        access_code_id, token_hash, study_id, participant_id, form_kind,
+        resource_id, logical_date, issuer_type, issued_by, expires_at,
+        exchanged_at, revoked_at, created_at, enrollment_attempt_id,
+        enrollment_source_device_hash, enrollment_random_device_id,
+        enrollment_manifest_digest, enrollment_request_hash,
+        enrollment_proposed_key_hash, enrollment_replay_expires_at,
+        enrollment_settings_version, enrollment_disclosure_version,
+        enrollment_enabled_modules, enrollment_required_modules
+    )
+    SELECT source.access_code_id, source.token_hash, source.study_id,
+           source.participant_id, source.form_kind, source.resource_id,
+           source.logical_date, source.issuer_type, source.issued_by,
+           source.expires_at, source.exchanged_at, source.revoked_at,
+           source.created_at, source.enrollment_attempt_id,
+           source.enrollment_source_device_hash, source.enrollment_random_device_id,
+           source.enrollment_manifest_digest, source.enrollment_request_hash,
+           source.enrollment_proposed_key_hash,
+           source.enrollment_replay_expires_at,
+           source.enrollment_settings_version,
+           source.enrollment_disclosure_version,
+           source.enrollment_enabled_modules,
+           source.enrollment_required_modules
+    FROM ${collectionAuthority("enrollment_invitations", moduleEra)} source
+    WHERE NOT EXISTS (
+        SELECT 1
+        FROM participant_form_access_codes target
+        WHERE target.access_code_id = source.access_code_id
+           OR target.token_hash = source.token_hash
+    )
+""".trimIndent()
 
 private fun applicableAuthority(table: String): String =
     "(SELECT source.* FROM chronicle_restore_continuity.$table source WHERE ${AUTHORITY_SUBJECTS.getValue(table)})"

@@ -316,7 +316,7 @@ class DeviceUploadWriteFailureContractTest : ChronicleServerTests() {
         val settings = clientUser1.studyApi.getStudySetting(studyId, StudySettingType.DataCollection) as CollectionSettings
         clientUser1.studyApi.updateStudySettings(studyId, StudySettingType.DataCollection,
             settings.copy(android = AndroidCollectionSection(settings.android.sources +
-            setOf(AndroidCollectionSource.BATTERY, AndroidCollectionSource.SENSOR_AVAILABILITY)
+            setOf(AndroidCollectionSource.BATTERY, AndroidCollectionSource.SENSOR_ACCELEROMETER)
                 .associateWith { AndroidSourceSetting.defaultFor(it).withEnabled(true) })))
         val participant = TestDataFactory.participant(ParticipationStatus.ENROLLED)
         clientUser1.studyApi.registerParticipant(studyId, participant)
@@ -401,7 +401,7 @@ class DeviceUploadWriteFailureContractTest : ChronicleServerTests() {
     fun diagnosticsAndDisplayDimensionsWaitForEnrollmentAcknowledgment() {
         val device = enrolledDevice("Diagnostics and availability consent", acknowledge = false)
         val diagnostic = diagnosticJson(UUID.randomUUID(), 1)
-        val availability = mapper.writeValueAsString(AndroidDeviceSensorAvailability(screenWidthPixels = 720))
+        val availability = mapper.writeValueAsString(AndroidDeviceSensorAvailability())
 
         assertRequestRejection(devicePost(device.enrollment, StudyApi.UPLOAD_DIAGNOSTICS_PATH, "[$diagnostic]"), 403)
         assertRequestRejection(devicePost(device.enrollment, AVAILABILITY, availability), 403)
@@ -432,11 +432,11 @@ class DeviceUploadWriteFailureContractTest : ChronicleServerTests() {
     fun anAvailabilityReportWhoseStatisticsFailKeepsThePreviousSnapshot() {
         for (failure in retryableFailures) {
             val device = enrolledDevice("Availability write failure $failure")
-            val first = AndroidDeviceSensorAvailability(availableSensors = setOf(AndroidSensorType.light), screenWidthPixels = 720)
+            val first = AndroidDeviceSensorAvailability(availableSensors = setOf(AndroidSensorType.light))
             assertEquals(200, devicePost(device.enrollment, AVAILABILITY, mapper.writeValueAsString(first)).statusCode())
             val snapshot = clientUser1.studyApi.getStudySensorAvailability(device.studyId)
             val stats = lastUpload(device)
-            val second = first.copy(availableSensors = AndroidSensorType.entries.toSet(), screenWidthPixels = 1080)
+            val second = first.copy(availableSensors = AndroidSensorType.entries.toSet())
             withFault(device, "participant_stats", "participant_id", device.participantId, failure) {
                 assertRetryLater(devicePost(device.enrollment, AVAILABILITY, mapper.writeValueAsString(second)), failure)
             }
@@ -462,13 +462,10 @@ class DeviceUploadWriteFailureContractTest : ChronicleServerTests() {
             assertEquals(response.body(), 200, response.statusCode())
             return stored() to before.toInstant()..databaseNow().toInstant()
         }
-        val full = AndroidDeviceSensorAvailability(availableSensors = AndroidSensorType.entries.toSet(), screenWidthPixels = 1080,
-            screenHeightPixels = 2400, screenDensityDpi = 420, displayRotation = 1, screenXdpi = 409.432f, screenYdpi = 411.891f,
+        val full = AndroidDeviceSensorAvailability(availableSensors = AndroidSensorType.entries.toSet(),
             interactionPointerCaptureCapability = InteractionPointerCaptureCapability.PLATFORM_API_UNAVAILABLE,
             reportedAt = OffsetDateTime.parse("2001-01-01T00:00:00Z"))
         val replacement = AndroidDeviceSensorAvailability(availableSensors = setOf(AndroidSensorType.accelerometer),
-            screenWidthPixels = 720, screenHeightPixels = 1600, screenDensityDpi = 320, displayRotation = 0,
-            screenXdpi = 268.941f, screenYdpi = 267.5f,
             interactionPointerCaptureCapability = InteractionPointerCaptureCapability.REQUIRES_INPUT_INTERCEPTION,
             reportedAt = OffsetDateTime.parse("2099-01-01T00:00:00Z"))
         val deviceId = com.openlattice.chronicle.UsageEnrollmentFixtures.enrolledDeviceId(device.enrollment)
@@ -485,9 +482,10 @@ class DeviceUploadWriteFailureContractTest : ChronicleServerTests() {
         clientUser1.studyApi.updateParticipationStatusAsRead(device.studyId, device.participantId, ParticipationStatus.ENROLLED)
         val settings = clientUser1.studyApi.getStudySetting(device.studyId, StudySettingType.DataCollection) as CollectionSettings
         clientUser1.studyApi.updateStudySettings(device.studyId, StudySettingType.DataCollection, settings.copy(
-            android = AndroidCollectionSection(settings.android.sources + (AndroidCollectionSource.SENSOR_AVAILABILITY to
-                settings.android.sources.getValue(AndroidCollectionSource.SENSOR_AVAILABILITY).copy(enabled = false)))))
-        assertEquals(403, devicePost(device.enrollment, AVAILABILITY, mapper.writeValueAsString(full)).statusCode())
+            android = AndroidCollectionSection(settings.android.sources + (AndroidCollectionSource.SENSOR_ACCELEROMETER to
+                settings.android.sources.getValue(AndroidCollectionSource.SENSOR_ACCELEROMETER).copy(enabled = false)))))
+        // With no hardware sensor on, the report has nothing to describe.
+        assertEquals(409, devicePost(device.enrollment, AVAILABILITY, mapper.writeValueAsString(full)).statusCode())
         assertEquals(snapshot, stored())
         assertEquals(stats, lastUpload(device))
     }

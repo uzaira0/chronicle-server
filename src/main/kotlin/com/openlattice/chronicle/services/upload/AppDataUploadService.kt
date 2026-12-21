@@ -29,6 +29,8 @@ import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.STUDY_ID
 import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.TIMESTAMP
 import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.TIMEZONE
 import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.UNCERTAIN_REREAD
+import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.SERVICE_CLASS
+import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.STANDBY_BUCKET
 import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.USAGE_IDENTITY_VERSION
 import com.openlattice.chronicle.storage.PostgresEventColumns.Companion.USERNAME
 import com.openlattice.chronicle.storage.PostgresEventTables.Companion.getInsertUsageEventColumnIndex
@@ -105,8 +107,8 @@ public open class AppDataUploadService(
         require('\u0000' !in participantId) { "Participant id contains an unsupported character" }
         val normalizedData = data.map { event ->
             event.copy(appPackageName = event.appPackageName.postgresText(),
-                activityClass = event.activityClass?.postgresText(), interactionType = event.interactionType.postgresText(),
-                user = event.user.postgresText(), applicationLabel = event.applicationLabel.postgresText())
+                serviceClass = event.serviceClass?.postgresText(), interactionType = event.interactionType.postgresText(),
+                applicationLabel = event.applicationLabel.postgresText())
         }
         normalizedData.forEach { event ->
             requireUploadRow('\u0000' !in event.timezone) {
@@ -286,7 +288,7 @@ public open class AppDataUploadService(
         val subjectBytes = bytes(studyId.toString(), participantId)
         val (malformed, wellFormed) = events.partition { '[' in it.appPackageName }
         val (accepted, oversized) = wellFormed.partition {
-            subjectBytes + bytes(it.activityClass) <= MAX_USAGE_EVENT_KEY_TEXT_BYTES
+            subjectBytes + bytes(it.serviceClass) <= MAX_USAGE_EVENT_KEY_TEXT_BYTES
         }
         for ((discarded, reason) in listOf(malformed to "malformed_package_name", oversized to "index_key_too_large")) {
             if (discarded.isEmpty()) continue
@@ -313,16 +315,19 @@ public open class AppDataUploadService(
         return data.asSequence().map { usageEvent ->
             mapOf(
                 getUsageEventColumn(APP_PACKAGE_NAME) { usageEvent.appPackageName },
-                getUsageEventColumn(ACTIVITY_CLASS) { usageEvent.activityClass },
+                // In-App Sections and Shared Device Use have their own tables; these legacy columns stay empty.
+                getUsageEventColumn(ACTIVITY_CLASS) { null as String? },
                 getUsageEventColumn(INTERACTION_TYPE) { usageEvent.interactionType },
                 getUsageEventColumn(EVENT_TYPE) { usageEvent.eventType },
                 getUsageEventColumn(TIMESTAMP) { usageEvent.timestamp },
                 getUsageEventColumn(TIMEZONE) { usageEvent.timezone },
-                getUsageEventColumn(USERNAME) { usageEvent.user },
+                getUsageEventColumn(USERNAME) { "" },
                 getUsageEventColumn(APPLICATION_LABEL) { usageEvent.applicationLabel },
                 getUsageEventColumn(CLIENT_EVENT_ID) { usageEvent.clientEventId?.toString() },
                 getUsageEventColumn(USAGE_IDENTITY_VERSION) { usageEvent.usageIdentityVersion },
                 getUsageEventColumn(UNCERTAIN_REREAD) { usageEvent.uncertainReread },
+                getUsageEventColumn(SERVICE_CLASS) { usageEvent.serviceClass },
+                getUsageEventColumn(STANDBY_BUCKET) { usageEvent.standbyBucket },
             )
         }
     }

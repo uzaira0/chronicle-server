@@ -44,7 +44,7 @@ class WebGoldenSerializationTest {
         val reported = OffsetDateTime.parse("2024-06-15T14:30:00Z")
         val fixtures = mapOf(
             "participant" to Participant("p-golden-1", Candidate(UUID.fromString("11111111-1111-4111-8111-111111111111")),
-                ParticipationStatus.ENROLLED, "Completed all sessions", linkedSetOf("control", "wave-2")),
+                ParticipationStatus.ENROLLED, linkedSetOf("control", "wave-2")),
             "participant-stats" to ParticipantStats(studyId, participantId,
                 androidLastPing = reported, androidFirstDate = created, androidLastDate = reported,
                 androidUniqueDates = linkedSetOf(LocalDate.parse("2024-01-15"), LocalDate.parse("2024-01-16"), LocalDate.parse("2024-01-17")),
@@ -56,7 +56,7 @@ class WebGoldenSerializationTest {
             "study-duration" to StudyDuration(years = 1, months = 6),
             "android-sensor-availability" to StudySensorAvailability(participantId, "device-abc-123",
                 linkedSetOf(AndroidSensorType.accelerometer, AndroidSensorType.gyroscope),
-                1080, 2340, 440, 0, 403.411f, 403.041f, InteractionPointerCaptureCapability.REQUIRES_INPUT_INTERCEPTION, reported),
+                InteractionPointerCaptureCapability.REQUIRES_INPUT_INTERCEPTION, reported),
             "study" to Study(studyId = studyId, title = "Sleep Study 2024", description = "A longitudinal study on sleep patterns",
                 createdAt = created, updatedAt = OffsetDateTime.parse("2024-06-01T12:00:00Z"),
                 startedAt = OffsetDateTime.parse("2024-02-01T00:00:00Z"), endedAt = OffsetDateTime.parse("2025-02-01T00:00:00Z"),

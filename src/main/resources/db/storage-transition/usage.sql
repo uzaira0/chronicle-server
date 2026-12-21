@@ -32,6 +32,9 @@ CREATE TABLE public.v17_usage_identity (
     client_event_id text,
     random_device_id uuid NOT NULL,
     evidence_sha256 bytea NOT NULL,
+    -- Offline reconstruction only. The app role can read IDs, never these V17 labels.
+    legacy_activity_class text,
+    legacy_username text,
     UNIQUE (stream_id, record_id),
     FOREIGN KEY (stream_id, record_id) REFERENCES public.android_usage_events ON DELETE CASCADE
 ) USING tde_heap;
@@ -58,14 +61,16 @@ CREATE TABLE public.v17_usage_evidence (
 ) USING tde_heap;
 
 CREATE VIEW public.v17_usage_export WITH (security_invoker = true) AS
-SELECT s.study_id::varchar(36) AS study_id, s.participant_id, e.app_package_name, e.activity_class,
-       e.interaction_type, e.event_type, e.occurred_at AS event_timestamp, e.timezone, e.username,
+SELECT s.study_id::varchar(36) AS study_id, s.participant_id, e.app_package_name, m.legacy_activity_class AS activity_class,
+       e.interaction_type, e.event_type, e.occurred_at AS event_timestamp, e.timezone, m.legacy_username AS username,
        e.application_label, u.received_at AS uploaded_at, m.client_event_id, m.random_device_id,
        e.usage_identity_version, e.is_uncertain_reread AS uncertain_reread, m.legacy_row_id
 FROM public.v17_usage_identity m JOIN public.android_usage_events e USING (stream_id, record_id)
 JOIN public.streams s USING (stream_id)
 JOIN public.uploads u USING (upload_id, device_id)
-WHERE u.family = 23;
+WHERE u.family = 23 AND e.standby_bucket IS NULL
+  AND e.service_class IS NOT DISTINCT FROM
+      CASE WHEN e.event_type IN (19, 20) THEN nullif(m.legacy_activity_class, '') END;
 REVOKE ALL ON public.v17_usage_identity, public.v17_usage_evidence, public.v17_usage_export
     FROM PUBLIC, chronicle, chronicle_admin, chronicle_app, chronicle_maintenance;
 
@@ -114,15 +119,19 @@ BEGIN
     expected := ROW(original.event_timestamp, proof.upload_id, proof.record_id, proof.stream_id,
         proof.recorded_at, proof.offset_seconds, proof.recorded_offset_seconds, original.event_type,
         matched_build, proof.occurred_ns, proof.recorded_ns, proof.zone_provenance,
-        original.usage_identity_version, original.uncertain_reread, original.app_package_name,
-        original.activity_class, original.application_label, original.username, original.timezone,
-        original.interaction_type);
+        -- Only foreground services have a class in App Usage. Preserve the original labels separately
+        -- for the offline comparison without synthesizing In-App Sections or Shared Device Use records.
+        original.usage_identity_version, NULL::integer, original.uncertain_reread, original.app_package_name,
+        CASE WHEN original.event_type IN (19, 20) THEN nullif(original.activity_class, '') END,
+        original.application_label, original.timezone, original.interaction_type);
     IF proof.record_id IS NOT NULL THEN
         IF NOT EXISTS (
             SELECT FROM public.v17_usage_identity m
             JOIN public.android_usage_events e USING (stream_id, record_id)
             WHERE m.legacy_row_id = p_legacy_row_id AND m.evidence_sha256 = sha256(record_send(proof))
               AND m.client_event_id IS NOT DISTINCT FROM original.client_event_id
+              AND m.legacy_activity_class IS NOT DISTINCT FROM original.activity_class
+              AND m.legacy_username IS NOT DISTINCT FROM original.username
               AND m.random_device_id = original.random_device_id AND e IS NOT DISTINCT FROM expected
         ) THEN
             RAISE check_violation USING MESSAGE = 'Conflicting V17 usage replay';
@@ -135,7 +144,8 @@ BEGIN
     INSERT INTO public.android_usage_events SELECT expected.*;
     proof.record_id := expected.record_id;
     INSERT INTO public.v17_usage_identity VALUES (p_legacy_row_id, proof.stream_id, proof.record_id,
-        original.client_event_id, original.random_device_id, sha256(record_send(proof)));
+        original.client_event_id, original.random_device_id, sha256(record_send(proof)),
+        original.activity_class, original.username);
     UPDATE public.v17_usage_evidence SET record_id = proof.record_id WHERE legacy_row_id = p_legacy_row_id;
     RETURN proof.record_id;
 END

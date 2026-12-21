@@ -1,6 +1,7 @@
 package com.openlattice.chronicle.services.studies
 
 import com.openlattice.chronicle.collection.CollectionAcknowledgmentEntry
+import com.openlattice.chronicle.util.SqlFailures
 import java.io.IOException
 import java.security.MessageDigest
 import java.net.StandardProtocolFamily
@@ -57,16 +58,25 @@ internal object ReceiptAuthority {
     private fun <T> request(db: Connection, prefix: ByteArray, decode: (ByteBuffer) -> T): T {
         check(!db.autoCommit)
         val path = System.getenv("CHRONICLE_RECEIPT_SOCKET") ?: throw ReceiptAuthorityUnavailable()
-        return try {
-            read(path, prefix + identity(db).toByteArray(), decode)
-        } catch (e: SQLException) {
-            if (e.sqlState != "55P03") throw e
-            throw ReceiptAuthorityUnavailable()
-        } catch (_: IOException) {
-            throw ReceiptAuthorityUnavailable()
-        } catch (_: IllegalArgumentException) {
-            throw ReceiptAuthorityUnavailable()
-        }
+        val query = prefix + fencedIdentity(db).toByteArray()
+        return readOrUnavailable(path, query, decode)
+    }
+
+    /** [identity] with a lock timeout (55P03) on the fence reported as a retryable unavailable authority. */
+    internal fun fencedIdentity(db: Connection): String = try {
+        identity(db)
+    } catch (e: SQLException) {
+        if (e.sqlState == "55P03") throw ReceiptAuthorityUnavailable()
+        throw SqlFailures.sanitize(e)
+    }
+
+    /** [read] with a socket failure or a malformed reply reported as a retryable unavailable authority. */
+    private fun <T> readOrUnavailable(path: String, query: ByteArray, decode: (ByteBuffer) -> T): T = try {
+        read(path, query, decode)
+    } catch (_: IOException) {
+        throw ReceiptAuthorityUnavailable()
+    } catch (_: IllegalArgumentException) {
+        throw ReceiptAuthorityUnavailable()
     }
 
     private fun identity(db: Connection): String = db.createStatement().use { sql ->
@@ -85,33 +95,38 @@ internal object ReceiptAuthority {
         try {
             SocketChannel.open(StandardProtocolFamily.UNIX).use { socket ->
                 socket.configureBlocking(false)
-                Selector.open().use { selector ->
-                    val key = socket.register(selector, SelectionKey.OP_CONNECT)
-                    fun await(op: Int) {
-                        val left = deadline - System.nanoTime()
-                        if (left <= 0) throw ReceiptAuthorityUnavailable()
-                        key.interestOps(op)
-                        selector.select(TimeUnit.NANOSECONDS.toMillis(left).coerceAtLeast(1))
-                        selector.selectedKeys().clear()
-                    }
-                    socket.connect(UnixDomainSocketAddress.of(path))
-                    while (!socket.finishConnect()) await(SelectionKey.OP_CONNECT)
-                    val request = ByteBuffer.wrap(query)
-                    while (request.hasRemaining()) if (socket.write(request) == 0) await(SelectionKey.OP_WRITE)
-                    socket.shutdownOutput()
-                    while (reply.hasRemaining()) {
-                        when (socket.read(reply)) {
-                            -1 -> break
-                            0 -> await(SelectionKey.OP_READ)
-                        }
-                    }
-                }
+                Selector.open().use { selector -> exchange(socket, selector, path, query, reply, deadline) }
             }
             require(reply.hasRemaining())
             reply.flip()
             return decode(reply)
         } finally {
             reply.array().fill(0)
+        }
+    }
+
+    /** Connect, send [query] and read the reply into [reply], each step waiting no later than [deadline]. */
+    private fun exchange(
+        socket: SocketChannel, selector: Selector, path: String, query: ByteArray, reply: ByteBuffer, deadline: Long,
+    ) {
+        val key = socket.register(selector, SelectionKey.OP_CONNECT)
+        fun await(op: Int) {
+            val left = deadline - System.nanoTime()
+            if (left <= 0) throw ReceiptAuthorityUnavailable()
+            key.interestOps(op)
+            selector.select(TimeUnit.NANOSECONDS.toMillis(left).coerceAtLeast(1))
+            selector.selectedKeys().clear()
+        }
+        socket.connect(UnixDomainSocketAddress.of(path))
+        while (!socket.finishConnect()) await(SelectionKey.OP_CONNECT)
+        val request = ByteBuffer.wrap(query)
+        while (request.hasRemaining()) if (socket.write(request) == 0) await(SelectionKey.OP_WRITE)
+        socket.shutdownOutput()
+        while (reply.hasRemaining()) {
+            when (socket.read(reply)) {
+                -1 -> break
+                0 -> await(SelectionKey.OP_READ)
+            }
         }
     }
 }

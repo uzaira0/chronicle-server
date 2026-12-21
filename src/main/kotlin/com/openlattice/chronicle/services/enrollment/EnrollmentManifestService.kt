@@ -1,6 +1,7 @@
 package com.openlattice.chronicle.services.enrollment
 
 import com.openlattice.chronicle.storage.MODERN_STUDY_COLUMNS
+import com.openlattice.chronicle.storage.ConsentCopyWait
 import com.openlattice.chronicle.storage.StorageLayout
 import com.fasterxml.jackson.databind.MapperFeature
 import com.fasterxml.jackson.databind.SerializationFeature
@@ -43,6 +44,7 @@ public open class EnrollmentManifestService(
     private val studyService: StudyService,
     private val participantFormAccessService: ParticipantFormAccessService,
     configuredPublicOrigin: String,
+    private val consentCopyWait: ConsentCopyWait = ConsentCopyWait(),
     private val lockedStudyLoader: (Connection, UUID) -> Study = ::loadLockedStudy,
 ) {
     private val publicOrigin: String = canonicalHttpsRootOrigin(configuredPublicOrigin)
@@ -113,16 +115,19 @@ public open class EnrollmentManifestService(
             enrollmentRequiredSources = committedBinding?.enrollmentRequiredSources ?: acceptedEvidence?.requiredSources,
         )
         var studyChanged = false
-        val authorized = participantFormAccessService.authorizeEnrollmentAttempt(
-            enrollmentCode,
-            studyId,
-            participantId,
-            binding,
-        ) { connection, scope ->
-            if (acceptedEvidence == null) false else {
-                val lockedPreview = previewFor(scope, platform, lockedStudyLoader(connection, scope.studyId))
-                (secureDigestEquals(lockedPreview.manifestDigest, acceptedManifestDigest) &&
-                    consentEvidence(lockedPreview) == acceptedEvidence).also { studyChanged = !it }
+        // The first call binds the attempt; each retry while the consent copy is pending is an exact replay.
+        val authorized = consentCopyWait.await {
+            participantFormAccessService.authorizeEnrollmentAttempt(
+                enrollmentCode,
+                studyId,
+                participantId,
+                binding,
+            ) { connection, scope ->
+                if (acceptedEvidence == null) false else {
+                    val lockedPreview = previewFor(scope, platform, lockedStudyLoader(connection, scope.studyId))
+                    (secureDigestEquals(lockedPreview.manifestDigest, acceptedManifestDigest) &&
+                        consentEvidence(lockedPreview) == acceptedEvidence).also { studyChanged = !it }
+                }
             }
         }
         return when {
@@ -166,7 +171,13 @@ public open class EnrollmentManifestService(
             ))[StudySettingType.DataCollection] as? CollectionSettings
             ?: throw incompleteEnrollmentConfiguration("versioned DataCollection settings")
         validateClientSupportedCollectionPolicy(studySettings)
-        val collectionSettings = studySettings.projection(platform)
+        // Enrollment seeds the same study-wide options as a settings refresh, including on the locked recheck.
+        val hours = study.settings.silenceForm().silentAfterHours
+        val original = study.settings.originalChronicle()
+        val collectionSettings = when (val projection = studySettings.projection(platform)) {
+            is AndroidCollectionSettings -> projection.copy(silentAfterHours = hours, originalChronicle = original)
+            is IosCollectionSettings -> projection.copy(silentAfterHours = hours, originalChronicle = original)
+        }
         val manifest = EnrollmentManifest(
             serverOrigin = publicOrigin,
             studyId = scope.studyId,

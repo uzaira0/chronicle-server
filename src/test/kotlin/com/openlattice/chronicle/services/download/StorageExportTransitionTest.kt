@@ -1,5 +1,6 @@
 package com.openlattice.chronicle.services.download
 
+import com.fasterxml.jackson.databind.node.NullNode
 import com.geekbeast.configuration.postgres.PostgresFlavor
 import com.geekbeast.mappers.mappers.ObjectMappers
 import com.geekbeast.postgres.streams.BasePostgresIterable
@@ -16,6 +17,7 @@ import com.openlattice.chronicle.services.surveys.SurveysService
 import com.openlattice.chronicle.services.timeusediary.TimeUseDiaryService
 import com.openlattice.chronicle.services.upload.StorageIngest
 import com.openlattice.chronicle.services.upload.usageEvents
+import com.openlattice.chronicle.testing.executeFixture
 import com.openlattice.chronicle.timeusediary.TimeUseDiaryDownloadDataType
 import com.openlattice.chronicle.storage.PinnedPlatformConnection
 import com.openlattice.chronicle.storage.ScreenTimeUsageCaptures
@@ -41,6 +43,7 @@ import java.io.ByteArrayOutputStream
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
+import java.sql.Connection
 import java.sql.Statement
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
@@ -49,6 +52,12 @@ import java.util.function.Supplier
 
 /** Run with STORAGE_EXPORT_TEST=1 in the disposable populated transition. */
 class StorageExportTransitionTest {
+    // Server-made files have no V17 stored rows to compare. Exercise their legacy header-only contract below.
+    private val storedTypes = ParticipantDataType.entries - setOf(
+        ParticipantDataType.AndroidCombinedUsage, ParticipantDataType.AndroidOriginalChronicleUsage,
+        ParticipantDataType.StudyDates, ParticipantDataType.EnrolledDevices, ParticipantDataType.DeviceSharing,
+        ParticipantDataType.ParticipantHistory, ParticipantDataType.StudyTeamNotes, ParticipantDataType.ServerAvailability,
+    )
     private val undatedSurveys = mutableMapOf<Boolean, ByteArray>()
     private val study = UUID.fromString("00000000-0000-4000-8000-000000000001")
     private val sessionStart = OffsetDateTime.parse("2026-01-01T01:04:59Z")
@@ -70,21 +79,9 @@ class StorageExportTransitionTest {
         assertArrayEquals(undatedSurveys.getValue(false), undatedSurveys.getValue(true))
         assertEquals(source.keys + "AndroidSensor.parquet", target.keys)
         for ((file, bytes) in source) {
-            val converted = target.getValue(file)
-            if (file.startsWith("AndroidBattery.")) {
-                // The two unattributed batteries remain held. Compare the one verified observation in full.
-                if (file.endsWith(".csv")) {
-                    val original = bytes.decodeToString().lines()
-                    assertEquals(listOf(original.first(), original.single { it.contains("android battery / 3") }),
-                        converted.decodeToString().lines().filter(String::isNotEmpty))
-                } else {
-                    val original = mapper.readTree(bytes)
-                    val verified = original.single { it["sample_id"].asText() == "android battery / 3" }
-                    assertEquals(verified, mapper.readTree(converted).single())
-                }
-            } else assertArrayEquals(file, bytes, converted)
+            assertArrayEquals(file, expectedConverted[file] ?: bytes, target.getValue(file))
         }
-        assertTrue(target.getValue("AndroidUsageEvents.csv").decodeToString().contains("  Exact.Ö  "))
+        assertTrue(target.getValue("AndroidAppUsage.csv").decodeToString().contains("  Exact.Ö  "))
 
         // Publish only a fully checked synthetic pair. Never mix results with a previous run.
         System.getenv("STORAGE_EXPORT_DIR")?.let { directory ->
@@ -143,93 +140,171 @@ class StorageExportTransitionTest {
         pool.password = System.getenv("POSTGRES_PASSWORD")
         pool.maximumPoolSize = 1
         if (modern) checkInterruptedYaml(pool)
-        pool.connection.use { connection ->
-            connection.autoCommit = false
-            try {
-                connection.createStatement().use { sql ->
-                    // The synthetic layout markers and retry receipt never leave this rolled-back transaction.
-                    if (modern) {
-                        // This partial fixture holds two batteries. Restore aliases for the mapped rows
-                        // just as HistoricalMigration does before a fully resolved store accepts retries.
-                        sql.execute(checkNotNull(javaClass.getResource("/db/storage-transition/client-ids.sql")).readText())
-                        sql.execute("""
-                            CREATE TABLE public.chronicle_storage_history (baseline text PRIMARY KEY);
-                            INSERT INTO public.chronicle_storage_history VALUES ('pg19-1'), ('v17-converted'), ('v17-cutover-approved');
-                            GRANT SELECT (baseline) ON public.chronicle_storage_history TO chronicle_app;
-                        """.trimIndent())
-                    }
-                    sql.execute("SET LOCAL ROLE chronicle_app")
-                    sql.execute("SET LOCAL app.is_admin = 'false'")
-                    sql.execute("SET LOCAL app.authorized_studies = '$study'")
-                    PinnedPlatformConnection.pinning(pool, connection) {
-                        val source = PinnedPlatformConnection.resolve(pool)
-                        val resolver = mock<StorageResolver>()
-                        whenever(resolver.getPlatformStorage()).thenReturn(source)
-                        whenever(resolver.getPlatformReadStorage()).thenReturn(source)
-                        whenever(resolver.resolveAndGetFlavor(study)).thenReturn(ResolvedStorage(PostgresFlavor.VANILLA, source))
-                        val repository = StoredDataRepository(resolver)
-                        val downloads = DataDownloadService(resolver)
-                        val result = linkedMapOf<String, ByteArray>()
-                        for (type in ParticipantDataType.entries) {
-                            val rows = download(downloads, type, setOf("fixture"))
-                            val expected = when (type) {
-                                ParticipantDataType.AndroidUsageEvents -> 4
-                                ParticipantDataType.AndroidSensor -> 3
-                                ParticipantDataType.AndroidBattery -> if (modern) 1 else 3
-                                ParticipantDataType.AppUsageSurvey -> 2
-                                else -> 1
-                            }
-                            val table = DataDownloadService.exportRows(type)
-                            assertTrue(type.name, repository.hasRows(study, table.table, table.eventStorage))
-                            result["$type.json"] = jsonBytes(rows, expected)
-                            result["$type.csv"] = csvBytes(rows)
-                            result["$type.v2.json"] = jsonBytes(download(downloads, type, setOf("fixture"), typed = true), expected)
-                            assertFalse(download(downloads, type, setOf("other")).iterator().hasNext())
-                            // The original usage download ends before the four additional session events.
-                            val count = if (type == ParticipantDataType.AndroidUsageEvents) expected + 4 else expected
-                            val full = jsonBytes(download(downloads, type, setOf("fixture"), end = last), count)
-                            for ((from, to) in openRanges) {
-                                val open = download(downloads, type, setOf("fixture"), start = from, end = to)
-                                assertArrayEquals("$type $from..$to", full, jsonBytes(open, count))
-                            }
-                        }
-                        questionnaireAndDiaries(resolver, downloads, result)
-                        result["AndroidUsageEvents.session.csv"] = usageSession(downloads)
-                        if (modern) {
-                            resendSession(sql)
-                            assertArrayEquals(result.getValue("AndroidUsageEvents.session.csv"), usageSession(downloads))
-                        }
-                        val start = OffsetDateTime.parse("2026-01-01T01:00:00Z")
-                        fun parquet(mode: String, participant: String = "fixture", filtered: Boolean = false) {
-                            val buffer = ByteArrayOutputStream()
-                            downloads.downloadSensorParquet(study, setOf(participant),
-                                if (filtered) start.plusNanos(10_000_000) else start,
-                                if (filtered) start.plusNanos(20_000_000) else start.plusSeconds(1),
-                                if (filtered) setOf("accelerometer") else null) { buffer }
-                            verifyParquet(buffer.toByteArray(), mode)
-                            if (mode == "fixture") result["AndroidSensor.parquet"] = buffer.toByteArray()
-                        }
-                        if (modern) {
-                            parquet("fixture")
-                            parquet("filtered", filtered = true)
-                            parquet("empty", "other")
-                            checkScreenTimeRevisions(sql, downloads)
-                        } else {
-                            assertThrows(SensorParquetUnavailable::class.java) { parquet("fixture") }
-                        }
-                        checkUndatedSurvey(sql, downloads, modern)
-                        sql.execute("SET LOCAL app.authorized_studies = '00000000-0000-4000-8000-000000000099'")
-                        for (type in ParticipantDataType.entries) {
-                            val table = DataDownloadService.exportRows(type)
-                            assertFalse(type.name, repository.hasRows(study, table.table, table.eventStorage))
-                        }
-                        result
-                    }
-                }
-            } finally {
-                connection.rollback()
+        pool.connection.use { connection -> rolledBackExports(pool, connection, modern) }
+    }
+
+    private fun rolledBackExports(pool: HikariDataSource, connection: Connection, modern: Boolean): Map<String, ByteArray> {
+        connection.autoCommit = false
+        try {
+            return connection.createStatement().use { sql ->
+                // The source remains an unmodified V17 database throughout conversion. Only this
+                // rolled-back read needs V18's service_class and standby_bucket for the current reader.
+                if (modern) markModernLayout(sql)
+                else sql.execute(checkNotNull(javaClass.getResource("/db/migration/V18__separated_types.sql")).readText())
+                sql.execute("SET LOCAL ROLE chronicle_app")
+                sql.execute("SET LOCAL app.is_admin = 'false'")
+                sql.executeFixture("SELECT set_config('app.authorized_studies', ?, true)", study)
+                PinnedPlatformConnection.pinning(pool, connection) { pinnedExports(pool, sql, modern) }
             }
+        } finally {
+            connection.rollback()
         }
+    }
+
+    private fun markModernLayout(sql: Statement) {
+        // This partial fixture holds two batteries. Restore aliases for the mapped rows
+        // just as HistoricalMigration does before a fully resolved store accepts retries.
+        sql.execute(checkNotNull(javaClass.getResource("/db/storage-transition/client-ids.sql")).readText())
+        sql.execute("""
+            CREATE TABLE public.chronicle_storage_history (baseline text PRIMARY KEY);
+            INSERT INTO public.chronicle_storage_history VALUES ('pg19-1'), ('v17-converted'), ('v17-cutover-approved');
+            GRANT SELECT (baseline) ON public.chronicle_storage_history TO chronicle_app;
+        """.trimIndent())
+    }
+
+    private fun pinnedExports(pool: HikariDataSource, sql: Statement, modern: Boolean): Map<String, ByteArray> {
+        val source = PinnedPlatformConnection.resolve(pool)
+        val resolver = mock<StorageResolver>()
+        whenever(resolver.getPlatformStorage()).thenReturn(source)
+        whenever(resolver.getPlatformReadStorage()).thenReturn(source)
+        whenever(resolver.resolveAndGetFlavor(study)).thenReturn(ResolvedStorage(PostgresFlavor.VANILLA, source))
+        val repository = StoredDataRepository(resolver)
+        val downloads = DataDownloadService(resolver)
+        val result = linkedMapOf<String, ByteArray>()
+        if (!modern) checkLegacyServerFiles(resolver)
+        for (type in storedTypes) exportType(repository, downloads, type, modern, result)
+        questionnaireAndDiaries(resolver, downloads, result)
+        result["AndroidAppUsage.session.csv"] = usageSession(downloads)
+        if (modern) {
+            resendSession(sql)
+            assertArrayEquals(result.getValue("AndroidAppUsage.session.csv"), usageSession(downloads))
+        }
+        if (modern) {
+            parquet(downloads, result, "fixture")
+            parquet(downloads, result, "filtered", filtered = true)
+            parquet(downloads, result, "empty", "other")
+            checkScreenTimeRevisions(sql, downloads)
+        } else {
+            assertThrows(SensorParquetUnavailable::class.java) { parquet(downloads, result, "fixture") }
+        }
+        checkUndatedSurvey(sql, downloads, modern)
+        sql.execute("SET LOCAL app.authorized_studies = '00000000-0000-4000-8000-000000000099'")
+        for (type in storedTypes) {
+            val table = DataDownloadService.exportRows(type)
+            assertFalse(type.name, repository.hasRows(study, table.table, table.eventStorage))
+        }
+        return result
+    }
+
+    private fun checkLegacyServerFiles(resolver: StorageResolver) {
+        val scope = ServerMadeExports.Scope(study, setOf("fixture"), first, last, ZoneOffset.UTC)
+        with(ServerMadeExports(resolver)) {
+            assertTrue(combinedUsage(scope, typed = false).none())
+            assertTrue(originalChronicleUsage(scope, inAppSectionsOn = true).none())
+            assertTrue(studyDates(scope).none())
+            assertTrue(enrolledDevices(scope, typed = false).none())
+            assertTrue(deviceSharing(scope, typed = false).none())
+            assertTrue(participantHistory(scope, typed = false).none())
+            assertTrue(studyTeamNotes(scope, typed = false).none())
+            assertTrue(serverAvailability(scope, typed = false).none())
+        }
+    }
+
+    // Keep the source bytes for the offline comparison. Conversion adds the phone from record-seed.sql
+    // to connection and settings rows, identifies samples and snapshots, and maps the iOS answer.
+    private val expectedConverted = mutableMapOf<String, ByteArray>()
+
+    private fun expectedConversion(type: ParticipantDataType, rows: PostgresDownloadWrapper, typed: Boolean) {
+        val phone = "random_device_id" to "00000000-0000-4000-8000-000000000002"
+        val changes = when (type) {
+            ParticipantDataType.AndroidBattery -> listOf("trigger" to "SAMPLE")
+            ParticipantDataType.AndroidSettingsHistory -> listOf(phone, "trigger" to "SNAPSHOT")
+            ParticipantDataType.AndroidConnectionStatus -> listOf(phone)
+            ParticipantDataType.IosSharedDeviceUse -> listOf("answer" to "Study Participant")
+            else -> return
+        }
+        val old = if (type == ParticipantDataType.AndroidBattery) {
+            listOf(rows.single { it["sample_id"] == "android battery / 3" })
+        } else rows.toList()
+        val updated = PostgresDownloadWrapper(old.map { row ->
+            for ((field, _) in changes) {
+                val previous = row.getValue(field)
+                if (field == "answer") assertEquals("participant", previous)
+                else if (typed) assertEquals(NullNode.instance, previous)
+                else assertEquals("", previous)
+            }
+            row + changes
+        }).withColumnAdvice(rows.columnAdvice)
+        if (typed) expectedConverted["$type.v2.json"] = jsonBytes(updated, 1)
+        else {
+            expectedConverted["$type.csv"] = csvBytes(updated)
+            expectedConverted["$type.json"] = jsonBytes(updated, 1)
+        }
+    }
+
+    private fun exportType(
+        repository: StoredDataRepository,
+        downloads: DataDownloadService,
+        type: ParticipantDataType,
+        modern: Boolean,
+        result: MutableMap<String, ByteArray>,
+    ) {
+        val rows = download(downloads, type, setOf("fixture"))
+        val expected = when (type) {
+            ParticipantDataType.AndroidSystemEvents, ParticipantDataType.AndroidInAppSections,
+            ParticipantDataType.AndroidSharedDeviceUse, ParticipantDataType.AndroidNotifications,
+            ParticipantDataType.IosChronicleDiagnostics -> 0
+            ParticipantDataType.AndroidAppUsage -> 4
+            ParticipantDataType.AndroidSensor -> 3
+            ParticipantDataType.AndroidBattery -> if (modern) 1 else 3
+            ParticipantDataType.AppUsageSurvey -> 2
+            else -> 1
+        }
+        val table = DataDownloadService.exportRows(type)
+        assertEquals(type.name, expected > 0, repository.hasRows(study, table.table, table.eventStorage))
+        result["$type.json"] = jsonBytes(rows, expected)
+        result["$type.csv"] = csvBytes(rows)
+        val typed = download(downloads, type, setOf("fixture"), typed = true)
+        result["$type.v2.json"] = jsonBytes(typed, expected)
+        if (!modern) {
+            expectedConversion(type, rows, typed = false)
+            expectedConversion(type, typed, typed = true)
+        }
+        assertFalse(download(downloads, type, setOf("other")).iterator().hasNext())
+        // The original usage download ends before the four additional session events.
+        val count = if (type == ParticipantDataType.AndroidAppUsage) expected + 4 else expected
+        val full = jsonBytes(download(downloads, type, setOf("fixture"), end = last), count)
+        for ((from, to) in openRanges) {
+            val open = download(downloads, type, setOf("fixture"), start = from, end = to)
+            assertArrayEquals("$type $from..$to", full, jsonBytes(open, count))
+        }
+    }
+
+    private fun parquet(
+        downloads: DataDownloadService,
+        result: MutableMap<String, ByteArray>,
+        mode: String,
+        participant: String = "fixture",
+        filtered: Boolean = false,
+    ) {
+        val start = OffsetDateTime.parse("2026-01-01T01:00:00Z")
+        val buffer = ByteArrayOutputStream()
+        downloads.downloadSensorParquet(study, setOf(participant),
+            if (filtered) start.plusNanos(10_000_000) else start,
+            if (filtered) start.plusNanos(20_000_000) else start.plusSeconds(1),
+            if (filtered) setOf("accelerometer") else null) { buffer }
+        verifyParquet(buffer.toByteArray(), mode)
+        if (mode == "fixture") result["AndroidSensor.parquet"] = buffer.toByteArray()
     }
 
     private fun questionnaireAndDiaries(
@@ -320,7 +395,7 @@ class StorageExportTransitionTest {
         val request = CollectionUploadRequest(study, "fixture", phone, null, null)
         fun event(kind: String, code: Int, delay: Long, id: String) = ChronicleUsageEvent(
             "org.example", kind, code, sessionStart.plusSeconds(delay), "Etc/UTC",
-            "guest", "Example", "org.example.MainActivity", UUID.fromString(id), 2, false,
+            "Example", null, null, UUID.fromString(id), 2, false,
         )
         val retry = listOf(
             event("Activity Resumed", 1, 1, "019b7716-2a60-7000-8000-000000000001"),
@@ -348,7 +423,8 @@ class StorageExportTransitionTest {
         assertEquals(listOf(0L, 1L, 61L, 62L).map(sessionStart::plusSeconds), events.map { it["event_timestamp"] })
         for (event in events.subList(1, 3)) {
             assertEquals("org.example", event["app_package_name"])
-            assertEquals("org.example.MainActivity", event["activity_class"])
+            assertFalse(event.containsKey("activity_class"))
+            assertFalse(event.containsKey("username"))
         }
         return csvBytes(rows)
     }
@@ -432,11 +508,12 @@ class StorageExportTransitionTest {
     private fun download(
         service: DataDownloadService, type: ParticipantDataType, people: Set<String>, typed: Boolean = false,
         start: OffsetDateTime = first,
-        end: OffsetDateTime = if (type == ParticipantDataType.AndroidUsageEvents) sessionStart else last,
+        end: OffsetDateTime = if (type == ParticipantDataType.AndroidAppUsage) sessionStart else last,
     ): PostgresDownloadWrapper {
         return when (type) {
-            ParticipantDataType.AndroidUsageEvents -> service.getParticipantsUsageEventsData(study, people, start, end, typed = typed)
-            ParticipantDataType.AndroidUploadDiagnostics -> service.getParticipantsUploadDiagnosticsData(study, people, start, end, ZoneOffset.UTC, typed)
+            ParticipantDataType.AndroidAppUsage -> service.getParticipantsUsageEventsData(study, people, start, end, typed = typed)
+            ParticipantDataType.AndroidChronicleDiagnostics ->
+                service.getParticipantsUploadDiagnosticsData(study, people, start, end, ZoneOffset.UTC, typed)
             ParticipantDataType.AndroidSensor -> service.getParticipantsAndroidSensorData(study, people, start, end, typed = typed)
             ParticipantDataType.AppUsageSurvey -> service.getParticipantsAppUsageSurveyData(study, people, start, end, ZoneOffset.UTC, typed)
             else -> service.getParticipantsCollectionData(study, people, type, start, end, typed)

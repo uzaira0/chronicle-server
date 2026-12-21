@@ -13,6 +13,7 @@ import com.openlattice.chronicle.collection.AndroidFlavour
 import com.openlattice.chronicle.collection.CollectionPlatform
 import com.openlattice.chronicle.collection.CollectionSettings
 import com.openlattice.chronicle.collection.ConsentTrigger
+import com.openlattice.chronicle.collection.DeviceCollectionCapability
 import com.openlattice.chronicle.collection.IosBuild
 import com.openlattice.chronicle.collection.IosCollectionAcknowledgment
 import com.openlattice.chronicle.collection.IosCollectionSection
@@ -98,8 +99,12 @@ class IosSourceUploadRouteTest : ChronicleServerTests() {
         val settings = clientUser1.studyApi.getStudySetting(studyId, StudySettingType.DataCollection) as CollectionSettings
         clientUser1.studyApi.updateStudySettings(studyId, StudySettingType.DataCollection, settings.copy(ios = allIosSources()))
         val revised = clientUser1.studyApi.getStudySetting(studyId, StudySettingType.DataCollection) as CollectionSettings
+        // Sources the app_store build collects on every device cannot be reported unavailable: the phone accepts them.
+        val alwaysCollected = IosCollectionSource.activeSources
+            .filterTo(linkedSetOf()) { !DeviceCollectionCapability.mayBeUnavailable(IosBuild.app_store, it) } - accepted
         val change = enrollment.copy(
-            unavailableSources = IosCollectionSource.activeSources - accepted,
+            acknowledgedSources = accepted + alwaysCollected,
+            unavailableSources = IosCollectionSource.activeSources - accepted - alwaysCollected,
             acknowledgedAt = captured.plusSeconds(1),
             trigger = ConsentTrigger.SETTINGS_CHANGE,
             settingsVersion = revised.settingsVersion,
@@ -133,8 +138,9 @@ class IosSourceUploadRouteTest : ChronicleServerTests() {
             "issueCode":"SAMPLE_QUARANTINED","count":1,"firstOccurredAt":"$captured","lastOccurredAt":"$captured"}]"""
         val diagnostics = post(iphone, "$android${StudyApi.UPLOAD_DIAGNOSTICS_PATH}", diagnostic)
         assertEquals(diagnostics.body(), 403, diagnostics.statusCode())
-        val availability = post(iphone, "$android/sensors/availability", """{"screenWidthPixels":720}""")
-        assertEquals(availability.body(), 403, availability.statusCode())
+        // The iOS study turns on no Android hardware sensor, so the Android sensor list is refused outright.
+        val availability = post(iphone, "$android/sensors/availability", """{"availableSensors":["light"]}""")
+        assertEquals(availability.body(), 409, availability.statusCode())
     }
 
     @Test

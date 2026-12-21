@@ -114,11 +114,13 @@ class PerPlatformCollectionSourcesMigrationTest {
         assertEquals(setOf(false), setOf(AndroidCollectionSource.CALL_LOG, AndroidCollectionSource.SMS_LOG)
             .map { setting.android.sources.getValue(it).enabled }.toSet())
 
-        // On an iPhone the old usage_events module was Screen Time; every other iOS source keeps its default, off.
+        // On an iPhone the old usage_events module was Screen Time; every other iOS source keeps its default (off,
+        // except Chronicle Diagnostics, on by default like Android's).
         assertEquals(setOf(IosCollectionSource.SCREEN_TIME), setting.ios.sources.keys)
         val screenTime = setting.ios.sources.getValue(IosCollectionSource.SCREEN_TIME)
         assertEquals(listOf(true, true, 2), listOf(screenTime.enabled, screenTime.required, screenTime.consentEpoch))
-        assertEquals(setOf(IosCollectionSource.SCREEN_TIME), setting.ios.effectiveEnabledSources())
+        assertEquals(setOf(IosCollectionSource.SCREEN_TIME, IosCollectionSource.CHRONICLE_DIAGNOSTICS),
+            setting.ios.effectiveEnabledSources())
         return stored
     }
 
@@ -249,7 +251,10 @@ class PerPlatformCollectionSourcesMigrationTest {
             }
         }
         assertTrue(mapping.isNotEmpty())
-        mapping.forEach { (platform, id) ->
+        // The hardware-sensor list stopped being a setting on 19 Dec 2026; readers ignore its id, which stays mapped.
+        val retired = setOf("android_sensor_availability")
+        assertTrue(retired.none { CollectionSource.fromIdOrNull(it) != null })
+        mapping.filter { it.second !in retired }.forEach { (platform, id) ->
             assertEquals(id, CollectionPlatform.valueOf(platform), CollectionSource.fromIdOrNull(id)?.platform)
         }
         assertEquals(mapping.size, mapping.map { it.second }.toSet().size)

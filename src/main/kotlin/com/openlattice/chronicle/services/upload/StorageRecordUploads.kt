@@ -7,6 +7,10 @@ import com.openlattice.chronicle.collection.AndroidAudioContentEvent
 import com.openlattice.chronicle.collection.AndroidConnectivityStateEvent
 import com.openlattice.chronicle.collection.AndroidDeviceSettingsEvent
 import com.openlattice.chronicle.collection.AndroidHealthMetricEvent
+import com.openlattice.chronicle.collection.AndroidInAppSection
+import com.openlattice.chronicle.collection.AndroidNotificationEntry
+import com.openlattice.chronicle.collection.AndroidSharedDeviceUseAnswer
+import com.openlattice.chronicle.collection.AndroidSystemEvent
 import com.openlattice.chronicle.collection.AndroidInteractionEvent
 import com.openlattice.chronicle.collection.AndroidNotificationActivityEvent
 import com.openlattice.chronicle.collection.AndroidSleepEvent
@@ -35,6 +39,7 @@ internal fun StorageIngest.batterySample(data: List<BatterySample>): Int =
             fields["temperature_deci_c"] = e.temperatureDeciC
             fields["voltage_millivolts"] = e.voltageMillivolts
             fields["health"] = code("battery_telemetry.health", e.health.name)
+            fields["trigger"] = code("battery_telemetry.trigger", e.trigger.name)
         }
     })
 
@@ -172,6 +177,7 @@ internal fun StorageIngest.androidConnectivityStateEvent(data: List<AndroidConne
             fields["is_connected"] = e.connected
             fields["is_metered"] = e.metered
             fields["is_validated"] = e.validated
+            fields["is_airplane_mode"] = e.airplaneMode
         }
     })
 
@@ -215,6 +221,22 @@ internal fun StorageIngest.androidDeviceSettingsEvent(data: List<AndroidDeviceSe
             fields["alarm_volume"] = e.alarmVolume
             fields["alarm_volume_max"] = e.alarmVolumeMax
             fields["ringer_mode"] = code("device_settings.ringer_mode", e.ringerMode?.name)
+            fields["trigger"] = code("device_settings.trigger", e.trigger.name)
+            fields["configuration_changes"] = e.configurationChanges?.map { it.postgresText() }
+            fields["screen_timeout_millis"] = e.screenTimeoutMillis
+            fields["screen_width_pixels"] = e.screenWidthPixels
+            fields["screen_height_pixels"] = e.screenHeightPixels
+            fields["screen_density_dpi"] = e.screenDensityDpi
+            fields["screen_xdpi"] = e.screenXdpi
+            fields["screen_ydpi"] = e.screenYdpi
+            fields["display_rotation"] = e.displayRotation
+            fields["is_stay_awake_while_charging"] = e.stayAwakeWhileCharging
+            fields["is_auto_time"] = e.autoTime
+            fields["is_auto_time_zone"] = e.autoTimeZone
+            fields["is_screen_lock_set"] = e.screenLockSet
+            fields["is_chronicle_battery_optimized"] = e.chronicleBatteryOptimized
+            fields["is_data_saver_enabled"] = e.dataSaverEnabled
+            fields["home_screen_app"] = e.homeScreenApp?.postgresText()
         }
     })
 
@@ -308,10 +330,79 @@ internal fun StorageIngest.iosUserIdentificationPrompt(data: List<IosUserIdentif
             fields["build_id"] = build("ios", e.producerVersion)
             clock("prompted", e.promptedAt)
             clock("answered", e.answeredAt)
-            fields["answer"] = code("ios_user_identification.answer", e.answer.name)
+            fields["answer"] = e.answer?.wireValue
             fields["prompt_trigger"] = code("ios_user_identification.prompt_trigger", e.trigger.name)
             fields["threshold_minutes"] = e.thresholdMinutes
         }
     })
 
 private fun millis(value: Long) = Instant.ofEpochMilli(value).atOffset(ZoneOffset.UTC)
+
+/** System Events rows: usage-log types 15-18 and 26-29 with their usage identity, and Chronicle's own system rows. */
+internal fun StorageIngest.androidSystemEvent(data: List<AndroidSystemEvent>): Int =
+    write(28, "android_device_lifecycle", "android_system_events", data.map { e ->
+        IngestRow(e.id.toString(), e.timestamp).apply {
+            fields["zone_id"] = zone(e.timezone)
+            fields["build_id"] = build("android", null)
+            fields["event_type"] = e.eventType
+            fields["clock_shift_millis"] = e.clockShiftMillis
+            fields["android_sdk"] = e.androidSdk
+            fields["memory_trim_level"] = e.memoryTrimLevel
+            fields["zone_provenance"] = e.timezoneProvenance?.let { usageZoneProvenance(it) }
+            fields["usage_identity_version"] = e.usageIdentityVersion
+            fields["is_uncertain_reread"] = e.uncertainReread
+            fields["app_package_name"] = e.appPackageName.postgresText()
+            fields["interaction_type"] = e.interactionType.postgresText()
+            fields["android_version"] = e.androidVersion?.postgresText()
+            fields["android_build"] = e.androidBuild?.postgresText()
+            fields["security_patch"] = e.securityPatch?.postgresText()
+            fields["previous_android_version"] = e.previousAndroidVersion?.postgresText()
+        }
+    })
+
+/** In-App Sections rows, keyed by the App Usage row's clientEventId. */
+internal fun StorageIngest.androidInAppSection(data: List<AndroidInAppSection>): Int =
+    write(29, "android_usage_events_activity_class", "android_in_app_sections", data.map { e ->
+        IngestRow(e.clientEventId.toString(), e.timestamp).apply {
+            fields["zone_id"] = zone(e.timezone)
+            fields["build_id"] = build("android", null)
+            fields["event_type"] = e.eventType
+            fields["app_package_name"] = e.appPackageName.postgresText()
+            fields["activity_class"] = e.activityClass.postgresText()
+        }
+    })
+
+/** Shared Device Use answers with the span each labels; the identity time is the prompt. */
+internal fun StorageIngest.androidSharedDeviceUse(data: List<AndroidSharedDeviceUseAnswer>): Int =
+    write(30, "android_user_identification", "android_shared_device_use", data.map { e ->
+        IngestRow(e.id.toString(), e.answeredAt, first = e.promptedAt, identity = e.promptedAt).apply {
+            fields["zone_id"] = zone(e.timezone)
+            fields["build_id"] = build("android", null)
+            clock("prompted", e.promptedAt)
+            clock("applies_from", e.appliesFrom)
+            clock("applies_until", e.appliesUntil)
+            fields["answer"] = e.answer.wireValue
+        }
+    })
+
+/** Notifications rows: usage-log types 10 and 12. */
+internal fun StorageIngest.androidNotificationEntry(data: List<AndroidNotificationEntry>): Int =
+    write(31, "android_notifications", "android_notifications", data.map { e ->
+        IngestRow(e.clientEventId.toString(), e.timestamp).apply {
+            fields["zone_id"] = zone(e.timezone)
+            fields["build_id"] = build("android", null)
+            fields["event_type"] = e.eventType
+            fields["zone_provenance"] = e.timezoneProvenance?.let { usageZoneProvenance(it) }
+            fields["usage_identity_version"] = e.usageIdentityVersion
+            fields["is_uncertain_reread"] = e.uncertainReread
+            fields["app_package_name"] = e.appPackageName.postgresText()
+            fields["application_label"] = e.applicationLabel.postgresText()
+            fields["interaction_type"] = e.interactionType.postgresText()
+        }
+    })
+
+/** The two provenance values a phone may claim for a captured zone; anything else refuses the row. */
+private fun StorageIngest.usageZoneProvenance(value: String): Int? {
+    requireUploadRow(value == "observed_change_log" || value == "reported_at_read") { "Invalid time zone provenance" }
+    return code("UsageZoneProvenance", value)
+}

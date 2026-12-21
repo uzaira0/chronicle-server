@@ -26,9 +26,27 @@ import java.util.HexFormat
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
+private val fixtureKeyId = UUID.fromString("f00dba5e-d1ff-4444-b000-123456789abc")
+
+internal fun bundleJson(
+    privateDer: ByteArray,
+    publicDer: ByteArray,
+    retired: List<String> = emptyList(),
+    activeId: UUID = fixtureKeyId,
+): String = """
+    {
+        "generation": ${retired.size + 1},
+        "recoveryKey": "${Base64.getEncoder().encodeToString(ByteArray(32) { it.toByte() })}",
+        "privateKeyPkcs8": "${Base64.getEncoder().encodeToString(privateDer)}",
+        "publicKeySpki": "${Base64.getEncoder().encodeToString(publicDer)}",
+        "retired": [${retired.joinToString()}],
+        "signingKeyId": "$activeId"
+    }
+""".trimIndent()
+
 class CollectionAcknowledgmentReceiptTest {
     private val keys = KeyPairGenerator.getInstance("Ed25519").generateKeyPair()
-    private val signingKeyId = UUID.fromString("f00dba5e-d1ff-4444-b000-123456789abc")
+    private val signingKeyId = fixtureKeyId
     private val generation = 2_147_483_651L
     private val accessCodeId = UUID.fromString("1c6fb1f9-daac-4fca-bbf8-dc471f20af43")
     private val apiKeyId = UUID.fromString("19b2cd22-ad84-4438-a9bc-f44a98edb1a9")
@@ -213,22 +231,6 @@ class CollectionAcknowledgmentReceiptTest {
         check(process.exitValue() == 0) { "OpenSSL test key generation failed" }
         return process.inputStream.use { it.readBytes() }
     }
-
-    private fun bundleJson(
-        privateDer: ByteArray,
-        publicDer: ByteArray,
-        retired: List<String> = emptyList(),
-        activeId: UUID = signingKeyId,
-    ): String = """
-        {
-            "generation": ${retired.size + 1},
-            "recoveryKey": "${Base64.getEncoder().encodeToString(ByteArray(32) { it.toByte() })}",
-            "privateKeyPkcs8": "${Base64.getEncoder().encodeToString(privateDer)}",
-            "publicKeySpki": "${Base64.getEncoder().encodeToString(publicDer)}",
-            "retired": [${retired.joinToString()}],
-            "signingKeyId": "$activeId"
-        }
-    """.trimIndent()
 
     private fun retired(number: Int, id: UUID, publicDer: ByteArray): String {
         val spki = Base64.getEncoder().encodeToString(publicDer)

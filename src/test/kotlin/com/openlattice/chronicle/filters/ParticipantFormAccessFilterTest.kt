@@ -5,6 +5,7 @@ import com.openlattice.chronicle.generated.ChronicleHeaders
 import java.time.LocalDate
 import com.openlattice.chronicle.services.participantaccess.ParticipantFormAccessScope
 import com.openlattice.chronicle.services.participantaccess.ParticipantFormAccessService
+import com.openlattice.chronicle.storage.CollectionHistoryIncomplete
 import com.openlattice.chronicle.storage.rls.RLSConnectionContext
 import com.openlattice.chronicle.storage.rls.RLSRequestContext
 import jakarta.servlet.FilterChain
@@ -241,7 +242,7 @@ class ParticipantFormAccessFilterTest {
     @Test
     fun incompleteHistoryDefersFormAccessWithoutInvalidatingTheSession() {
         whenever(service.resolveSession(any(), eq(null), eq(false)))
-            .thenThrow(com.openlattice.chronicle.services.studies.CollectionHistoryIncomplete())
+            .thenThrow(CollectionHistoryIncomplete())
         val request = request("GET", surveyPath()).apply {
             setCookies(Cookie(ParticipantFormAccessFilter.SESSION_COOKIE, "session-token-value-that-is-long-enough"))
         }

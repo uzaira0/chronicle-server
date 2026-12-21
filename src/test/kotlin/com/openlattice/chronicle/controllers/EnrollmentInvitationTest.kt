@@ -22,6 +22,7 @@ import com.openlattice.chronicle.auditing.AuditEventType
 import com.openlattice.chronicle.client.Environment
 import com.openlattice.chronicle.client.RetrofitClientFactory
 import com.openlattice.chronicle.data.ParticipationStatus
+import com.openlattice.chronicle.generated.ChronicleHeaders
 import com.openlattice.chronicle.generated.EnrollmentAttemptContracts
 import com.openlattice.chronicle.i18n.Messages
 import com.openlattice.chronicle.services.apikeys.ApiKeyService
@@ -80,6 +81,38 @@ class EnrollmentInvitationTest : ChronicleServerTests() {
         val participant = if (participantId == null) fixture else fixture.copy(participantId = participantId)
         clientUser1.studyApi.registerParticipant(studyId, participant)
         return studyId to participant.participantId
+    }
+
+    @Test
+    fun androidEnrollmentRequiresBuild106BeforeBindingTheInvitation() {
+        val (study, participant) = registeredParticipant("Android enrollment version")
+        val (replay, _) = newUsageEnrollment(study, participant)
+        val url = URI("http://localhost:$testHttpPort/chronicle/v4/study/$study/participant/$participant/enroll")
+        val body = mapper.writeValueAsBytes(replay.device.metadata)
+        assertTrue(!mapper.readTree(body).has("sharedDevice"))
+        fun enroll(vararg builds: String): HttpResponse<String> {
+            val request = HttpRequest.newBuilder(url)
+                .header("Content-Type", "application/json")
+                .header(ChronicleHeaders.RANDOM_DEVICE_ID_HEADER, replay.device.randomDeviceId)
+                .header(ChronicleHeaders.ENROLLMENT_CODE_HEADER, replay.enrollmentCode)
+                .header(ChronicleHeaders.MANIFEST_DIGEST_HEADER, replay.manifestDigest)
+                .header(ChronicleHeaders.ENROLLMENT_ATTEMPT_ID_HEADER, replay.enrollmentAttemptId)
+                .header(ChronicleHeaders.PROPOSED_API_KEY_HEADER, replay.proposedApiKey)
+            builds.forEach { request.header(ChronicleHeaders.APP_BUILD_HEADER, it) }
+            return http.send(request.POST(HttpRequest.BodyPublishers.ofByteArray(body)).build(), HttpResponse.BodyHandlers.ofString())
+        }
+        // The released 104 client sends neither version header. A valid invitation must still be usable afterwards.
+        val refused = listOf(enroll(), enroll("android/104"), enroll("android/105"), enroll("ios/106"),
+            enroll("android/106x"), enroll("android/106", "android/105"), enroll("android/106,android/105"),
+            enroll("android/2147483648"))
+        for (response in refused) {
+            assertEquals(400, response.statusCode())
+            assertEquals(Messages.get("error.enrollment.androidUpdateRequired"), mapper.readTree(response.body()).path("message").asText())
+        }
+        assertTrue(clientUser1.studyApi.getStudyDevices(study)[participant].isNullOrEmpty())
+        assertEquals(200, enroll("android/106").statusCode())
+        assertEquals(200, enroll("android/107").statusCode())
+        assertEquals(1, clientUser1.studyApi.getStudyDevices(study).getValue(participant).size)
     }
 
     @Test
@@ -229,7 +262,7 @@ class EnrollmentInvitationTest : ChronicleServerTests() {
             testServer.context.getBean(AppDataUploadService::class.java).drainEventStorage()
         }
         val savedRows = storedUsageEventIds(studyId, participantId)
-        val before = clientUser1.studyApi.getParticipantsData(studyId, ParticipantDataType.AndroidUsageEvents,
+        val before = clientUser1.studyApi.getParticipantsData(studyId, ParticipantDataType.AndroidAppUsage,
             setOf(participantId)).toList()
         val decisions = clientUser1.studyApi.getStudyCollectionAcknowledgments(studyId)
         assertEquals(1, before.size)
@@ -250,7 +283,7 @@ class EnrollmentInvitationTest : ChronicleServerTests() {
         assertEquals(2, after.size)
         assertEquals(decisions.single().copy(currentConsentedSources = emptySet()), after.getValue(decisions.single().id))
         assertEquals(savedRows, storedUsageEventIds(studyId, participantId))
-        assertEquals(before, clientUser1.studyApi.getParticipantsData(studyId, ParticipantDataType.AndroidUsageEvents,
+        assertEquals(before, clientUser1.studyApi.getParticipantsData(studyId, ParticipantDataType.AndroidAppUsage,
             setOf(participantId)).toList())
         assertEquals(ParticipationStatus.ENROLLED, clientUser1.studyApi.getStudyParticipants(studyId).single().participationStatus)
     }

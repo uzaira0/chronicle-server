@@ -1,6 +1,6 @@
 package com.openlattice.chronicle.configuration
 
-import com.openlattice.chronicle.services.studies.CollectionHistoryIncomplete
+import com.openlattice.chronicle.storage.CollectionHistoryIncomplete
 import com.openlattice.chronicle.auditing.AuditingManager
 import com.openlattice.chronicle.services.participantaccess.ParticipantSessionSecrets
 import com.openlattice.chronicle.storage.StorageResolver

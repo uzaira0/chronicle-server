@@ -16,7 +16,11 @@ class EmptyEnumSetRoundTripTest {
     fun studyLimitsWithAndWithoutAnEndRoundTrip() {
         val serializer = StudyLimitsStreamSerializer()
         val ss = DefaultSerializationServiceBuilder().build()
-        for (limits in listOf(StudyLimits(), StudyLimits(studyDuration = StudyDuration(days = 30)))) {
+        for (limits in listOf(
+            StudyLimits(),
+            StudyLimits(participantLimit = 1),
+            StudyLimits(studyDuration = StudyDuration(days = 30), participantLimit = 100000),
+        )) {
             val out = ss.createObjectDataOutput(1).also { serializer.write(it, limits) }
 
             assertEquals(limits, serializer.read(ss.createObjectDataInput(out.toByteArray())))

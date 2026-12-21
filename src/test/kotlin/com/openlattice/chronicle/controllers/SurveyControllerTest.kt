@@ -10,6 +10,8 @@ import com.openlattice.chronicle.converters.PostgresDownloadWrapper
 import com.openlattice.chronicle.survey.SurveyApi
 import org.springframework.http.HttpMethod
 import org.springframework.http.MediaType
+import com.fasterxml.jackson.databind.ObjectMapper
+import org.springframework.test.web.servlet.MockMvc
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders
 import org.springframework.test.web.servlet.setup.MockMvcBuilders
 import java.util.function.Supplier
@@ -461,12 +463,9 @@ class SurveyControllerTest {
         val form = UUID.randomUUID()
         TestSecurityUtils.setupSecurityContext()
         Mockito.`when`(authorizationManager.checkIfHasPermissions(kAny(), kAny(), kAny())).thenReturn(true)
-        fun download(value: Any) = PostgresDownloadWrapper(BasePostgresIterable(Supplier {
-            val rows = Mockito.mock(java.sql.ResultSet::class.java)
-            Mockito.`when`(rows.next()).thenReturn(true, false)
-            StatementHolder(Mockito.mock(java.sql.Connection::class.java), Mockito.mock(java.sql.Statement::class.java), rows)
-        }) { mapOf("response" to value) }).withColumnAdvice(listOf("response"))
-        Mockito.`when`(downloadService.getQuestionnaireResponses(study, form)).thenAnswer { download("Reading") }
+        Mockito.`when`(downloadService.getQuestionnaireResponses(study, form)).thenAnswer {
+            questionnaireDownload("Reading")
+        }
         val json = ObjectMappers.newJsonMapper()
         val mvc = MockMvcBuilders.standaloneSetup(controller)
             .setMessageConverters(PostgresDownloadJsonHttpMessageConverter(json), PostgresDownloadCsvHttpMessageConverter())
@@ -475,35 +474,63 @@ class SurveyControllerTest {
         val formats = mapOf(FileType.yaml to CustomMediaType.TEXT_YAML, FileType.csv to CustomMediaType.TEXT_CSV,
             FileType.json to MediaType.APPLICATION_JSON)
         for (method in listOf(HttpMethod.GET, HttpMethod.POST)) for ((type, mime) in formats) {
-            val result = mvc.perform(MockMvcRequestBuilders.request(method, url)
-                .param(SurveyApi.TYPE, type.name).accept(mime)).andReturn().response
-            assertEquals("$method $type", 200, result.status)
-            assertEquals(mime, MediaType.parseMediaType(result.contentType!!))
-            if (type == FileType.csv) {
-                assertEquals(listOf("response", "Reading"), result.contentAsString.trim().lines())
-            } else {
-                val reader = if (type == FileType.yaml) ObjectMappers.getYamlMapper() else json
-                assertEquals("Reading", reader.readTree(result.contentAsByteArray).single()["response"].asText())
-            }
+            checkRequestedFormat(mvc, url, json, method, type, mime)
         }
         for ((type, mime) in formats) {
             Mockito.`when`(downloadService.getQuestionnaireResponses(study, form, type)).thenAnswer {
-                download(if (type == FileType.csv) "v2" else listOf("v2"))
+                questionnaireDownload(if (type == FileType.csv) "v2" else listOf("v2"))
             }
             for (method in listOf(HttpMethod.GET, HttpMethod.POST)) {
-                fun request(version: Int) = mvc.perform(MockMvcRequestBuilders.request(method, url)
-                    .param(SurveyApi.TYPE, type.name).param("schemaVersion", version.toString()).accept(mime))
-                    .andReturn().response
-                val result = request(2)
-                assertEquals("$method $type", 200, result.status)
-                if (type == FileType.csv) {
-                    assertEquals(listOf("response", "v2"), result.contentAsString.trim().lines())
-                } else {
-                    assertEquals(json.readTree("""[{"response":["v2"]}]"""), json.readTree(result.contentAsByteArray))
-                }
-                assertEquals(400, request(3).status)
+                checkSchemaVersionTwo(mvc, url, json, method, type, mime)
             }
         }
+    }
+
+    private fun questionnaireDownload(value: Any) = PostgresDownloadWrapper(BasePostgresIterable(Supplier {
+        val rows = Mockito.mock(java.sql.ResultSet::class.java)
+        Mockito.`when`(rows.next()).thenReturn(true, false)
+        StatementHolder(Mockito.mock(java.sql.Connection::class.java), Mockito.mock(java.sql.Statement::class.java), rows)
+    }) { mapOf("response" to value) }).withColumnAdvice(listOf("response"))
+
+    private fun checkRequestedFormat(
+        mvc: MockMvc,
+        url: String,
+        json: ObjectMapper,
+        method: HttpMethod,
+        type: FileType,
+        mime: MediaType,
+    ) {
+        val result = mvc.perform(MockMvcRequestBuilders.request(method, url)
+            .param(SurveyApi.TYPE, type.name).accept(mime)).andReturn().response
+        assertEquals("$method $type", 200, result.status)
+        assertEquals(mime, MediaType.parseMediaType(result.contentType!!))
+        if (type == FileType.csv) {
+            assertEquals(listOf("response", "Reading"), result.contentAsString.trim().lines())
+        } else {
+            val reader = if (type == FileType.yaml) ObjectMappers.getYamlMapper() else json
+            assertEquals("Reading", reader.readTree(result.contentAsByteArray).single()["response"].asText())
+        }
+    }
+
+    private fun checkSchemaVersionTwo(
+        mvc: MockMvc,
+        url: String,
+        json: ObjectMapper,
+        method: HttpMethod,
+        type: FileType,
+        mime: MediaType,
+    ) {
+        fun request(version: Int) = mvc.perform(MockMvcRequestBuilders.request(method, url)
+            .param(SurveyApi.TYPE, type.name).param("schemaVersion", version.toString()).accept(mime))
+            .andReturn().response
+        val result = request(2)
+        assertEquals("$method $type", 200, result.status)
+        if (type == FileType.csv) {
+            assertEquals(listOf("response", "v2"), result.contentAsString.trim().lines())
+        } else {
+            assertEquals(json.readTree("""[{"response":["v2"]}]"""), json.readTree(result.contentAsByteArray))
+        }
+        assertEquals(400, request(3).status)
     }
 
     @Test

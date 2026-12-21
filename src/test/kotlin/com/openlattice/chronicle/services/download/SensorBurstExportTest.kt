@@ -60,6 +60,17 @@ class SensorBurstExportTest {
         return rows
     }
 
+    @Test fun cursorHasNoCurrentReadingBeforeFirstOrAfterLastRow() {
+        val cursor = SensorReadingCursor(rows(), export)
+        assertThrows(IllegalStateException::class.java) { cursor.current }
+        val expected = export.readings(rows()).map { it.sampleId }.toList()
+        val actual = buildList {
+            while (cursor.next()) add(cursor.current.sampleId)
+        }
+        assertEquals(expected, actual)
+        assertThrows(IllegalStateException::class.java) { cursor.current }
+    }
+
     @Test fun directCursorAndParquetKeepRawAxisWordsAcrossGroups() {
         val cursor = SensorReadingCursor(rows(lastNaN = 0x7fc00123), export)
         check(cursor.next())

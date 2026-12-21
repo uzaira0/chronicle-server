@@ -1,59 +1,39 @@
 package com.openlattice.chronicle.services.upload
 
 import com.openlattice.chronicle.android.ChronicleUsageEvent
-import com.openlattice.chronicle.android.ChronicleUsageEventType
 import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.CollectionSource
+import com.openlattice.chronicle.collection.appUsageServiceClass
+import com.openlattice.chronicle.collection.usageLogSource
+import com.openlattice.chronicle.collection.usageSnapshotSource
 
 /**
- * The one rule for which Android sources a `chronicle_usage_events` row belongs to. Four sources share the usage upload
- * and the table: a device-lifecycle row (package `android`, a power, battery, network or memory event type) is
- * android_device_lifecycle; every other row is android_usage_events, whose activity_class column is
- * android_usage_events_activity_class; a non-empty username column is android_user_identification. The upload uses
- * these distinctions when applying consent to rows and optional columns.
+ * The App Usage upload (`android`, table chronicle_usage_events) holds App Usage rows alone. Every other data type has
+ * its own upload and table, so a row another type owns (System Events, Settings History, Notifications, Chronicle's own
+ * 0x10000 rows) or a usage-log type nobody owns yet (above 31) is not stored here; the receipt discards it.
  */
 internal object AndroidUsageEventSources {
-    private const val LIFECYCLE_PACKAGE = "android"
-
-    /** Event types an Android lifecycle row carries ([ChronicleUsageEvent.eventType], the stored `event_type`). */
-    val LIFECYCLE_EVENT_TYPES: Set<Int> = setOf(
-        ChronicleUsageEventType.BATTERY_LOW,
-        ChronicleUsageEventType.BATTERY_OKAY,
-        ChronicleUsageEventType.BATTERY_CHARGING,
-        ChronicleUsageEventType.BATTERY_DISCHARGING,
-        ChronicleUsageEventType.POWER_SAVE_MODE_ON,
-        ChronicleUsageEventType.POWER_SAVE_MODE_OFF,
-        ChronicleUsageEventType.NETWORK_CONNECTED,
-        ChronicleUsageEventType.NETWORK_DISCONNECTED,
-        ChronicleUsageEventType.LOW_MEMORY,
-    ).mapTo(linkedSetOf()) { it.value }
-
-    /** The source of the row itself: device lifecycle or usage events. */
-    fun rowSource(event: ChronicleUsageEvent): AndroidCollectionSource =
-        if (event.appPackageName == LIFECYCLE_PACKAGE && event.eventType in LIFECYCLE_EVENT_TYPES) {
-            AndroidCollectionSource.DEVICE_LIFECYCLE
+    /** App Usage when the study routes [event] to App Usage (with the Original Chronicle switch, every type 0-31). */
+    fun owner(event: ChronicleUsageEvent, originalChronicle: Boolean): AndroidCollectionSource? =
+        if (usageSnapshotSource(event.appPackageName, event.eventType) != null || event.eventType >= CHRONICLE_CODES) {
+            null
         } else {
-            AndroidCollectionSource.USAGE_EVENTS
+            usageLogSource(event.eventType, originalChronicle)
         }
 
-    /** Every source a usage batch touches, including the optional columns its events carry. */
-    fun uploadSources(events: List<ChronicleUsageEvent>): Set<AndroidCollectionSource> =
-        events.flatMapTo(linkedSetOf(), ::uploadSources)
+    fun ownedByAppUsage(event: ChronicleUsageEvent, originalChronicle: Boolean): Boolean =
+        owner(event, originalChronicle) == AndroidCollectionSource.USAGE_EVENTS
 
-    private fun uploadSources(event: ChronicleUsageEvent): Set<AndroidCollectionSource> = buildSet {
-        add(rowSource(event))
-        if (rowSource(event) == AndroidCollectionSource.USAGE_EVENTS && event.activityClass != null) {
-            add(AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS)
-        }
-        if (event.user.isNotEmpty()) add(AndroidCollectionSource.USER_IDENTIFICATION)
-    }
+    fun admitsRow(event: ChronicleUsageEvent, consented: Set<CollectionSource>, originalChronicle: Boolean): Boolean =
+        ownedByAppUsage(event, originalChronicle) && AndroidCollectionSource.USAGE_EVENTS in consented
 
-    /** Drops the optional columns whose source the participant has not consented to. */
-    fun consentedFields(event: ChronicleUsageEvent, consented: Set<CollectionSource>): ChronicleUsageEvent = event.copy(
-        activityClass = event.activityClass.takeIf {
-            rowSource(event) == AndroidCollectionSource.DEVICE_LIFECYCLE ||
-                AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS in consented
-        },
-        user = event.user.takeIf { AndroidCollectionSource.USER_IDENTIFICATION in consented }.orEmpty(),
-    )
+    /** Original Chronicle retains neither the foreground service class nor the standby bucket, even on queued rows. */
+    fun storedFields(event: ChronicleUsageEvent, originalChronicle: Boolean): ChronicleUsageEvent =
+        event.copy(
+            serviceClass = appUsageServiceClass(event.eventType, event.serviceClass, originalChronicle),
+            standbyBucket = if (originalChronicle) null else event.standbyBucket,
+        )
+
+    /** Chronicle's own rows start at 0x10000; usage-log types are below it. */
+    private const val CHRONICLE_CODES = 0x10000
 }

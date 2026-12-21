@@ -6,6 +6,7 @@ import com.openlattice.chronicle.configuration.RateLimit
 import com.openlattice.chronicle.configuration.RateLimitFilter
 import com.openlattice.chronicle.controllers.AuthTokenController
 import com.openlattice.chronicle.data.ParticipationStatus
+import com.openlattice.chronicle.generated.ResearcherEnrollmentContracts
 import com.openlattice.chronicle.services.studies.StudyLimitsManager
 import com.openlattice.chronicle.services.studies.StudyService
 import com.openlattice.chronicle.storage.rls.RLSRequestContext
@@ -47,8 +48,8 @@ class ServerWiringRegressionTest : ChronicleServerTests() {
     @Test
     fun durationEnforcementWithoutAuthenticationPreservesTerminalStatusesAndAuditsOnce() {
         val studyId = clientAdmin.studyApi.createStudy(Study(title = "duration regression", contact = "test@example.org"))
-        // ERASED is a device-key tombstone response; V47 excludes it from persisted enrollment.
-        val participants = ParticipationStatus.entries.filter { it != ParticipationStatus.ERASED }.associateWith { status ->
+        // Only statuses a researcher may write: ERASED is a device-key tombstone response and UNKNOWN a read-side fallback.
+        val participants = ParticipationStatus.entries.filter { it.name in ResearcherEnrollmentContracts.transitions }.associateWith { status ->
             TestDataFactory.participant().copy(participationStatus = status).also {
                 clientAdmin.studyApi.registerParticipant(studyId, it)
             }

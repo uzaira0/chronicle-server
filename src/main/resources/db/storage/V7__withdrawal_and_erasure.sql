@@ -58,7 +58,8 @@ LANGUAGE sql IMMUTABLE AS $$
         'android_settings_snapshots', 'ios_screen_time_captures', 'ios_screen_state_events',
         'ios_motion_activities', 'ios_pedometer_bins', 'ios_battery_readings',
         'ios_network_path_events', 'ios_sound_classifications', 'ios_user_identifications',
-        'upload_diagnostics', 'release_spans', 'screen_time_items'
+        'upload_diagnostics', 'release_spans', 'android_system_events', 'android_in_app_sections',
+        'android_shared_device_use', 'android_notifications', 'screen_time_items'
     ]
 $$;
 REVOKE ALL ON FUNCTION public.chronicle_stream_children() FROM PUBLIC;
@@ -134,6 +135,7 @@ BEGIN
             WHEN 'ios_pedometer_bins' THEN 'bin_start_at'
             WHEN 'ios_sound_classifications' THEN 'window_start_at'
             WHEN 'ios_user_identifications' THEN 'prompted_at'
+            WHEN 'android_shared_device_use' THEN 'prompted_at'
             WHEN 'upload_diagnostics' THEN 'last_occurred_at'
             WHEN 'release_spans' THEN 'first_captured_at'
             ELSE 'recorded_at' END;

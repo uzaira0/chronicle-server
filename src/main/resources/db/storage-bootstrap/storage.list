@@ -14,6 +14,7 @@ storage/V9_5__audit_event_replay.sql
 storage/V9_6__ios_diagnostics.sql
 storage/V9_7__release_restores.sql
 storage/V9_8__participant_alerts.sql
+storage/V9_9_1__separated_types.sql
 storage/V9_9__sensor_closure.sql
 storage/R__code_values.sql
 storage/R__record_codes.sql

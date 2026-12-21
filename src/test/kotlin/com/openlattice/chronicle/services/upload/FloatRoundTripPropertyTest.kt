@@ -1,7 +1,6 @@
 package com.openlattice.chronicle.services.upload
 
 import com.fasterxml.jackson.core.type.TypeReference
-import com.openlattice.chronicle.android.AndroidDeviceSensorAvailability
 import com.openlattice.chronicle.android.AndroidSensorSample
 import com.openlattice.chronicle.android.AndroidSensorType
 import com.openlattice.chronicle.collection.AndroidDeviceSettingsEvent
@@ -17,7 +16,6 @@ import com.openlattice.chronicle.collection.InteractionEventType
 import com.openlattice.chronicle.configuration.JacksonSecurityConfig
 import com.openlattice.chronicle.services.delete.ServerSweepTestFixture
 import com.openlattice.chronicle.services.studies.AuthorizedHealthScope
-import com.openlattice.chronicle.storage.AndroidSensorAvailabilityRepository
 import com.openlattice.chronicle.storage.ChroniclePostgresTables
 import com.openlattice.chronicle.storage.rls.RLSFixtureContext
 import com.zaxxer.hikari.HikariDataSource
@@ -228,19 +226,4 @@ class FloatRoundTripPropertyTest : ServerSweepTestFixture() {
             storedNumbers(pool, ChroniclePostgresTables.HEALTH_METRICS.name, study, listOf("metric_value")))
     }
 
-    @Test fun screenPixelsPerInchKeepTheirValues() = withPlatformStorage("float-sensor-availability") { study, participant, _, pool ->
-        val reports = FLOATS.indices.associate { index ->
-            UUID.randomUUID() to overTheWire(listOf(AndroidDeviceSensorAvailability(
-                availableSensors = setOf(AndroidSensorType.accelerometer), screenXdpi = FLOATS.at(index), screenYdpi = FLOATS.at(index + 1),
-            ))).single()
-        }
-        pool.connection.use { connection ->
-            val repository = AndroidSensorAvailabilityRepository(connection)
-            repeat(2) { reports.forEach { (device, report) -> assertEquals(1, repository.upsert(study, participant, device, report)) } }
-            assertStoredNumbers(
-                reports.entries.associate { (device, report) -> device.toString() to listOf(report.screenXdpi, report.screenYdpi) },
-                repository.listForStudy(study).associate { it.randomDeviceId to listOf(it.screenXdpi?.toDouble(), it.screenYdpi?.toDouble()) },
-            )
-        }
-    }
 }

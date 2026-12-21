@@ -21,7 +21,7 @@ import java.time.ZoneOffset
 class DataDownloadServiceTimestampTest {
 
     /** The columns the usage export reads: every stored column, the V13 device and receipt columns included. */
-    private val usageColumns = DataDownloadService.exportRows(ParticipantDataType.AndroidUsageEvents).table.columns.toList()
+    private val usageColumns = DataDownloadService.exportRows(ParticipantDataType.AndroidAppUsage).table.columns.toList()
     private val sampleTimestamp = PostgresColumnDefinition("sample_timestamp", PostgresDatatype.TIMESTAMPTZ)
 
     @Test

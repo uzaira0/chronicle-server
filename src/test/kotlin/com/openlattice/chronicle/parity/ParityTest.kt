@@ -138,7 +138,6 @@ class ParityTest {
 
         assertEquals("p-sleep-001", participant.participantId)
         assertEquals(ParticipationStatus.ENROLLED, participant.participationStatus)
-        assertEquals("Completed initial screening", participant.participantNotes)
         assertTrue(participant.participantTags.contains("control"))
         assertTrue(participant.participantTags.contains("wave-1"))
     }
@@ -152,7 +151,6 @@ class ParityTest {
 
         assertEquals(participant.participantId, roundTripped.participantId)
         assertEquals(participant.participationStatus, roundTripped.participationStatus)
-        assertEquals(participant.participantNotes, roundTripped.participantNotes)
         assertEquals(participant.participantTags, roundTripped.participantTags)
     }
 

@@ -5,12 +5,19 @@ import com.geekbeast.mappers.mappers.ObjectMappers
 import com.geekbeast.rhizome.KotlinDelegatedStringSet
 import com.hazelcast.core.HazelcastInstance
 import com.hazelcast.map.IMap
+import com.openlattice.chronicle.android.ChronicleUsageEvent
+import com.openlattice.chronicle.android.usageInteractionType
+import com.openlattice.chronicle.collection.AndroidSystemEvent
 import com.openlattice.chronicle.controllers.TestSecurityUtils
 import com.openlattice.chronicle.mapstores.apps.FilteredAppsMapstore
 import com.openlattice.chronicle.participants.ParticipantStats
 import com.openlattice.chronicle.services.ScheduledTasksManager
+import com.openlattice.chronicle.services.studies.CollectionUploadRequest
 import com.openlattice.chronicle.services.studies.StudyManager
 import com.openlattice.chronicle.services.timeusediary.TimeUseDiaryService
+import com.openlattice.chronicle.services.upload.StorageIngest
+import com.openlattice.chronicle.services.upload.androidSystemEvent
+import com.openlattice.chronicle.services.upload.usageEvents
 import com.openlattice.chronicle.storage.ResolvedStorage
 import com.openlattice.chronicle.storage.StorageResolver
 import com.openlattice.chronicle.storage.tasks.RecalculateParticipantStatsTask
@@ -31,42 +38,33 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import java.sql.Statement
 import java.time.Clock
+import java.time.Instant
+import java.time.LocalDate
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.util.UUID
 
 /** run-fresh.sh with a JUnit runner. Exercise the actual PG19 roles, controls and projection views. */
 class FreshSurveyStorageTest {
+    private val study = UUID.randomUUID()
+    private val firstPhone = UUID.randomUUID()
+    private val secondPhone = UUID.randomUUID()
+    private val diary = UUID.randomUUID()
+    private val candidate = UUID.randomUUID()
+    private val start = OffsetDateTime.parse("2026-04-03T01:00:00Z")
+    private val end = start.plusHours(1)
+    private val zone = ZoneId.of("America/Santiago")
+
     @Test fun surveyAndDiaryBindings() {
         val port = System.getenv("STORAGE_FRESH_PORT")
         assumeNotNull(port)
-        val study = UUID.randomUUID()
-        val diary = UUID.randomUUID()
-        val candidate = UUID.randomUUID()
-        val start = OffsetDateTime.parse("2026-04-03T01:00:00Z")
-        val end = start.plusHours(1)
-        val zone = ZoneId.of("America/Santiago")
         val config = HikariConfig().apply {
             jdbcUrl = "jdbc:postgresql://127.0.0.1:${port.toInt()}/chronicle_fresh"
             username = "fresh_owner"
             password = System.getenv("POSTGRES_PASSWORD")
             maximumPoolSize = 3
         }
-        HikariDataSource(config).use { pool ->
-            pool.connection.use { db ->
-                db.createStatement().use { sql ->
-                    sql.execute("""
-                        INSERT INTO studies (study_id, title) VALUES ('$study', 'Survey fixture');
-                        INSERT INTO candidates (candidate_id) VALUES ('$candidate');
-                        INSERT INTO study_participants (study_id, participant_id, candidate_id, participation_status)
-                            VALUES ('$study', 'p', '$candidate', 'ENROLLED');
-                        INSERT INTO time_use_diary_submissions VALUES
-                            ('$diary', '$study', 'p', '$start', '[]'), (gen_random_uuid(), '$study', 'p', '$end', '[]');
-                    """)
-                    seedUsage(sql, study, start, end)
-                }
-            }
-        }
+        HikariDataSource(config).use { pool -> pool.connection.use { db -> db.createStatement().use(::seedSurveyStudy) } }
         config.connectionInitSql = "SET ROLE chronicle_app; SET app.is_admin = 'false'; SET app.authorized_studies = '$study'"
         HikariDataSource(config).use { pool ->
             val storage = mock<StorageResolver>()
@@ -75,64 +73,135 @@ class FreshSurveyStorageTest {
             whenever(storage.resolveAndGetFlavor(study)).thenReturn(ResolvedStorage(PostgresFlavor.VANILLA, pool))
             val questionnaire = UUID.randomUUID()
             val day = start.atZoneSameInstant(zone).toLocalDate()
-            pool.connection.use { db ->
-                val repo = QuestionnaireRepository(db)
-                repo.insert(study, questionnaire, Questionnaire(null, "Mood", null,
-                    questions = listOf(Question("How are you?")), recurrenceRule = null))
-                val snapshot = ObjectMappers.getJsonMapper().readTree(repo.loadSnapshot(study, questionnaire))
-                assertTrue(snapshot.required("active").booleanValue())
-                val store = AppUsageSurveyStore(storage)
-                val names = listOf("Guest", "  Élise  ")
-                val row = AppUsageAnswerRow(ListedApp("app", "Label", emptyList()), start.toInstant(), names)
-                assertTrue(store.insert(db, study, "p", day, zone, end, listOf(row)))
-                assertFalse(store.insert(db, study, "p", day, zone, end, listOf(row)))
-                assertEquals(StoredAnswer("app", start.toInstant(), day, zone, names), store.answers(db, study, "p").single())
-            }
-            val hazelcast = mock<HazelcastInstance>()
-            val excluded = mock<IMap<UUID, KotlinDelegatedStringSet>>()
-            val defaults = mock<ScheduledTasksManager>()
-            whenever(defaults.systemAppPackageNames).thenReturn(setOf("app"))
+            checkQuestionnaireAndAnswers(pool, storage, questionnaire, day)
             val cache = mutableMapOf<UUID, KotlinDelegatedStringSet>()
-            whenever(excluded[study]).thenAnswer { cache[study] }
-            Mockito.doAnswer {
-                cache.putAll(FilteredAppsMapstore(pool).loadAll(setOf(study)))
-                null
-            }.`when`(excluded).loadAll(setOf(study), true)
-            whenever(hazelcast.getMap<UUID, KotlinDelegatedStringSet>("FILTERED_APPS")).thenReturn(excluded)
-            val surveys = SurveysService(hazelcast, storage, mock(), defaults, mock(), mock(), Clock.fixed(end.toInstant(), zone))
+            val surveys = surveysWithFilterCache(pool, storage, cache)
             assertTrue(surveys.getQuestionnaire(study, questionnaire).active)
             TestSecurityUtils.setupSecurityContext()
             try {
-                surveys.updateQuestionnaire(study, questionnaire, QuestionnaireUpdate("Mood", null, active = false, questions = null))
-                val revision = surveys.getFilteredAppsSnapshot(study).revision
-                val filtered = surveys.setAppsFilteredForStudyAppUsageSurvey(study, setOf("app"), revision)
-                assertEquals(setOf("app"), cache.getValue(study).toSet())
-                assertEquals(22.0, surveys.getDeviceUsageData(study, "p", start, end).totalTime, 0.0)
-                val cleared = surveys.setAppsFilteredForStudyAppUsageSurvey(study, emptySet(), filtered)
-                assertEquals(FilteredAppsSnapshot(emptyList(), cleared), surveys.getFilteredAppsSnapshot(study))
-                assertTrue(cache.getValue(study).isEmpty())
+                checkFilteredApps(surveys, questionnaire, cache)
             } finally { TestSecurityUtils.clearSecurityContext() }
             assertFalse(surveys.getStudyQuestionnaires(study).single().active)
             // One Android minute plus the revised iOS total of 22 seconds for the same window.
             assertEquals(82.0, surveys.getDeviceUsageData(study, "p", start, end).totalTime, 0.0)
-            // The Android events fall on the previous day in Santiago. Screen Time uses UTC.
-            val manager = mock<StudyManager>()
-            RecalculateParticipantStatsTask().recalculateParticipantStats(manager, listOf(study), pool)
-            verify(manager).insertOrUpdateParticipantStats(ParticipantStats(study, "p", androidUniqueDates = setOf(day)))
-            verify(manager).insertOrUpdateParticipantStats(ParticipantStats(study, "p", iosUniqueDates = setOf(end.toLocalDate())))
-            val diaries = TimeUseDiaryService(storage, mock(), mock())
-            assertEquals(mapOf(start to setOf(diary)), diaries.getParticipantTUDSubmissionsByDate(study, "p", start, end))
-            assertEquals(mapOf(day to setOf(diary)), diaries.getStudyTUDSubmissionIdsByDate(study, start, end, zone))
-            assertTrue(diaries.getStudyTUDSubmissions(study, setOf("p"), TimeUseDiaryDownloadDataType.DayTime,
-                start, end).flatten().isEmpty())
+            checkStatsAndDiaries(pool, storage, day)
+            checkSeparatedRestarts(pool, storage)
         }
+    }
+
+    private fun checkSeparatedRestarts(pool: HikariDataSource, storage: StorageResolver) {
+        val midnight = start.plusDays(1).toLocalDate().atStartOfDay(zone).toOffsetDateTime()
+        fun usage(app: String, minute: Long, kind: Int) = ChronicleUsageEvent(
+            app, usageInteractionType(kind), kind, midnight.plusMinutes(minute), zone.id, app,
+            clientEventId = UUID.randomUUID(), usageIdentityVersion = 2, uncertainReread = false,
+        )
+        fun system(minute: Long, kind: Int) = AndroidSystemEvent(
+            UUID.randomUUID(), kind, usageInteractionType(kind), "android", midnight.plusMinutes(minute), zone.id,
+            usageIdentityVersion = 2, uncertainReread = false,
+        )
+        pool.connection.use { db ->
+            db.autoCommit = false
+            fun writer(device: UUID) = StorageIngest(db, CollectionUploadRequest(study, "p", device, null, null), 300, 200)
+            val first = listOf(usage("closed", -3, 1), usage("closed", 8, 2), usage("same", -1, 1),
+                usage("lost", 3, 1), usage("lost", 9, 2), usage("original", 6, 1), usage("android", 7, 26))
+            writer(firstPhone).usageEvents(first, first.size)
+            writer(firstPhone).androidSystemEvent(listOf(system(-2, 26), system(2, 26), system(5, 27)))
+            writer(secondPhone).usageEvents(listOf(usage("same", -4, 1), usage("same", 10, 2)), 2)
+            db.commit()
+        }
+        val store = AppUsageSurveyStore(storage)
+        fun at(minute: Long) = midnight.plusMinutes(minute).toInstant()
+        fun intervals(from: Long, to: Long): Map<String, List<OpenEndRange<Instant>>> {
+            val span = at(from)..<at(to)
+            return AppUsageDays.foreground(store.transitions(study, "p", span, setOf("android")), span)
+        }
+        val day = intervals(0, 11)
+        assertFalse("shutdown before midnight", day.containsKey("closed"))
+        assertFalse("startup without shutdown drops an unbounded session", day.containsKey("lost"))
+        assertEquals(listOf(at(6)..<at(7)), day["original"])
+        assertEquals(listOf(at(0)..<at(2), at(0)..<at(10)), day.getValue("same").sortedBy { it.endExclusive })
+        assertFalse("startup beyond the requested end", intervals(3, 4).containsKey("lost"))
+    }
+
+    private fun seedSurveyStudy(sql: Statement) {
+        sql.execute("""
+            INSERT INTO studies (study_id, title) VALUES ('$study', 'Survey fixture');
+            INSERT INTO candidates (candidate_id) VALUES ('$candidate');
+            INSERT INTO study_participants (study_id, participant_id, candidate_id, participation_status)
+                VALUES ('$study', 'p', '$candidate', 'ENROLLED');
+            INSERT INTO time_use_diary_submissions VALUES
+                ('$diary', '$study', 'p', '$start', '[]'), (gen_random_uuid(), '$study', 'p', '$end', '[]');
+        """)
+        seedUsage(sql, study, start, end)
+        sql.execute("""
+            INSERT INTO devices(study_id, participant_id, random_device_id, device_type, source_device)
+            VALUES ('$study','p','$secondPhone','Android','{}')
+        """)
+    }
+
+    private fun checkQuestionnaireAndAnswers(pool: HikariDataSource, storage: StorageResolver, questionnaire: UUID, day: LocalDate) {
+        pool.connection.use { db ->
+            val repo = QuestionnaireRepository(db)
+            repo.insert(study, questionnaire, Questionnaire(null, "Mood", null,
+                questions = listOf(Question("How are you?")), recurrenceRule = null))
+            val snapshot = ObjectMappers.getJsonMapper().readTree(repo.loadSnapshot(study, questionnaire))
+            assertTrue(snapshot.required("active").booleanValue())
+            val store = AppUsageSurveyStore(storage)
+            val names = listOf("Guest", "  Élise  ")
+            val row = AppUsageAnswerRow(ListedApp("app", "Label", emptyList()), start.toInstant(), names)
+            assertTrue(store.insert(db, study, "p", day, zone, end, listOf(row)))
+            assertFalse(store.insert(db, study, "p", day, zone, end, listOf(row)))
+            assertEquals(StoredAnswer("app", start.toInstant(), day, zone, names), store.answers(db, study, "p").single())
+        }
+    }
+
+    private fun surveysWithFilterCache(
+        pool: HikariDataSource,
+        storage: StorageResolver,
+        cache: MutableMap<UUID, KotlinDelegatedStringSet>,
+    ): SurveysService {
+        val hazelcast = mock<HazelcastInstance>()
+        val excluded = mock<IMap<UUID, KotlinDelegatedStringSet>>()
+        val defaults = mock<ScheduledTasksManager>()
+        whenever(defaults.systemAppPackageNames).thenReturn(setOf("app"))
+        whenever(excluded[study]).thenAnswer { cache[study] }
+        Mockito.doAnswer {
+            cache.putAll(FilteredAppsMapstore(pool).loadAll(setOf(study)))
+            null
+        }.`when`(excluded).loadAll(setOf(study), true)
+        whenever(hazelcast.getMap<UUID, KotlinDelegatedStringSet>("FILTERED_APPS")).thenReturn(excluded)
+        return SurveysService(hazelcast, storage, mock(), defaults, mock(), mock(), Clock.fixed(end.toInstant(), zone))
+    }
+
+    private fun checkFilteredApps(surveys: SurveysService, questionnaire: UUID, cache: Map<UUID, KotlinDelegatedStringSet>) {
+        surveys.updateQuestionnaire(study, questionnaire, QuestionnaireUpdate("Mood", null, active = false, questions = null))
+        val revision = surveys.getFilteredAppsSnapshot(study).revision
+        val filtered = surveys.setAppsFilteredForStudyAppUsageSurvey(study, setOf("app"), revision)
+        assertEquals(setOf("app"), cache.getValue(study).toSet())
+        assertEquals(22.0, surveys.getDeviceUsageData(study, "p", start, end).totalTime, 0.0)
+        val cleared = surveys.setAppsFilteredForStudyAppUsageSurvey(study, emptySet(), filtered)
+        assertEquals(FilteredAppsSnapshot(emptyList(), cleared), surveys.getFilteredAppsSnapshot(study))
+        assertTrue(cache.getValue(study).isEmpty())
+    }
+
+    private fun checkStatsAndDiaries(pool: HikariDataSource, storage: StorageResolver, day: LocalDate) {
+        // The Android events fall on the previous day in Santiago. Screen Time uses UTC.
+        val manager = mock<StudyManager>()
+        RecalculateParticipantStatsTask().recalculateParticipantStats(manager, listOf(study), pool)
+        verify(manager).insertOrUpdateParticipantStats(ParticipantStats(study, "p", androidUniqueDates = setOf(day)))
+        verify(manager).insertOrUpdateParticipantStats(ParticipantStats(study, "p", iosUniqueDates = setOf(end.toLocalDate())))
+        val diaries = TimeUseDiaryService(storage, mock(), mock())
+        assertEquals(mapOf(start to setOf(diary)), diaries.getParticipantTUDSubmissionsByDate(study, "p", start, end))
+        assertEquals(mapOf(day to setOf(diary)), diaries.getStudyTUDSubmissionIdsByDate(study, start, end, zone))
+        assertTrue(diaries.getStudyTUDSubmissions(study, setOf("p"), TimeUseDiaryDownloadDataType.DayTime,
+            start, end).flatten().isEmpty())
     }
 
     private fun seedUsage(sql: Statement, study: UUID, start: OffsetDateTime, end: OffsetDateTime) {
         fun id(time: OffsetDateTime) = UUID((time.toInstant().toEpochMilli() shl 16) or 0x7000L, Long.MIN_VALUE)
         sql.execute("""
             INSERT INTO devices(study_id, participant_id, random_device_id, device_type, source_device)
-            VALUES ('$study','p',gen_random_uuid(),'Android','{}'), ('$study','p',gen_random_uuid(),'Ios','{}');
+            VALUES ('$study','p','$firstPhone','Android','{}'), ('$study','p',gen_random_uuid(),'Ios','{}');
             INSERT INTO streams (study_id, study_key, participant_id, device_id, source_id)
             SELECT study_id, study_key, participant_id, device_id, source_id
             FROM studies JOIN devices USING (study_id) JOIN sources
@@ -146,8 +215,8 @@ class FreshSurveyStorageTest {
             SELECT now(),device_id,2,2,0,0,300,200,CASE WHEN device_type='Android' THEN 23 ELSE 3 END,1
             FROM devices WHERE study_id = '$study';
             INSERT INTO android_usage_events
-            SELECT observed,upload_id,rid,stream_id,observed,-10800,-10800,kind,build_id,0,0,1,2,false,
-                   'app',NULL,'Android','', 'America/Santiago',''
+            SELECT observed,upload_id,rid,stream_id,observed,-10800,-10800,kind,build_id,0,0,1,2,NULL,false,
+                   'app',NULL,'Android','America/Santiago',''
             FROM streams JOIN uploads USING(device_id) JOIN builds ON platform='android' AND distribution='$study'
             CROSS JOIN (VALUES ('$start'::timestamptz,'${id(start)}'::uuid,1),
                 ('${start.plusMinutes(1)}'::timestamptz,'${id(start.plusMinutes(1))}'::uuid,2)) e(observed,rid,kind)

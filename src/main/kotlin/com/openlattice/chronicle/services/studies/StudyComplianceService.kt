@@ -1,9 +1,9 @@
 package com.openlattice.chronicle.services.studies
 
+import com.openlattice.chronicle.services.download.DataDownloadService
 import com.geekbeast.postgres.PostgresArrays
 import com.geekbeast.postgres.streams.BasePostgresIterable
 import com.hazelcast.core.HazelcastInstance
-import com.hazelcast.query.Predicates
 import com.openlattice.chronicle.auditing.AuditingComponent
 import com.openlattice.chronicle.auditing.AuditingManager
 import com.openlattice.chronicle.collection.AndroidCollectionSource
@@ -27,8 +27,8 @@ import com.openlattice.chronicle.storage.StorageResolver
 import com.openlattice.chronicle.storage.StreamingReadTransaction
 import com.openlattice.chronicle.study.ComplianceViolation
 import com.openlattice.chronicle.study.ParticipantAlertPage
-import com.openlattice.chronicle.study.Study
 import com.openlattice.chronicle.study.StudyComplianceManager
+import com.openlattice.chronicle.study.UploadRefusalSummary
 import com.openlattice.chronicle.study.StudyDuration
 import com.openlattice.chronicle.study.StudyLifecycleStatus
 import com.openlattice.chronicle.study.StudySetting
@@ -47,6 +47,8 @@ public open class StudyComplianceService(
     private val storageResolver: StorageResolver,
     override val auditingManager: AuditingManager,
     hazelcast: HazelcastInstance,
+    /** `RELEASE_VERSION`, the release this deployment was bundled for; blank when it names none. */
+    private val releaseVersion: String = "",
 ) : StudyComplianceManager, AuditingComponent {
     private val alerts = ParticipantAlerts(storageResolver)
     private val studies = HazelcastMap.STUDIES.getMap(hazelcast)
@@ -159,7 +161,9 @@ public open class StudyComplianceService(
             }
             val deviceColumn = if (platform == SourceDeviceType.Ios) ", random_device_id" else ""
             val stores = if (androidAppUsageOnly) ANDROID_APP_USAGE_STORES else RESEARCH_STORES.getValue(platform)
-            val stages = if (modern) stores.mapNotNull { it.modernStore() } else stores
+            // The V17 layout stores none of the separated types (their uploads are refused there).
+            val stages = if (modern) stores.mapNotNull { it.modernStore() }
+                else stores.filter { it.table !in DataDownloadService.PG19_ONLY_TABLES }
             return stages.joinToString(" UNION ") { store ->
                 """
                 SELECT DISTINCT study_id::text AS study_id, participant_id$deviceColumn
@@ -184,6 +188,8 @@ public open class StudyComplianceService(
         }
     }
 
+    override fun getComplianceCounts(studyIds: Collection<UUID>): Map<UUID, Int> = alerts.counts(studyIds)
+
     override fun getParticipantAlerts(studyId: UUID, limit: Int, offset: Int): ParticipantAlertPage? =
         alerts.page(studyId, limit, offset)
 
@@ -191,6 +197,8 @@ public open class StudyComplianceService(
         alerts.acknowledge(studyId, alertId, researcherId)
 
     override fun clearParticipantAlert(studyId: UUID, alertId: UUID): Boolean = alerts.clear(studyId, alertId)
+
+    override fun getUploadRefusals(studyId: UUID): UploadRefusalSummary = alerts.uploadRefusals(studyId, releaseVersion)
 
     override fun getStudyCompliancePage(studyId: UUID, limit: Int, offset: Int): com.openlattice.chronicle.study.StudyCompliancePage {
         val safeLimit = com.openlattice.chronicle.util.PaginationDefaults.clampLimit(limit)
@@ -311,13 +319,22 @@ public open class StudyComplianceService(
         )
     }.toList()
 
-    // reason: vararg Hazelcast Predicates.in API requires the spread; studyId arrays are small
-    @Suppress("SpreadOperator")
+    /**
+     * The read-only study map loads a study on a key read, not on a query: a study created after startup is missing
+     * from `values(...)` until something reads its key. Read the keys (every study id from the database when
+     * [studyIds] is empty) so new studies are judged too.
+     */
     private fun getVisibleStudySettings(studyIds: Collection<UUID>): Map<UUID, Map<StudySettingType, StudySetting>> {
-        val candidates = if (studyIds.isEmpty()) studies.values else {
-            studies.values(Predicates.`in`<UUID, Study>("__key", *studyIds.toTypedArray()))
+        val ids = studyIds.ifEmpty {
+            storageResolver.getPlatformStorage().connection.use { connection ->
+                connection.prepareStatement(StudyService.LOAD_STUDY_IDS).use { statement ->
+                    statement.executeQuery().use { rows ->
+                        buildSet { while (rows.next()) add(rows.getObject(STUDY_ID.name, UUID::class.java)) }
+                    }
+                }
+            }
         }
-        return quarantineAwareStudies.filterVisible(candidates).associateBy({ it.id }, {
+        return quarantineAwareStudies.getAll(ids).associateBy({ it.id }, {
             collectionSettingsForFeatures(it.settings, it.modules.keys.map { feature -> feature.name }.toSet()) +
                 (StudySettingType.Notifications to
                 (it.settings[StudySettingType.Notifications] ?: StudyNotificationSettings("", it.title)))

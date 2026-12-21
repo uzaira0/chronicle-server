@@ -205,7 +205,10 @@ class IosScreenTimeHourTotalsTest {
                 ps.setObject(++index, HOUR.plusDays(1))
                 ps.executeQuery().use { rs ->
                     val columns = (1..rs.metaData.columnCount).map { rs.metaData.getColumnName(it) }
-                    assertEquals(ChroniclePostgresTables.IOS_SCREEN_TIME_USAGE.columns.map { it.name }, columns)
+                    // The PG19 export adds the Screen Time selection columns (selection rows exist only there) before uploaded_at.
+                    val legacy = ChroniclePostgresTables.IOS_SCREEN_TIME_USAGE.columns.map { it.name }
+                    assertEquals(legacy - "uploaded_at" + listOf("selected_app_count", "selected_category_count",
+                        "selected_web_domain_count", "selection_changed_at", "uploaded_at"), columns)
                     generateSequence {
                         if (rs.next()) rs.getString("row_kind") to listOf(
                             rs.getInt("duration_seconds"), rs.getObject("pickups_without_app_count"), rs.getString("device_model"),

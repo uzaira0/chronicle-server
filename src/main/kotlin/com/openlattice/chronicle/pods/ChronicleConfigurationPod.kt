@@ -9,7 +9,6 @@ import com.openlattice.chronicle.configuration.CorsConfiguration
 import com.openlattice.chronicle.configuration.ErrorSanitizationConfig
 import com.openlattice.chronicle.configuration.MobileSecurityConfiguration
 import com.openlattice.chronicle.configuration.RateLimitConfiguration
-import com.openlattice.chronicle.configuration.TwilioConfiguration
 import com.openlattice.chronicle.configuration.VaultConfiguration
 import com.openlattice.chronicle.configuration.VaultSecretOverlayProcessor
 import com.openlattice.chronicle.configuration.VaultSecretProvider
@@ -124,33 +123,6 @@ public open class ChronicleConfigurationPod(
     @Bean
     public fun rateLimitConfiguration(): RateLimitConfiguration {
         return configurationLoader.logAndLoad("Rate Limit Configuration", RateLimitConfiguration::class.java)
-    }
-
-    @Bean
-    public fun twilioConfiguration(vaultSecretProvider: VaultSecretProvider): TwilioConfiguration {
-        val config = configurationLoader.logAndLoad("Twilio Configuration", TwilioConfiguration::class.java)
-        return overlayTwilioVaultSecrets(config, vaultSecretProvider).validated()
-    }
-
-    /**
-     * When Vault is enabled, overlays Twilio credentials from Vault KV v2
-     * (path: {secretBasePath}/twilio -> sid, token, from-phone).
-     */
-    private fun overlayTwilioVaultSecrets(config: TwilioConfiguration, vault: VaultSecretProvider): TwilioConfiguration {
-        if (!vault.isAvailable()) return config
-
-        val sid = vault.getTwilioSid()
-        val token = vault.getTwilioToken()
-        val fromPhone = vault.getTwilioFromPhone()
-
-        if (sid == null && token == null && fromPhone == null) return config
-
-        logger.info("Twilio credentials overridden from Vault (chronicle/twilio)")
-        return config.copy(
-            sid = sid ?: config.sid,
-            token = token ?: config.token,
-            defaultFromPhone = fromPhone ?: config.defaultFromPhone
-        )
     }
 
     @Bean

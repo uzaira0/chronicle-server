@@ -111,7 +111,4 @@ private fun configureAuthenticationRoutes(auth: AuthorizeHttpRequestsConfigurer<
         .requestMatchers(HttpMethod.POST, "/chronicle/v3/auth/logout").permitAll()
         .requestMatchers(HttpMethod.GET, "/v3/auth/oidc/login").permitAll()
         .requestMatchers(HttpMethod.GET, "/v3/auth/oidc/callback").permitAll()
-
-        // Twilio webhook callback
-        .requestMatchers(HttpMethod.POST, "/chronicle/v3/notification/status").permitAll()
 }

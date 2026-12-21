@@ -10,10 +10,12 @@ import com.openlattice.chronicle.storage.readSensorBurst
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
 import java.io.OutputStream
+import java.nio.BufferUnderflowException
 import java.nio.ByteBuffer
 import java.sql.PreparedStatement
 import java.sql.ResultSet
 import java.sql.SQLException
+import java.time.DateTimeException
 import java.time.Instant
 import java.time.OffsetDateTime
 import java.time.ZoneId
@@ -193,20 +195,43 @@ internal class SensorBurstExport(
 /** Keep the watchdog, disclosure checks and close semantics on logical readings, including buffered bursts. */
 internal class SensorReadingCursor(rows: ResultSet, export: SensorBurstExport) : ResultSet by rows {
     private val readings = export.readings(rows).iterator()
-    lateinit var current: SensorExportReading
-        private set
+    private var reading: SensorExportReading? = null
+    val current: SensorExportReading
+        get() = checkNotNull(reading) { "Sensor cursor is not positioned on a reading" }
 
-    override fun next(): Boolean {
-        try {
-            if (!readings.hasNext()) return false
-            current = readings.next()
-            return true
-        } catch (failure: RuntimeException) {
-            // PostgresIterator closes the holder on SQLException even when decoding its first row.
-            throw SQLException("Invalid stored sensor capture", failure)
-        }
+    override fun next(): Boolean = asStoredCaptureFailure {
+        reading = null
+        if (!readings.hasNext()) return@asStoredCaptureFailure false
+        reading = readings.next()
+        true
     }
 }
+
+/**
+ * Report a stored capture that fails validation or decoding as an SQLException: PostgresIterator closes the holder on
+ * SQLException even when decoding its first row. These are the failures the row reader, codec and mapping checks throw.
+ */
+private inline fun <T> asStoredCaptureFailure(read: () -> T): T = try {
+    read()
+} catch (failure: IllegalArgumentException) {
+    throw invalidStoredCapture(failure)
+} catch (failure: IllegalStateException) {
+    throw invalidStoredCapture(failure)
+} catch (failure: IndexOutOfBoundsException) {
+    throw invalidStoredCapture(failure)
+} catch (failure: BufferUnderflowException) {
+    throw invalidStoredCapture(failure)
+} catch (failure: NoSuchElementException) {
+    throw invalidStoredCapture(failure)
+} catch (failure: NullPointerException) {
+    throw invalidStoredCapture(failure)
+} catch (failure: DateTimeException) {
+    throw invalidStoredCapture(failure)
+} catch (failure: ArithmeticException) {
+    throw invalidStoredCapture(failure)
+}
+
+private fun invalidStoredCapture(failure: RuntimeException) = SQLException("Invalid stored sensor capture", failure)
 
 internal fun ResultSet.sensorReading(): SensorExportReading? {
     val cursor = if (this is StreamingReadTransaction.GenerationCheckedResultSet) rows else this

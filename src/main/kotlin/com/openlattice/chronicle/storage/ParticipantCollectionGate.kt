@@ -29,6 +29,9 @@ internal data class SurveyEnrollment(val from: Instant?, val until: Instant?, va
     val stops: List<Instant> get() = closed.map { it.start } + listOfNotNull(until)
 }
 
+/** The cited decision may be known, so ask for a retry without placing that sequence on permanent hold. */
+internal class CollectionHistoryIncomplete : RuntimeException("Collection decision history is incomplete")
+
 /**
  * Locks the participant's collection state until the caller's write commits. Uploads are admitted by server facts
  * only: the phone decides which rows fall inside a closed capture window, on its
@@ -50,7 +53,9 @@ internal class ParticipantCollectionGate(private val connection: Connection) {
 
         private fun windowQuery(lockRows: Boolean, modern: Boolean = false): String {
             val cutoff = if (modern) "capture_cutoff_at AS capture_cutoff" else "capture_cutoff"
-            val studyEnd = if (modern) "limits.study_ends_at" else "limits.study_ends"
+            // Collection stops at the study end, and at the data retention end however the limits were set.
+            val studyEnd = if (modern) "least(limits.study_ends_at, limits.data_expires_at)"
+                else "least(limits.study_ends, limits.data_expires)"
             val lock = if (lockRows) "FOR SHARE" else ""
             val studyLock = if (lockRows) "$lock OF studies" else ""
             return """
@@ -224,7 +229,7 @@ internal class ParticipantCollectionGate(private val connection: Connection) {
         val latest = repository.latest(studyId) ?: return null
         val history = CollectionDecisionRepository(connection).history(studyId, participantId)
         if (requireHistory && history.hasUnresolvedGap(latest)) {
-            throw com.openlattice.chronicle.services.studies.CollectionHistoryIncomplete()
+            throw CollectionHistoryIncomplete()
         }
         if (history.isEmpty()) return null
         return participantConsentState(latest, repository.through(studyId, latest.settingsVersion), history.platforms,

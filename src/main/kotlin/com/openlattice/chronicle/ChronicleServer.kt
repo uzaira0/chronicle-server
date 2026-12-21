@@ -11,7 +11,6 @@ import com.openlattice.chronicle.hazelcast.pods.SharedStreamSerializersPod
 import com.openlattice.chronicle.mapstores.MapstoresPod
 import com.openlattice.chronicle.pods.AuthenticationServicesPod
 import com.openlattice.chronicle.pods.ChronicleConfigurationPod
-import com.openlattice.chronicle.pods.ChronicleJobRunnersPod
 import com.openlattice.chronicle.pods.ChronicleServerServicesPod
 import com.openlattice.chronicle.pods.ChronicleServerServletsPod
 import com.openlattice.chronicle.pods.DataIngestionPod
@@ -80,7 +79,6 @@ public open class ChronicleServer(vararg pods: Class<*>) : BaseRhizomeServer(
             TaskSchedulerPod::class.java,
             SharedStreamSerializersPod::class.java,
             HazelcastQueuePod::class.java,
-            ChronicleJobRunnersPod::class.java,
             RLSSecurityPod::class.java,
         )
 

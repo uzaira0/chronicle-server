@@ -28,6 +28,8 @@ CREATE TABLE public.android_battery_readings (
     charging_state smallint NOT NULL,
     plug_type smallint,
     health smallint,
+    -- What produced the row: the scheduled sample (1) or a change timed when it happened (battery_telemetry.trigger).
+    trigger smallint NOT NULL DEFAULT 1,
     is_low_power_mode boolean,
     PRIMARY KEY (stream_id, record_id),
     CHECK ((uuid_extract_version(record_id) = 7 AND
@@ -242,6 +244,8 @@ CREATE TABLE public.android_connectivity_events (
     is_connected boolean NOT NULL,
     is_metered boolean,
     is_validated boolean,
+    -- AIRPLANE_MODE_CHANGED rows carry the new state; every other row leaves it empty.
+    is_airplane_mode boolean,
     PRIMARY KEY (stream_id, record_id),
     CHECK ((uuid_extract_version(record_id) = 7 AND
             uuid_extract_timestamp(record_id) = greatest(timestamptz '1970-01-01 00:00:00+00',
@@ -284,6 +288,7 @@ CREATE TABLE public.android_settings_snapshots (
     storage_free_bytes bigint,
     storage_total_bytes bigint,
     font_scale double precision,
+    screen_timeout_millis bigint,
     zone_id integer NOT NULL REFERENCES public.time_zones,
     offset_seconds integer NOT NULL CHECK (offset_seconds BETWEEN -64800 AND 64800),
     build_id integer NOT NULL REFERENCES public.builds,
@@ -296,9 +301,18 @@ CREATE TABLE public.android_settings_snapshots (
     notification_volume_max integer,
     alarm_volume integer,
     alarm_volume_max integer,
+    screen_width_pixels integer,
+    screen_height_pixels integer,
+    screen_density_dpi integer,
+    screen_xdpi real,
+    screen_ydpi real,
     recorded_ns smallint NOT NULL CHECK (recorded_ns BETWEEN 0 AND 999),
     thermal_status smallint,
     ringer_mode smallint,
+    -- Settings History: what produced the row (device_settings.trigger) and the screen rotation; the fields added
+    -- for the separated data types sit with the columns of their width.
+    trigger smallint NOT NULL DEFAULT 1,
+    display_rotation smallint CHECK (display_rotation BETWEEN 0 AND 3),
     is_dark_mode boolean,
     is_accessibility_enabled boolean,
     is_dnd_active boolean,
@@ -306,6 +320,16 @@ CREATE TABLE public.android_settings_snapshots (
     is_auto_rotate boolean,
     is_location_enabled boolean,
     is_screen_brightness_auto boolean,
+    is_stay_awake_while_charging boolean,
+    is_auto_time boolean,
+    is_auto_time_zone boolean,
+    is_screen_lock_set boolean,
+    is_chronicle_battery_optimized boolean,
+    is_data_saver_enabled boolean,
+    -- The configuration fields a usage-log type 5 entry changed.
+    configuration_changes text[],
+    home_screen_app text,
+    CHECK ((trigger = 4) = (configuration_changes IS NOT NULL)),
     PRIMARY KEY (stream_id, record_id),
     CHECK ((uuid_extract_version(record_id) = 7 AND
             uuid_extract_timestamp(record_id) = greatest(timestamptz '1970-01-01 00:00:00+00',
@@ -327,6 +351,8 @@ CREATE TABLE public.ios_screen_time_captures (
     capture_sequence_generation uuid,
     capture_sequence bigint,
     capture_order bigint GENERATED ALWAYS AS IDENTITY,
+    -- Selection rows (row kind 5): the instant the participant's choice of apps, categories and websites changed.
+    selection_changed_at timestamptz CHECK (isfinite(selection_changed_at)),
     CHECK ((capture_sequence_generation IS NULL AND capture_sequence IS NULL)
         OR (capture_sequence_generation IS NOT NULL AND capture_sequence IS NOT NULL AND capture_sequence > 0)),
     zone_id integer NOT NULL REFERENCES public.time_zones,
@@ -343,6 +369,11 @@ CREATE TABLE public.ios_screen_time_captures (
     longest_activity_end_offset_seconds integer CHECK (longest_activity_end_offset_seconds BETWEEN -64800 AND 64800),
     pickups_without_app_count integer CHECK (pickups_without_app_count >= 0),
     screen_time_updated_offset_seconds integer CHECK (screen_time_updated_offset_seconds BETWEEN -64800 AND 64800),
+    -- Selection rows (row kind 5): how many apps, categories and websites the participant chose for reading.
+    selected_app_count integer CHECK (selected_app_count >= 0),
+    selected_category_count integer CHECK (selected_category_count >= 0),
+    selected_web_domain_count integer CHECK (selected_web_domain_count >= 0),
+    selection_changed_offset_seconds integer CHECK (selection_changed_offset_seconds BETWEEN -64800 AND 64800),
     recorded_ns smallint NOT NULL CHECK (recorded_ns BETWEEN 0 AND 999),
     observation_start_ns smallint NOT NULL CHECK (observation_start_ns BETWEEN 0 AND 999),
     observation_end_ns smallint NOT NULL CHECK (observation_end_ns BETWEEN 0 AND 999),
@@ -350,6 +381,9 @@ CREATE TABLE public.ios_screen_time_captures (
     longest_activity_start_ns smallint CHECK (longest_activity_start_ns BETWEEN 0 AND 999),
     longest_activity_end_ns smallint CHECK (longest_activity_end_ns BETWEEN 0 AND 999),
     screen_time_updated_ns smallint CHECK (screen_time_updated_ns BETWEEN 0 AND 999),
+    selection_changed_ns smallint CHECK (selection_changed_ns BETWEEN 0 AND 999),
+    CHECK (num_nonnulls(selected_app_count, selected_category_count, selected_web_domain_count,
+        selection_changed_at, selection_changed_ns, selection_changed_offset_seconds) IN (0, 6)),
     CHECK (num_nonnulls(first_pickup_at, first_pickup_offset_seconds, first_pickup_ns) IN (0, 3)),
     CHECK (num_nonnulls(longest_activity_start_at, longest_activity_start_offset_seconds, longest_activity_start_ns) IN (0, 3)),
     CHECK (num_nonnulls(longest_activity_end_at, longest_activity_end_offset_seconds, longest_activity_end_ns) IN (0, 3)),
@@ -523,9 +557,11 @@ CREATE TABLE public.ios_user_identifications (
     recorded_ns smallint NOT NULL CHECK (recorded_ns BETWEEN 0 AND 999),
     prompted_ns smallint NOT NULL CHECK (prompted_ns BETWEEN 0 AND 999),
     answered_ns smallint CHECK (answered_ns BETWEEN 0 AND 999),
-    answer smallint NOT NULL,
     prompt_trigger smallint NOT NULL,
+    -- The Shared Device Use answer string; empty exactly when the prompt went unanswered.
+    answer text CHECK (answer IN ('Study Participant', 'Someone Else')),
     CHECK (num_nonnulls(answered_at, answered_offset_seconds, answered_ns) IN (0, 3)),
+    CHECK ((answer IS NULL) = (answered_at IS NULL)),
     PRIMARY KEY (stream_id, record_id),
     CHECK ((uuid_extract_version(record_id) = 7 AND
             uuid_extract_timestamp(record_id) = greatest(timestamptz '1970-01-01 00:00:00+00',
@@ -540,9 +576,17 @@ CREATE TABLE public.upload_diagnostics (
     stream_id bigint NOT NULL REFERENCES public.streams,
     first_occurred_at timestamptz NOT NULL CHECK (isfinite(first_occurred_at)),
     last_occurred_at timestamptz NOT NULL CHECK (isfinite(last_occurred_at)),
+    -- Detail fields, each set exactly on its issue code (Android and iPhone Chronicle Diagnostics), sit with the
+    -- columns of their width.
+    read_window_start_at timestamptz CHECK (isfinite(read_window_start_at)),
+    read_window_end_at timestamptz CHECK (isfinite(read_window_end_at)),
+    clock_shift_seconds bigint,
     build_id integer NOT NULL REFERENCES public.builds,
     diagnostic_day date NOT NULL CHECK (isfinite(diagnostic_day)),
     occurrence_count integer NOT NULL CHECK (occurrence_count > 0),
+    rows_returned integer CHECK (rows_returned >= 0),
+    standby_bucket integer,
+    hours_read integer CHECK (hours_read >= 0),
     recorded_ns smallint NOT NULL CHECK (recorded_ns BETWEEN 0 AND 999),
     module_family smallint NOT NULL,
     issue_code smallint NOT NULL,
@@ -550,7 +594,22 @@ CREATE TABLE public.upload_diagnostics (
     last_occurred_ns smallint NOT NULL CHECK (last_occurred_ns BETWEEN 0 AND 999),
     http_status smallint CHECK (http_status BETWEEN 100 AND 599),
     capture_hold_reason smallint,
+    read_window_start_ns smallint CHECK (read_window_start_ns BETWEEN 0 AND 999),
+    read_window_end_ns smallint CHECK (read_window_end_ns BETWEEN 0 AND 999),
+    prompt_outcome smallint,
+    read_outcome smallint,
+    read_trigger smallint,
+    is_background_restricted boolean,
+    is_enabled boolean,
     error_type text,
+    exit_reason text,
+    version_before text,
+    version_after text,
+    prompt_id text,
+    time_zone_before text,
+    time_zone_after text,
+    CHECK (num_nonnulls(read_window_start_at, read_window_start_ns) IN (0, 2)),
+    CHECK (num_nonnulls(read_window_end_at, read_window_end_ns) IN (0, 2)),
     CHECK ((first_occurred_at, first_occurred_ns) <= (last_occurred_at, last_occurred_ns)),
     PRIMARY KEY (stream_id, record_id),
     CHECK ((uuid_extract_version(record_id) = 7 AND
@@ -588,6 +647,120 @@ CREATE TABLE public.release_spans (
 ) USING tde_heap WITH (fillfactor=100, autovacuum_vacuum_insert_scale_factor=0.02,
     toast.autovacuum_vacuum_insert_scale_factor=0.02, autovacuum_vacuum_scale_factor=0.05);
 
+-- Separated data types (work order 19 Dec 2026): System Events, In-App Sections, Shared Device Use and
+-- Notifications each have their own upload and table. Usage-log rows keep their usage identity; the
+-- captured zone name is interned like every other record.
+CREATE TABLE public.android_system_events (
+    recorded_at timestamptz NOT NULL CHECK (isfinite(recorded_at)),
+    upload_id bigint NOT NULL,
+    record_id uuid NOT NULL,
+    stream_id bigint NOT NULL REFERENCES public.streams,
+    clock_shift_millis bigint,
+    zone_id integer NOT NULL REFERENCES public.time_zones,
+    offset_seconds integer NOT NULL CHECK (offset_seconds BETWEEN -64800 AND 64800),
+    build_id integer NOT NULL REFERENCES public.builds,
+    event_type integer NOT NULL CHECK (event_type IN (15, 16, 17, 18, 26, 27, 28, 29)
+        OR event_type IN (65584, 65600, 65601, 65602, 65603, 65616, 65632, 65633, 65648)),
+    android_sdk integer,
+    memory_trim_level integer,
+    recorded_ns smallint NOT NULL CHECK (recorded_ns BETWEEN 0 AND 999),
+    zone_provenance smallint,
+    usage_identity_version smallint CHECK (usage_identity_version = 2),
+    is_uncertain_reread boolean,
+    app_package_name text NOT NULL,
+    interaction_type text NOT NULL,
+    android_version text,
+    android_build text,
+    security_patch text,
+    previous_android_version text,
+    -- Usage-log rows (types below 0x10000) carry their usage identity; Chronicle's own rows do not.
+    CHECK ((event_type < 65536) = (usage_identity_version IS NOT NULL AND is_uncertain_reread IS NOT NULL)),
+    CHECK (num_nonnulls(android_version, android_sdk, android_build, security_patch, previous_android_version) = 0
+        OR event_type = 65648),
+    CHECK (clock_shift_millis IS NULL OR event_type = 65616),
+    CHECK (memory_trim_level IS NULL OR event_type = 65584),
+    PRIMARY KEY (stream_id, record_id),
+    CHECK ((uuid_extract_version(record_id) = 7 AND
+            uuid_extract_timestamp(record_id) = greatest(timestamptz '1970-01-01 00:00:00+00',
+                                                         date_trunc('milliseconds', recorded_at))) IS TRUE)
+) USING tde_heap WITH (fillfactor=100, autovacuum_vacuum_insert_scale_factor=0.02,
+    toast.autovacuum_vacuum_insert_scale_factor=0.02, autovacuum_vacuum_scale_factor=0.05);
+
+-- One row per App Usage activity row (types 1, 2, 23) while In-App Sections is on: only the section's name.
+-- The client ID is the App Usage row's clientEventId, so the combined file joins on it.
+CREATE TABLE public.android_in_app_sections (
+    recorded_at timestamptz NOT NULL CHECK (isfinite(recorded_at)),
+    upload_id bigint NOT NULL,
+    record_id uuid NOT NULL,
+    stream_id bigint NOT NULL REFERENCES public.streams,
+    zone_id integer NOT NULL REFERENCES public.time_zones,
+    offset_seconds integer NOT NULL CHECK (offset_seconds BETWEEN -64800 AND 64800),
+    build_id integer NOT NULL REFERENCES public.builds,
+    recorded_ns smallint NOT NULL CHECK (recorded_ns BETWEEN 0 AND 999),
+    event_type smallint NOT NULL CHECK (event_type IN (1, 2, 23)),
+    app_package_name text NOT NULL,
+    activity_class text NOT NULL CHECK (activity_class <> '' AND length(activity_class) <= 1024),
+    PRIMARY KEY (stream_id, record_id),
+    CHECK ((uuid_extract_version(record_id) = 7 AND
+            uuid_extract_timestamp(record_id) = greatest(timestamptz '1970-01-01 00:00:00+00',
+                                                         date_trunc('milliseconds', recorded_at))) IS TRUE)
+) USING tde_heap WITH (fillfactor=100, autovacuum_vacuum_insert_scale_factor=0.02,
+    toast.autovacuum_vacuum_insert_scale_factor=0.02, autovacuum_vacuum_scale_factor=0.05);
+
+-- One answered Shared Device Use prompt and the span of usage it labels. recorded_at is the answer.
+CREATE TABLE public.android_shared_device_use (
+    recorded_at timestamptz NOT NULL CHECK (isfinite(recorded_at)),
+    upload_id bigint NOT NULL,
+    record_id uuid NOT NULL,
+    stream_id bigint NOT NULL REFERENCES public.streams,
+    prompted_at timestamptz NOT NULL CHECK (isfinite(prompted_at)),
+    applies_from_at timestamptz NOT NULL CHECK (isfinite(applies_from_at)),
+    applies_until_at timestamptz NOT NULL CHECK (isfinite(applies_until_at)),
+    zone_id integer NOT NULL REFERENCES public.time_zones,
+    offset_seconds integer NOT NULL CHECK (offset_seconds BETWEEN -64800 AND 64800),
+    build_id integer NOT NULL REFERENCES public.builds,
+    prompted_offset_seconds integer NOT NULL CHECK (prompted_offset_seconds BETWEEN -64800 AND 64800),
+    applies_from_offset_seconds integer NOT NULL CHECK (applies_from_offset_seconds BETWEEN -64800 AND 64800),
+    applies_until_offset_seconds integer NOT NULL CHECK (applies_until_offset_seconds BETWEEN -64800 AND 64800),
+    recorded_ns smallint NOT NULL CHECK (recorded_ns BETWEEN 0 AND 999),
+    prompted_ns smallint NOT NULL CHECK (prompted_ns BETWEEN 0 AND 999),
+    applies_from_ns smallint NOT NULL CHECK (applies_from_ns BETWEEN 0 AND 999),
+    applies_until_ns smallint NOT NULL CHECK (applies_until_ns BETWEEN 0 AND 999),
+    answer text NOT NULL CHECK (answer IN ('Study Participant', 'Someone Else')),
+    CHECK ((prompted_at, prompted_ns) <= (recorded_at, recorded_ns)),
+    CHECK ((recorded_at, recorded_ns) <= (applies_from_at, applies_from_ns)),
+    CHECK ((applies_from_at, applies_from_ns) < (applies_until_at, applies_until_ns)),
+    PRIMARY KEY (stream_id, record_id),
+    CHECK ((uuid_extract_version(record_id) = 7 AND
+            uuid_extract_timestamp(record_id) = greatest(timestamptz '1970-01-01 00:00:00+00',
+                                                         date_trunc('milliseconds', prompted_at))) IS TRUE)
+) USING tde_heap WITH (fillfactor=100, autovacuum_vacuum_insert_scale_factor=0.02,
+    toast.autovacuum_vacuum_insert_scale_factor=0.02, autovacuum_vacuum_scale_factor=0.05);
+
+-- Usage-log types 10 (Notification Seen) and 12 (Notification Interruption): package and time only.
+CREATE TABLE public.android_notifications (
+    recorded_at timestamptz NOT NULL CHECK (isfinite(recorded_at)),
+    upload_id bigint NOT NULL,
+    record_id uuid NOT NULL,
+    stream_id bigint NOT NULL REFERENCES public.streams,
+    zone_id integer NOT NULL REFERENCES public.time_zones,
+    offset_seconds integer NOT NULL CHECK (offset_seconds BETWEEN -64800 AND 64800),
+    build_id integer NOT NULL REFERENCES public.builds,
+    recorded_ns smallint NOT NULL CHECK (recorded_ns BETWEEN 0 AND 999),
+    event_type smallint NOT NULL CHECK (event_type IN (10, 12)),
+    zone_provenance smallint,
+    usage_identity_version smallint NOT NULL CHECK (usage_identity_version = 2),
+    is_uncertain_reread boolean NOT NULL,
+    app_package_name text NOT NULL,
+    application_label text NOT NULL,
+    interaction_type text NOT NULL,
+    PRIMARY KEY (stream_id, record_id),
+    CHECK ((uuid_extract_version(record_id) = 7 AND
+            uuid_extract_timestamp(record_id) = greatest(timestamptz '1970-01-01 00:00:00+00',
+                                                         date_trunc('milliseconds', recorded_at))) IS TRUE)
+) USING tde_heap WITH (fillfactor=100, autovacuum_vacuum_insert_scale_factor=0.02,
+    toast.autovacuum_vacuum_insert_scale_factor=0.02, autovacuum_vacuum_scale_factor=0.05);
+
 -- Scope each record to a visible stream of its own source. Repeatable source
 -- seeds run after versioned migrations, so resolve source names at query time.
 DO $$
@@ -608,6 +781,10 @@ BEGIN
         ('android_connectivity_events', 'android_connectivity'),
         ('android_network_usage_buckets', 'android_app_network_usage'),
         ('android_settings_snapshots', 'android_device_settings'),
+        ('android_system_events', 'android_device_lifecycle'),
+        ('android_in_app_sections', 'android_usage_events_activity_class'),
+        ('android_shared_device_use', 'android_user_identification'),
+        ('android_notifications', 'android_notifications'),
         ('ios_screen_time_captures', 'ios_screen_time'),
         ('ios_screen_state_events', 'ios_screen_state'),
         ('ios_motion_activities', 'ios_motion_activity'),
@@ -628,7 +805,7 @@ BEGIN
                 WHERE name = ANY (%L::text[])
             )
         )', relation_name, CASE WHEN source_name = 'android_upload_diagnostics'
-            THEN ARRAY[source_name, 'ios_upload_diagnostics'] ELSE ARRAY[source_name] END);
+            THEN ARRAY[source_name, 'ios_chronicle_diagnostics'] ELSE ARRAY[source_name] END);
         EXECUTE format('GRANT SELECT, INSERT ON public.%I TO chronicle_app', relation_name);
         -- Keep captured text and structured content out of column statistics.
         FOR field_name IN

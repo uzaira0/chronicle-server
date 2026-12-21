@@ -28,7 +28,7 @@ import com.openlattice.chronicle.storage.PostgresColumns.Companion.SCREEN_TIME_T
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.SCREEN_TIME_WEB_DOMAIN
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.STUDY_ID
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.UPLOADED_AT
-import com.openlattice.chronicle.storage.ParticipantPurgeCutoff
+import com.openlattice.chronicle.storage.PurgeCutoffBatches
 import com.openlattice.chronicle.storage.ScreenTimeUsageCaptures
 import com.openlattice.chronicle.storage.StorageResolver
 import java.sql.Connection
@@ -120,7 +120,13 @@ public class ScreenTimeUsageUploadService(private val storageResolver: StorageRe
      */
     public fun upload(studyId: UUID, participantId: String, randomDeviceId: UUID, envelope: ScreenTimeUsageEnvelope): Int {
         validate(envelope)
-        ParticipantPurgeCutoff.withFullyPermittedBatch(
+        // The V17 table has no selection columns; only the PG19 layout stores selection rows.
+        envelope.records.forEach {
+            requireUploadRow(it.rowKind != ScreenTimeUsageRowKind.SELECTION) {
+                "Screen Time record ${it.id} is a selection row, which this storage layout does not keep"
+            }
+        }
+        PurgeCutoffBatches.withFullyPermittedBatch(
             storageResolver.getPlatformStorage(), studyId, participantId, envelope.records,
             { ScreenTimeUsageCaptures.firstCoveredInstant(it.capturedAt, it.observationStart) }, "ios_screen_time",
         ) { connection, retained ->
@@ -142,6 +148,7 @@ public class ScreenTimeUsageUploadService(private val storageResolver: StorageRe
         envelope.records.forEach {
             it.requireLabelsMatchRowKind()
             it.requireDeviceHourValues()
+            it.requireSelectionValues()
             it.requireFitsSchema(envelope.schemaVersion)
             it.requireValidCaptureSequence()
         }

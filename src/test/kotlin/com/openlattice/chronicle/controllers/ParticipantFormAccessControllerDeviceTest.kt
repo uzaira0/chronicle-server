@@ -1,6 +1,6 @@
 package com.openlattice.chronicle.controllers
 
-import com.openlattice.chronicle.services.studies.CollectionHistoryIncomplete
+import com.openlattice.chronicle.storage.CollectionHistoryIncomplete
 import org.springframework.mock.env.MockEnvironment
 import com.openlattice.chronicle.configuration.CookiePolicy
 import com.openlattice.chronicle.apikey.ApiKeyScope

@@ -79,7 +79,8 @@ public object IosSourceTables {
 
     @JvmField public val PROMPTED_AT: PostgresColumnDefinition = PostgresColumnDefinition("prompted_at", PostgresDatatype.TIMESTAMPTZ).notNull()
     @JvmField public val ANSWERED_AT: PostgresColumnDefinition = PostgresColumnDefinition("answered_at", PostgresDatatype.TIMESTAMPTZ)
-    @JvmField public val ANSWER: PostgresColumnDefinition = PostgresColumnDefinition("answer", PostgresDatatype.TEXT).notNull()
+    /** The Shared Device Use answer string; null while the prompt is unanswered. */
+    @JvmField public val ANSWER: PostgresColumnDefinition = PostgresColumnDefinition("answer", PostgresDatatype.TEXT)
     @JvmField public val PROMPT_TRIGGER: PostgresColumnDefinition = PostgresColumnDefinition("prompt_trigger", PostgresDatatype.TEXT).notNull()
     @JvmField public val THRESHOLD_MINUTES: PostgresColumnDefinition = PostgresColumnDefinition("threshold_minutes", PostgresDatatype.INTEGER)
 
@@ -124,8 +125,11 @@ public object IosSourceTables {
     ).associateBy { it.source }
 
     init {
-        // Every active iOS source with a table but Screen Time (its own envelope table) has one here.
-        val expected = IosCollectionSource.activeSources.filter { it.table != null && it != IosCollectionSource.SCREEN_TIME }
+        // Every active iOS source with a table has one here, except Screen Time (its own envelope table) and Chronicle
+        // Diagnostics (rows of upload_diagnostics, written through the diagnostics envelope).
+        val expected = IosCollectionSource.activeSources.filter {
+            it.table != null && it != IosCollectionSource.SCREEN_TIME && it != IosCollectionSource.CHRONICLE_DIAGNOSTICS
+        }
         check(BY_SOURCE.keys == expected.toSet()) { "iOS source tables do not match the generated iOS sources" }
     }
 }

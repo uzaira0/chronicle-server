@@ -251,11 +251,18 @@ class StudyTests : ChronicleServerTests() {
         api.registerParticipant(id, TestDataFactory.participant(ParticipationStatus.ENROLLED))
         api.updateStudy(id, StudyUpdate(title = "details only"))
         Assert.assertEquals(patched, api.getStudy(id).settings)
-        // An enrolled participant locks disclosure; an unrelated per-key patch must still succeed.
+        // An enrolled participant locks disclosure and the diary's time zone; a patch of the diary's other keys succeeds.
         api.updateStudy(id, StudyUpdate(description = "after enrollment", settings = StudySettings(mapOf(
-            StudySettingType.TimeUseDiary to TimeUseDiarySettings(timeZone = "UTC"),
+            StudySettingType.TimeUseDiary to TimeUseDiarySettings(timeZone = "America/Chicago", clockFormat = 24),
         ))))
+        Assert.assertEquals(24, (api.getStudy(id).settings[StudySettingType.TimeUseDiary] as TimeUseDiarySettings).clockFormat)
         Assert.assertEquals(initial[StudySettingType.ParticipantPolicy], api.getStudy(id).settings[StudySettingType.ParticipantPolicy])
+        val zoneChange = Assert.assertThrows(com.geekbeast.retrofit.RhizomeRetrofitCallException::class.java) {
+            api.updateStudy(id, StudyUpdate(settings = StudySettings(mapOf(
+                StudySettingType.TimeUseDiary to TimeUseDiarySettings(timeZone = "UTC", clockFormat = 24),
+            ))))
+        }
+        Assert.assertTrue(zoneChange.message.orEmpty(), zoneChange.code == 409)
     }
 
     @Test

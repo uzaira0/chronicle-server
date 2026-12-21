@@ -30,7 +30,7 @@ class UploadOutboxIntegrationTest : ChronicleServerTests() {
         val device = EnrollmentDevice()
         val enrollment = UsageEnrollmentFixtures.enrollUsageFixture(study, participant, device)
         val event = TestDataFactory.chronicleUsageEvents(count = 1).single() as ChronicleUsageEvent
-        val batch = ChronicleData(listOf(event.copy(activityClass = "example.Main", user = "Target Child")))
+        val batch = ChronicleData(listOf(event.copy()))
         installFault(study)
         try {
             val failed = assertThrows(RhizomeRetrofitCallException::class.java) {
@@ -46,7 +46,7 @@ class UploadOutboxIntegrationTest : ChronicleServerTests() {
             }
             assertEquals(1, enrollment.mobileApi.uploadAndroidUsageEventDataV4(study, participant, device.randomDeviceId, batch).acceptedIds.size)
             assertEquals(1, UsageEnrollmentFixtures.storedUsageTimestamps(study, participant).size)
-            assertEquals(listOf(ParticipantDataType.AndroidUsageEvents.name to 1), deliveredSubmissions(study))
+            assertEquals(listOf(ParticipantDataType.AndroidAppUsage.name to 1), deliveredSubmissions(study))
         } finally {
             hds.connection.use { connection -> connection.createStatement().use {
                 it.execute("DROP TRIGGER fixture_upload_outbox_fault ON webhook_deliveries; " +

@@ -4,7 +4,6 @@ import com.geekbeast.mappers.mappers.ObjectMappers
 import com.openlattice.chronicle.study.StudySettings
 import com.openlattice.chronicle.study.ParticipantAnnotationsUpdate
 import com.openlattice.chronicle.storage.DeletionStudyFence
-import com.openlattice.chronicle.storage.PostgresColumns.Companion.PARTICIPANT_NOTES
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.PARTICIPANT_TAGS
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.UPDATED_AT
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.STUDY_ID
@@ -17,19 +16,16 @@ internal class StudySnapshotRepository(private val connection: Connection) {
     companion object {
         /**
          * PreparedStatement bind order
-         * 1) notes present, 2) participantNotes
-         * 3) tags present, 4) participantTags (text array)
-         * 5) studyId, 6) participantId
+         * 1) tags present, 2) participantTags (text array)
+         * 3) studyId, 4) participantId
          */
         private val SET_PARTICIPANT_ANNOTATIONS_SQL = """
             UPDATE ${STUDY_PARTICIPANTS.name}
-            SET ${PARTICIPANT_NOTES.name} = CASE WHEN ? THEN ? ELSE ${PARTICIPANT_NOTES.name} END,
-                ${PARTICIPANT_TAGS.name} = CASE WHEN ? THEN ?::text[] ELSE ${PARTICIPANT_TAGS.name} END,
+            SET ${PARTICIPANT_TAGS.name} = CASE WHEN ? THEN ?::text[] ELSE ${PARTICIPANT_TAGS.name} END,
                 ${UPDATED_AT.name} = now()
             WHERE ${STUDY_ID.name} = ? AND ${PARTICIPANT_ID.name} = ?
         """.trimIndent()
 
-        internal const val PARTICIPANT_NOTES_KEY = "participantNotes"
         internal const val PARTICIPANT_TAGS_KEY = "participantTags"
     }
 
@@ -75,7 +71,7 @@ internal class StudySnapshotRepository(private val connection: Connection) {
     fun loadLockedParticipantAnnotations(studyId: UUID, participantId: String): String? {
         DeletionStudyFence.shared(connection, studyId)
         return connection.prepareStatement(
-            "SELECT jsonb_build_object('$PARTICIPANT_NOTES_KEY', participant_notes, '$PARTICIPANT_TAGS_KEY', participant_tags)::text " +
+            "SELECT jsonb_build_object('$PARTICIPANT_TAGS_KEY', participant_tags)::text " +
                 "FROM study_participants WHERE study_id = ? AND participant_id = ? FOR UPDATE"
         ).use { statement ->
             statement.setObject(1, studyId)
@@ -85,17 +81,14 @@ internal class StudySnapshotRepository(private val connection: Connection) {
     }
 
     fun updateParticipantAnnotations(studyId: UUID, participantId: String, annotations: ParticipantAnnotationsUpdate) {
-        val notes = annotations.participantNotes?.orElse(null)
         val tags = annotations.participantTags?.orElse(null)?.toTypedArray() ?: emptyArray()
 
         DeletionStudyFence.shared(connection, studyId)
         connection.prepareStatement(SET_PARTICIPANT_ANNOTATIONS_SQL).use { ps ->
-            ps.setBoolean(1, annotations.participantNotes != null)
-            ps.setString(2, notes)
-            ps.setBoolean(3, annotations.participantTags != null)
-            ps.setArray(4, connection.createArrayOf("text", tags))
-            ps.setObject(5, studyId)
-            ps.setString(6, participantId)
+            ps.setBoolean(1, annotations.participantTags != null)
+            ps.setArray(2, connection.createArrayOf("text", tags))
+            ps.setObject(3, studyId)
+            ps.setString(4, participantId)
             ps.executeUpdate()
         }
     }

@@ -352,17 +352,14 @@ class PolymorphicSerializationTest {
             interactionType = "Move to Foreground",
             timestamp = OffsetDateTime.now(ZoneOffset.UTC),
             timezone = "America/Chicago",
-            user = "user1",
             applicationLabel = "Example",
-            activityClass = "com.example.MainActivity",
             timezoneProvenance = "observed_change_log",
         )
         val json = mapper.writeValueAsString(event as ChronicleSample)
         assertTrue("Must include class marker", json.contains("ChronicleUsageEvent"))
         val deserialized: ChronicleSample = mapper.readValue(json)
         assertTrue(deserialized is ChronicleUsageEvent)
-        assertEquals(event.activityClass, (deserialized as ChronicleUsageEvent).activityClass)
-        assertEquals(event.timezoneProvenance, deserialized.timezoneProvenance)
+        assertEquals(event.timezoneProvenance, (deserialized as ChronicleUsageEvent).timezoneProvenance)
     }
 
     @Test

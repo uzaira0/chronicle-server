@@ -6,5 +6,9 @@
   {"path":"/chronicle/v3/notification/{studyId}/principal/{principalId}/phone-numbers/+15555550100","methods":["PUT"]},
   {"path":"/chronicle/v3/notification/{studyId}/principal/{principalId}/phone-numbers/+15555550100/verify","methods":["GET","POST"]},
   {"path":"/chronicle/v3/notification/{studyId}/principal/{principalId}/notifications","methods":["GET","PUT"]},
-  {"path":"/chronicle/v3/notification/{studyId}/principal/{principalId}/notifications/PASSIVE_DATA_COLLECTION_COMPLIANCE","methods":["GET","PUT"]}
+  {"path":"/chronicle/v3/notification/{studyId}/principal/{principalId}/notifications/PASSIVE_DATA_COLLECTION_COMPLIANCE","methods":["GET","PUT"]},
+  {"path":"/chronicle/v3/notification/{studyId}","methods":["POST"]},
+  {"path":"/chronicle/v3/notification/status","methods":["POST"]},
+  {"path":"/chronicle/v3/compliance/notifications","methods":["GET","POST"]},
+  {"path":"/chronicle/compliance/notifications","methods":["GET","POST"]}
 ]

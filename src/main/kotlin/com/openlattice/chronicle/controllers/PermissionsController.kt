@@ -95,7 +95,7 @@ public open class PermissionsController @Inject constructor(
     )
     // reason: boundary catch — any ACL-mutation failure type is audited as failed then rethrown so the audit trail records the attempt
     @Suppress("TooGenericExceptionCaught")
-    override fun updateAcls(@Valid @RequestBody @Size(max = 10_000) req: List<AclData>): OK {
+    override fun updateAcls(@RequestBody @Size(max = 10_000) req: List<@Valid AclData>): OK {
         val requestsByActionType = req.groupBy({ it.action }) { it.acl }
         val singleResourceId = req.singleOrNull()?.acl?.aclKey?.first()
         try {
@@ -164,7 +164,7 @@ public open class PermissionsController @Inject constructor(
         consumes = [MediaType.APPLICATION_JSON_VALUE],
         produces = [MediaType.APPLICATION_JSON_VALUE]
     )
-    override fun getAcl(@Valid @RequestBody aclKey: AclKey): Acl {
+    override fun getAcl(@RequestBody aclKey: AclKey): Acl {
         if (!isAuthorized(Permission.OWNER).test(aclKey)) {
             throw ForbiddenException(
                 "Only owner of securable object " + aclKey +
@@ -188,7 +188,7 @@ public open class PermissionsController @Inject constructor(
         consumes = [MediaType.APPLICATION_JSON_VALUE],
         produces = [MediaType.APPLICATION_JSON_VALUE]
     )
-    override fun getAcls(@Valid @RequestBody aclKeys: Set<AclKey>): Set<Acl> {
+    override fun getAcls(@RequestBody aclKeys: Set<AclKey>): Set<Acl> {
         ensureOwnerAccess(aclKeys)
         val acls = authorizationManager.getAllSecurableObjectPermissions(aclKeys)
         auditService.logWithContext {
@@ -211,7 +211,7 @@ public open class PermissionsController @Inject constructor(
     // layer/parent/path loops share mutable accumulators and must not be split lest the
     // permission-explanation result change
     @Suppress("LongMethod", "NestedBlockDepth")
-    override fun getAclExplanation(@Valid @RequestBody aclKey: AclKey): Collection<AclExplanation> {
+    override fun getAclExplanation(@RequestBody aclKey: AclKey): Collection<AclExplanation> {
         ensureOwnerAccess(aclKey)
         auditService.logWithContext {
             action(AuditEventType.VIEW)

@@ -4,7 +4,7 @@ import com.geekbeast.util.StopWatch
 import com.openlattice.chronicle.collection.AndroidAudioContentEvent
 import com.openlattice.chronicle.storage.ChroniclePostgresTables
 import com.openlattice.chronicle.storage.StorageResolver
-import com.openlattice.chronicle.storage.ParticipantPurgeCutoff
+import com.openlattice.chronicle.storage.PurgeCutoffBatches
 import org.slf4j.LoggerFactory
 import org.slf4j.event.Level
 import com.openlattice.chronicle.postgres.postgresText
@@ -67,7 +67,7 @@ public open class AppAudioContentUploadService(
             level = Level.INFO,
             logger = logger,
         ).use {
-            ParticipantPurgeCutoff.withFullyPermittedBatch(
+            PurgeCutoffBatches.withFullyPermittedBatch(
                 storageResolver.getPlatformStorage(), studyId, participantId, data, { it.timestamp }, "audio_content",
             ) { connection, retained ->
                 connection.prepareStatement(INSERT_APP_AUDIO_CONTENT_SQL).use { ps ->

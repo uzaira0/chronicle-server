@@ -10,18 +10,32 @@ import org.apache.logging.log4j.core.pattern.ConverterKeys;
 import org.apache.logging.log4j.core.pattern.LogEventPatternConverter;
 import org.apache.logging.log4j.core.pattern.PatternConverter;
 
-/** Exception types and call sites without exception messages or bound values. */
+/**
+ * Exception types and call sites without exception messages or bound values. {@code %safeEx{class}} writes only the
+ * class name of the logged exception.
+ */
 @Plugin(name = "SafeExceptionConverter", category = PatternConverter.CATEGORY)
 @ConverterKeys({"safeEx"})
 public final class SafeExceptionConverter extends LogEventPatternConverter {
-    private SafeExceptionConverter() { super("SafeException", "throwable"); }
+    private final boolean classOnly;
 
-    public static SafeExceptionConverter newInstance(String[] options) { return new SafeExceptionConverter(); }
+    private SafeExceptionConverter(boolean classOnly) {
+        super("SafeException", "throwable");
+        this.classOnly = classOnly;
+    }
+
+    public static SafeExceptionConverter newInstance(String[] options) {
+        return new SafeExceptionConverter(options != null && options.length > 0 && "class".equals(options[0]));
+    }
 
     @Override public boolean handlesThrowable() { return true; }
 
     @Override public void format(LogEvent event, StringBuilder output) {
         if (event.getThrown() == null) {
+            return;
+        }
+        if (classOnly) {
+            output.append(event.getThrown().getClass().getName());
             return;
         }
         var pending = new ArrayDeque<Throwable>();

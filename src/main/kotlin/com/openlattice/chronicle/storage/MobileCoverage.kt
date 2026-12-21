@@ -6,6 +6,7 @@ import org.springframework.web.context.request.RequestContextHolder
 import org.springframework.web.context.request.ServletRequestAttributes
 import java.sql.Connection
 import java.sql.SQLException
+import java.sql.Statement
 
 internal data class MobileCoverage(
     val systemId: String,
@@ -40,20 +41,23 @@ internal data class MobileCoverage(
             val request = (RequestContextHolder.getRequestAttributes() as? ServletRequestAttributes)?.request ?: return
             try {
                 connection.createStatement().use { statement ->
-                    // Published V17 installations have no coverage function.
-                    val sensorStorage = statement.executeQuery(if (upload) COVERAGE else STATUS).use {
-                        if (!it.next() || !it.getBoolean(1)) return
-                        !upload && it.getBoolean(2)
-                    }
-                    statement.executeQuery("SELECT * FROM public.chronicle_coverage()").use {
-                        if (!it.next()) return
-                        val mark = MobileCoverage(it.getString("system_identifier"), it.getString("timeline"),
-                            if (upload) it.getString("current_lsn") else null, it.getString("backed_up_through"), sensorStorage)
-                        request.setAttribute(attribute, mark)
-                    }
+                    readMark(statement, upload)?.let { request.setAttribute(attribute, it) }
                 }
             } catch (failure: SQLException) {
                 logger.warn("Mobile backup coverage unavailable (SQL state {})", failure.sqlState)
+            }
+        }
+
+        private fun readMark(statement: Statement, upload: Boolean): MobileCoverage? {
+            // Published V17 installations have no coverage function.
+            val sensorStorage = statement.executeQuery(if (upload) COVERAGE else STATUS).use {
+                if (!it.next() || !it.getBoolean(1)) return null
+                !upload && it.getBoolean(2)
+            }
+            return statement.executeQuery("SELECT * FROM public.chronicle_coverage()").use {
+                if (!it.next()) return null
+                MobileCoverage(it.getString("system_identifier"), it.getString("timeline"),
+                    if (upload) it.getString("current_lsn") else null, it.getString("backed_up_through"), sensorStorage)
             }
         }
     }

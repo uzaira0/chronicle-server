@@ -137,7 +137,8 @@ class MobileCoverageTest {
     fun operationalRoutesPublishTheCommittedMark() {
         PinnedPlatformConnection.committing(pool, connection) { MobileCoverage.afterUpload(pool) }
         listOf("reportCollectionAcknowledgmentV4", "reportCollectionAcknowledgmentIosV4",
-            "reportAndroidSensorAvailabilityV4", "uploadDiagnosticsV4", "uploadAndroidReleaseDiagnosticsV4", "uploadIosDiagnosticsV4", "uploadAndroidSensorBurstsV4").forEach { name ->
+            "reportAndroidSensorAvailabilityV4", "uploadDiagnosticsV4", "uploadAndroidReleaseDiagnosticsV4",
+            "uploadIosDiagnosticsV4", "uploadAndroidSensorBurstsV4").forEach { name ->
             assertEquals(name, "0/123ABC", headers(route = name).getHeader("X-Chronicle-Accepted-LSN"))
         }
     }

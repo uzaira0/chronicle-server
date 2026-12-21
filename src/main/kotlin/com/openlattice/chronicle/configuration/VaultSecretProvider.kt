@@ -19,7 +19,6 @@ import java.net.URI
  *   database  -> password, user
  *   jwt       -> secret
  *   hazelcast -> server-password, client-password
- *   twilio    -> sid, token, from-phone
  *   crowdsec  -> bouncer-api-key
  *   grafana   -> admin-password
  *
@@ -34,7 +33,6 @@ public open class VaultSecretProvider(private val config: VaultConfiguration) {
         private const val DATABASE_PATH = "database"
         private const val JWT_PATH = "jwt"
         private const val HAZELCAST_PATH = "hazelcast"
-        private const val TWILIO_PATH = "twilio"
         private const val CROWDSEC_PATH = "crowdsec"
         private const val GRAFANA_PATH = "grafana"
     }
@@ -122,11 +120,6 @@ public open class VaultSecretProvider(private val config: VaultConfiguration) {
     // ── Hazelcast secrets ────────────────────────────────────────────────────
     public fun getHazelcastServerPassword(): String? = getSecret(HAZELCAST_PATH, "server-password")
     public fun getHazelcastClientPassword(): String? = getSecret(HAZELCAST_PATH, "client-password")
-
-    // ── Twilio secrets ───────────────────────────────────────────────────────
-    public fun getTwilioSid(): String? = getSecret(TWILIO_PATH, "sid")
-    public fun getTwilioToken(): String? = getSecret(TWILIO_PATH, "token")
-    public fun getTwilioFromPhone(): String? = getSecret(TWILIO_PATH, "from-phone")
 
     // ── CrowdSec secrets ─────────────────────────────────────────────────────
     public fun getCrowdsecBouncerApiKey(): String? = getSecret(CROWDSEC_PATH, "bouncer-api-key")

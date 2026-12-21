@@ -711,6 +711,13 @@
           "type": "string",
           "format": "date-time",
           "nullable": true
+        },
+        "participantLimit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000,
+          "nullable": true,
+          "description": "The most participants the study enrolls; null (the default) is unlimited. At the limit enrollment is refused with participant-limit-reached."
         }
       }
     },
@@ -932,6 +939,48 @@
               }
             }
           ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/components/schemas/CollectionModeSetting"
+            },
+            {
+              "type": "object",
+              "required": [
+                "@class"
+              ],
+              "properties": {
+                "@class": {
+                  "type": "string",
+                  "enum": [
+                    "com.openlattice.chronicle.study.CollectionModeSetting"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/components/schemas/SilenceFormSetting"
+            },
+            {
+              "type": "object",
+              "required": [
+                "@class"
+              ],
+              "properties": {
+                "@class": {
+                  "type": "string",
+                  "enum": [
+                    "com.openlattice.chronicle.study.SilenceFormSetting"
+                  ]
+                }
+              }
+            }
+          ]
         }
       ],
       "discriminator": {
@@ -943,7 +992,9 @@
           "com.openlattice.chronicle.survey.SurveySettings": "#/components/schemas/SurveySettings",
           "com.openlattice.chronicle.study.StudyParticipantPolicy": "#/components/schemas/StudyParticipantPolicy",
           "com.openlattice.chronicle.study.StudyWithdrawalSetting": "#/components/schemas/StudyWithdrawalSetting",
-          "com.openlattice.chronicle.study.AppUsageSurveySetting": "#/components/schemas/AppUsageSurveySetting"
+          "com.openlattice.chronicle.study.AppUsageSurveySetting": "#/components/schemas/AppUsageSurveySetting",
+          "com.openlattice.chronicle.study.CollectionModeSetting": "#/components/schemas/CollectionModeSetting",
+          "com.openlattice.chronicle.study.SilenceFormSetting": "#/components/schemas/SilenceFormSetting"
         }
       }
     },
@@ -1015,6 +1066,51 @@
         }
       }
     },
+    "CollectionModeSetting": {
+      "type": "object",
+      "description": "The CollectionMode study setting - the preset the study started from and the Original Chronicle switch, which turns off every data type Chronicle added since previous Chronicle (Chronicle Diagnostics included). Changeable until the first participant enrolls, then fixed.",
+      "properties": {
+        "@class": {
+          "type": "string",
+          "enum": [
+            "com.openlattice.chronicle.study.CollectionModeSetting"
+          ]
+        },
+        "preset": {
+          "$ref": "#/components/schemas/CollectionPreset"
+        },
+        "originalChronicle": {
+          "type": "boolean",
+          "default": false,
+          "description": "True exactly in the ORIGINAL_CHRONICLE preset."
+        }
+      }
+    },
+    "CollectionPreset": {
+      "type": "string",
+      "enum": [
+        "EIGHT_TYPES",
+        "ORIGINAL_CHRONICLE"
+      ]
+    },
+    "SilenceFormSetting": {
+      "type": "object",
+      "description": "How long a phone may send nothing before the app asks the participant why; null turns the form off.",
+      "properties": {
+        "@class": {
+          "type": "string",
+          "enum": [
+            "com.openlattice.chronicle.study.SilenceFormSetting"
+          ]
+        },
+        "silentAfterHours": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2160,
+          "nullable": true
+        }
+      }
+    },
     "CollectionPlatform": {
       "type": "string",
       "description": "The platform whose app collects a collection source.",
@@ -1049,7 +1145,6 @@
         "android_device_lifecycle",
         "android_user_identification",
         "android_upload_diagnostics",
-        "android_sensor_availability",
         "android_questionnaire",
         "android_battery",
         "android_sensor_accelerometer",
@@ -1074,6 +1169,7 @@
         "android_connectivity",
         "android_app_network_usage",
         "android_device_settings",
+        "android_notifications",
         "android_app_inventory",
         "android_accessibility_content",
         "android_location",
@@ -1093,6 +1189,7 @@
         "ios_network_path",
         "ios_sound_classification",
         "ios_user_identification",
+        "ios_chronicle_diagnostics",
         "ios_healthkit"
       ]
     },
@@ -1426,6 +1523,17 @@
           "additionalProperties": {
             "$ref": "#/components/schemas/AndroidSourceSetting"
           }
+        },
+        "silentAfterHours": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2160,
+          "description": "The study's SilenceForm length (SilenceFormSetting.silentAfterHours). After sending nothing for this many hours the phone shows the silence form and sends the answer to POST /chronicle/v4/study/{studyId}/participant/{participantId}/silence-form. Absent when the study does not use the form; the enrollment manifest never carries it."
+        },
+        "originalChronicle": {
+          "type": "boolean",
+          "default": false,
+          "description": "The study's Original Chronicle switch (CollectionModeSetting.originalChronicle). When true the phone collects exactly as previous Chronicle: every usage-log type 0-31 goes to App Usage, App Usage rows carry no serviceClass and no standbyBucket, and every type new since previous Chronicle is off in sources. Fixed once the first participant enrolls; the enrollment manifest carries it."
         }
       }
     },
@@ -1460,6 +1568,17 @@
           "additionalProperties": {
             "$ref": "#/components/schemas/IosSourceSetting"
           }
+        },
+        "silentAfterHours": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2160,
+          "description": "The study's SilenceForm length (SilenceFormSetting.silentAfterHours). After sending nothing for this many hours the phone shows the silence form and sends the answer to POST /chronicle/v4/study/{studyId}/participant/{participantId}/silence-form. Absent when the study does not use the form; the enrollment manifest never carries it."
+        },
+        "originalChronicle": {
+          "type": "boolean",
+          "default": false,
+          "description": "The study's Original Chronicle switch (CollectionModeSetting.originalChronicle). When true every type new since previous Chronicle is off in sources (Chronicle Diagnostics included) and Screen Time sends no selection rows. Fixed once the first participant enrolls; the enrollment manifest carries it."
         }
       }
     },
@@ -1937,13 +2056,6 @@
         },
         "participationStatus": {
           "$ref": "#/components/schemas/ParticipationStatus"
-        },
-        "participantNotes": {
-          "type": "string",
-          "maxLength": 50000,
-          "nullable": true,
-          "x-maxLengthUtf16": 50000,
-          "description": "Application length bounds (x-minLengthUtf16/x-maxLengthUtf16) count UTF-16 code units; standard minLength/maxLength count Unicode code points."
         },
         "participantTags": {
           "type": "array",
@@ -2505,6 +2617,11 @@
           "deprecated": true,
           "description": "Legacy Android field retained for wire compatibility; local hosting does not use FCM. Application length bounds (x-minLengthUtf16/x-maxLengthUtf16) count UTF-16 code units; standard minLength/maxLength count Unicode code points.",
           "x-maxLengthUtf16": 500
+        },
+        "sharedDevice": {
+          "type": "boolean",
+          "nullable": true,
+          "description": "The participant's answer at enrollment to whether anyone else uses this phone; left out when the device record was not made by enrollment."
         }
       }
     },
@@ -2563,6 +2680,11 @@
           "maxLength": 500,
           "x-maxLengthUtf16": 500,
           "description": "Application length bounds (x-minLengthUtf16/x-maxLengthUtf16) count UTF-16 code units; standard minLength/maxLength count Unicode code points."
+        },
+        "sharedDevice": {
+          "type": "boolean",
+          "nullable": true,
+          "description": "The participant's answer at enrollment to whether anyone else uses this phone; left out when the device record was not made by enrollment."
         }
       }
     },
@@ -2581,7 +2703,6 @@
         "interactionType",
         "timestamp",
         "timezone",
-        "user",
         "applicationLabel",
         "clientEventId",
         "usageIdentityVersion",
@@ -2613,15 +2734,8 @@
           "maxLength": 100,
           "x-maxLengthUtf16": 100
         },
-        "user": {
-          "type": "string"
-        },
         "applicationLabel": {
           "type": "string"
-        },
-        "activityClass": {
-          "type": "string",
-          "nullable": true
         },
         "clientEventId": {
           "type": "string",
@@ -2647,6 +2761,342 @@
             null
           ],
           "description": "How the device determined the nonempty time zone. Older uploads omit this field."
+        },
+        "serviceClass": {
+          "type": "string",
+          "nullable": true,
+          "maxLength": 1024,
+          "description": "The foreground service class on types 19 and 20; absent on every other type and under the Original Chronicle switch."
+        },
+        "standbyBucket": {
+          "type": "integer",
+          "nullable": true,
+          "description": "The app's standby bucket on type 11 (UsageEvents.Event.getAppStandbyBucket); absent on every other type."
+        }
+      }
+    },
+    "AndroidSystemEvent": {
+      "type": "object",
+      "description": "One System Events row (android_device_lifecycle). Usage-log rows (types 15-18 and 26-29) carry their usage identity (id is the clientEventId, usageIdentityVersion 2, uncertainReread). Chronicle's own rows are package android with a 0x10000 code: 65584 Low Memory, 65600 User Background, 65601 User Foreground, 65602 Work Profile Available, 65603 Work Profile Unavailable, 65616 Clock Set Manually, 65632 Doze Entered, 65633 Doze Exited, 65648 Android Updated; each sets only the detail fields of its code.",
+      "required": [
+        "id",
+        "eventType",
+        "interactionType",
+        "appPackageName",
+        "timestamp",
+        "timezone"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "eventType": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "interactionType": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "appPackageName": {
+          "type": "string",
+          "maxLength": 255
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "timezone": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "x-maxLengthUtf16": 100
+        },
+        "timezoneProvenance": {
+          "type": "string",
+          "nullable": true,
+          "enum": [
+            "observed_change_log",
+            "reported_at_read",
+            null
+          ],
+          "description": "How the device determined the nonempty time zone."
+        },
+        "usageIdentityVersion": {
+          "type": "integer",
+          "enum": [
+            2,
+            null
+          ],
+          "nullable": true,
+          "description": "Version of the durable occurrence ID assigned at capture; 2 on usage-log rows, null on Chronicle's own rows."
+        },
+        "uncertainReread": {
+          "type": "boolean",
+          "nullable": true,
+          "description": "Usage-log rows only - a version 2 observation whose overlap with previously collected history could not be resolved; null on Chronicle's own rows."
+        },
+        "androidVersion": {
+          "type": "string",
+          "nullable": true,
+          "maxLength": 64
+        },
+        "androidSdk": {
+          "type": "integer",
+          "nullable": true
+        },
+        "androidBuild": {
+          "type": "string",
+          "nullable": true,
+          "maxLength": 128
+        },
+        "securityPatch": {
+          "type": "string",
+          "nullable": true,
+          "maxLength": 32
+        },
+        "previousAndroidVersion": {
+          "type": "string",
+          "nullable": true,
+          "maxLength": 64
+        },
+        "clockShiftMillis": {
+          "type": "integer",
+          "format": "int64",
+          "nullable": true,
+          "description": "CLOCK_SET_MANUALLY only - the shift of the wall clock in milliseconds (ms), new epoch time minus the epoch time the device would have shown without the change; negative when set back."
+        },
+        "memoryTrimLevel": {
+          "type": "integer",
+          "nullable": true
+        }
+      }
+    },
+    "AndroidInAppSection": {
+      "type": "object",
+      "description": "One In-App Sections row (android_usage_events_activity_class): the activity class of the App Usage row with the same clientEventId (type 1, 2 or 23), written only while In-App Sections is on. Never screen content.",
+      "required": [
+        "clientEventId",
+        "appPackageName",
+        "eventType",
+        "timestamp",
+        "timezone",
+        "activityClass"
+      ],
+      "properties": {
+        "clientEventId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "appPackageName": {
+          "type": "string",
+          "maxLength": 255
+        },
+        "eventType": {
+          "type": "integer",
+          "enum": [
+            1,
+            2,
+            23
+          ]
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "timezone": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "x-maxLengthUtf16": 100
+        },
+        "activityClass": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        }
+      }
+    },
+    "AndroidSharedDeviceUseAnswer": {
+      "type": "object",
+      "description": "One Shared Device Use row (android_user_identification): an answered prompt and the span of usage it labels, from appliesFrom (the answer) until appliesUntil (the end of that screen session). Unanswered prompts have no row here; Chronicle Diagnostics records each prompt's outcome.",
+      "required": [
+        "id",
+        "promptedAt",
+        "answeredAt",
+        "answer",
+        "appliesFrom",
+        "appliesUntil",
+        "timezone"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "promptedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "answeredAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "answer": {
+          "$ref": "#/components/schemas/SharedDeviceUseAnswer"
+        },
+        "appliesFrom": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "appliesUntil": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "timezone": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "x-maxLengthUtf16": 100
+        }
+      }
+    },
+    "AndroidNotificationEntry": {
+      "type": "object",
+      "description": "One Notifications row (android_notifications): usage-log type 10 (Notification Seen) or 12 (Notification Interruption), with package and time only.",
+      "required": [
+        "clientEventId",
+        "appPackageName",
+        "applicationLabel",
+        "interactionType",
+        "eventType",
+        "timestamp",
+        "timezone",
+        "usageIdentityVersion",
+        "uncertainReread"
+      ],
+      "properties": {
+        "clientEventId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "appPackageName": {
+          "type": "string",
+          "maxLength": 255
+        },
+        "applicationLabel": {
+          "type": "string"
+        },
+        "interactionType": {
+          "type": "string",
+          "enum": [
+            "Notification Seen",
+            "Notification Interruption"
+          ]
+        },
+        "eventType": {
+          "type": "integer",
+          "enum": [
+            10,
+            12
+          ]
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "timezone": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "x-maxLengthUtf16": 100
+        },
+        "timezoneProvenance": {
+          "type": "string",
+          "nullable": true,
+          "enum": [
+            "observed_change_log",
+            "reported_at_read",
+            null
+          ],
+          "description": "How the device determined the nonempty time zone."
+        },
+        "usageIdentityVersion": {
+          "type": "integer",
+          "enum": [
+            2
+          ],
+          "description": "Version of the durable occurrence ID assigned at capture."
+        },
+        "uncertainReread": {
+          "type": "boolean",
+          "description": "A version 2 observation whose overlap with previously collected history could not be resolved."
+        }
+      }
+    },
+    "SharedDeviceUseAnswer": {
+      "type": "string",
+      "description": "The two answers to the immediate Shared Device Use prompt. Both phones store the exact English strings in every language (ontology SharedDeviceUseAnswer).",
+      "enum": [
+        "Study Participant",
+        "Someone Else"
+      ]
+    },
+    "DeviceSharingAnswer": {
+      "type": "object",
+      "description": "The participant's answer to whether anyone else uses the phone, sent again whenever they change it. The server keeps every answer with its time (DeviceSharing and ParticipantHistory downloads).",
+      "required": [
+        "sharedDevice",
+        "answeredAt"
+      ],
+      "properties": {
+        "sharedDevice": {
+          "type": "boolean"
+        },
+        "answeredAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "SilenceFormAnswer": {
+      "type": "object",
+      "description": "One answer to the optional silence form the app shows after the study's silence length.",
+      "required": [
+        "formId",
+        "silentSince",
+        "answeredAt",
+        "reason"
+      ],
+      "properties": {
+        "formId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "silentSince": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "answeredAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "reason": {
+          "type": "string",
+          "enum": [
+            "PHONE_OFF",
+            "LOST",
+            "BROKEN",
+            "WITH_SOMEONE_ELSE",
+            "OTHER"
+          ]
+        },
+        "detail": {
+          "type": "string",
+          "nullable": true,
+          "maxLength": 500
         }
       }
     },
@@ -2795,6 +3245,18 @@
             "UNSPECIFIED_FAILURE",
             "COLD"
           ]
+        },
+        "trigger": {
+          "type": "string",
+          "enum": [
+            "SAMPLE",
+            "POWER_CONNECTED",
+            "POWER_DISCONNECTED",
+            "BATTERY_LOW",
+            "BATTERY_OKAY"
+          ],
+          "default": "SAMPLE",
+          "description": "The scheduled sample or a change timed at the change."
         }
       }
     },
@@ -3229,13 +3691,12 @@
     },
     "IosUserIdentificationPrompt": {
       "type": "object",
-      "description": "One ios_user_identification row: the in-app question of who is using the phone. answeredAt is null exactly when answer is no_answer; thresholdMinutes is set exactly when trigger is device_activity_threshold (DeviceActivityMonitor eventDidReachThreshold).",
+      "description": "One ios_user_identification row (Shared Device Use): the in-app question of who is using the phone. answer and answeredAt are null exactly when the prompt went unanswered; thresholdMinutes is set exactly when trigger is device_activity_threshold (DeviceActivityMonitor eventDidReachThreshold).",
       "required": [
         "recordId",
         "recordedAt",
         "zone",
         "promptedAt",
-        "answer",
         "trigger"
       ],
       "properties": {
@@ -3272,14 +3733,14 @@
           "type": "string",
           "format": "date-time",
           "nullable": true,
-          "description": "Captured phone wall time. This may precede promptedAt after a clock correction. Omitted exactly for no_answer."
+          "description": "Captured phone wall time. This may precede promptedAt after a clock correction. Null exactly when the prompt went unanswered."
         },
         "answer": {
-          "type": "string",
-          "enum": [
-            "participant",
-            "someone_else",
-            "no_answer"
+          "nullable": true,
+          "allOf": [
+            {
+              "$ref": "#/components/schemas/SharedDeviceUseAnswer"
+            }
           ]
         },
         "trigger": {
@@ -4048,7 +4509,8 @@
             "AVAILABLE",
             "LOST",
             "CHANGED",
-            "SNAPSHOT"
+            "SNAPSHOT",
+            "AIRPLANE_MODE_CHANGED"
           ]
         },
         "transport": {
@@ -4076,6 +4538,11 @@
           "type": "boolean",
           "nullable": true,
           "description": "Whether the active network has validated internet; when known."
+        },
+        "airplaneMode": {
+          "type": "boolean",
+          "nullable": true,
+          "description": "Whether airplane mode is on; required on AIRPLANE_MODE_CHANGED rows."
         }
       }
     },
@@ -4290,7 +4757,7 @@
         },
         "issueCode": {
           "type": "string",
-          "pattern": "^(UPLOAD_FAILURE|SAMPLE_QUARANTINED|COLLECTION_PAUSED_STORAGE|LOCAL_WRITE_FAILED|APP_CRASH|APP_ANR|USAGE_HISTORY_EXPIRED)$"
+          "pattern": "^(UPLOAD_FAILURE|SAMPLE_QUARANTINED|COLLECTION_PAUSED_STORAGE|LOCAL_WRITE_FAILED|APP_CRASH|APP_ANR|USAGE_HISTORY_EXPIRED|PROCESS_EXIT|SCREEN_TIME_ACCESS_WITHDRAWN|SCREEN_TIME_ACCESS_RESTORED|SCREEN_TIME_READ|BACKGROUND_REFRESH_CHANGED|LOW_POWER_MODE_CHANGED|CLOCK_CHANGED|TIME_ZONE_CHANGED|CHRONICLE_UPDATED|IOS_UPDATED)$"
         },
         "count": {
           "type": "integer",
@@ -4310,6 +4777,73 @@
           "minimum": 100,
           "maximum": 599,
           "nullable": true
+        },
+        "exitReason": {
+          "type": "string",
+          "nullable": true,
+          "maxLength": 128,
+          "description": "PROCESS_EXIT only - one MetricKit MXAppExitMetric reason, counted over the interval."
+        },
+        "readOutcome": {
+          "type": "string",
+          "nullable": true,
+          "enum": [
+            "READ",
+            "NO_NEW_HOURS",
+            "ACCESS_DENIED",
+            "FAILED",
+            null
+          ]
+        },
+        "readTrigger": {
+          "type": "string",
+          "nullable": true,
+          "enum": [
+            "SHORTCUTS",
+            "APP_OPEN",
+            "MANUAL_UPLOAD",
+            "BACKGROUND_JOB",
+            null
+          ]
+        },
+        "hoursRead": {
+          "type": "integer",
+          "minimum": 0,
+          "nullable": true,
+          "description": "SCREEN_TIME_READ only, with readOutcome and readTrigger."
+        },
+        "enabled": {
+          "type": "boolean",
+          "nullable": true,
+          "description": "BACKGROUND_REFRESH_CHANGED and LOW_POWER_MODE_CHANGED only - the new state."
+        },
+        "versionBefore": {
+          "type": "string",
+          "nullable": true,
+          "maxLength": 128
+        },
+        "versionAfter": {
+          "type": "string",
+          "nullable": true,
+          "maxLength": 128,
+          "description": "CHRONICLE_UPDATED and IOS_UPDATED only."
+        },
+        "clockShiftSeconds": {
+          "type": "integer",
+          "format": "int64",
+          "nullable": true,
+          "description": "CLOCK_CHANGED only."
+        },
+        "timeZoneBefore": {
+          "type": "string",
+          "nullable": true,
+          "maxLength": 128
+        },
+        "timeZoneAfter": {
+          "type": "string",
+          "nullable": true,
+          "maxLength": 128,
+          "description": "TIME_ZONE_CHANGED only."
         }
       }
     },
@@ -4389,7 +4923,8 @@
             "CONNECTIVITY",
             "APP_NETWORK",
             "DEVICE_SETTINGS",
-            "LOCAL_STORE"
+            "LOCAL_STORE",
+            "SHARED_DEVICE_USE"
           ]
         },
         "issueCode": {
@@ -4426,6 +4961,12 @@
             "COLLECTION_PAUSED_STORAGE",
             "COLLECTION_ACCESS_MISSING",
             "USAGE_HISTORY_EXPIRED",
+            "PROCESS_EXIT",
+            "CHRONICLE_UPDATED",
+            "USAGE_LOG_READ",
+            "CHRONICLE_STANDBY_BUCKET",
+            "CHRONICLE_BACKGROUND_RESTRICTION",
+            "SHARED_DEVICE_PROMPT",
             "UNRECOGNIZED_ISSUE"
           ]
         },
@@ -4453,7 +4994,73 @@
           "nullable": true
         },
         "captureHoldReason": {
-          "$ref": "#/components/schemas/AndroidCaptureHoldReason"
+          "nullable": true,
+          "allOf": [
+            {
+              "$ref": "#/components/schemas/AndroidCaptureHoldReason"
+            }
+          ],
+          "description": "SAMPLE_QUARANTINED only - why the phone withheld the capture."
+        },
+        "exitReason": {
+          "type": "string",
+          "nullable": true,
+          "maxLength": 128,
+          "description": "PROCESS_EXIT only - the ApplicationExitInfo reason name."
+        },
+        "appVersionBefore": {
+          "type": "string",
+          "nullable": true,
+          "maxLength": 64
+        },
+        "appVersionAfter": {
+          "type": "string",
+          "nullable": true,
+          "maxLength": 64,
+          "description": "CHRONICLE_UPDATED only."
+        },
+        "readWindowStart": {
+          "type": "string",
+          "format": "date-time",
+          "nullable": true
+        },
+        "readWindowEnd": {
+          "type": "string",
+          "format": "date-time",
+          "nullable": true
+        },
+        "rowsReturned": {
+          "type": "integer",
+          "minimum": 0,
+          "nullable": true,
+          "description": "USAGE_LOG_READ only, with readWindowStart and readWindowEnd."
+        },
+        "standbyBucket": {
+          "type": "integer",
+          "nullable": true,
+          "description": "CHRONICLE_STANDBY_BUCKET only - Chronicle's own standby bucket."
+        },
+        "backgroundRestricted": {
+          "type": "boolean",
+          "nullable": true,
+          "description": "CHRONICLE_BACKGROUND_RESTRICTION only."
+        },
+        "promptId": {
+          "type": "string",
+          "nullable": true,
+          "maxLength": 128
+        },
+        "promptOutcome": {
+          "type": "string",
+          "nullable": true,
+          "enum": [
+            "SHOWN",
+            "ANSWERED",
+            "DISMISSED",
+            "UNANSWERED",
+            null
+          ],
+          "description": "SHARED_DEVICE_PROMPT only, with promptId."
         }
       }
     },
@@ -4612,6 +5219,97 @@
             "UNKNOWN"
           ],
           "description": "Ringer mode (normal / vibrate / silent), from AudioManager; when known."
+        },
+        "trigger": {
+          "type": "string",
+          "enum": [
+            "SNAPSHOT",
+            "BATTERY_SAVER_ON",
+            "BATTERY_SAVER_OFF",
+            "CONFIGURATION_CHANGE"
+          ],
+          "default": "SNAPSHOT",
+          "description": "What produced the row. Battery Saver changes are timed at the change; CONFIGURATION_CHANGE rows come from usage-log type 5 and their id is that entry's clientEventId."
+        },
+        "configurationChanges": {
+          "type": "array",
+          "nullable": true,
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "description": "CONFIGURATION_CHANGE only - the android.content.res.Configuration fields that differ from the previous configuration."
+        },
+        "screenTimeoutMillis": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 0,
+          "nullable": true,
+          "description": "Auto-lock duration in milliseconds (ms) (Settings.System.SCREEN_OFF_TIMEOUT)."
+        },
+        "stayAwakeWhileCharging": {
+          "type": "boolean",
+          "nullable": true
+        },
+        "autoTime": {
+          "type": "boolean",
+          "nullable": true
+        },
+        "autoTimeZone": {
+          "type": "boolean",
+          "nullable": true
+        },
+        "screenLockSet": {
+          "type": "boolean",
+          "nullable": true,
+          "description": "KeyguardManager.isDeviceSecure."
+        },
+        "chronicleBatteryOptimized": {
+          "type": "boolean",
+          "nullable": true,
+          "description": "Whether Android optimizes Chronicle's battery use (not isIgnoringBatteryOptimizations)."
+        },
+        "dataSaverEnabled": {
+          "type": "boolean",
+          "nullable": true
+        },
+        "homeScreenApp": {
+          "type": "string",
+          "nullable": true,
+          "maxLength": 255,
+          "description": "Package of the default home screen app."
+        },
+        "screenWidthPixels": {
+          "type": "integer",
+          "minimum": 1,
+          "nullable": true
+        },
+        "screenHeightPixels": {
+          "type": "integer",
+          "minimum": 1,
+          "nullable": true
+        },
+        "screenDensityDpi": {
+          "type": "integer",
+          "minimum": 1,
+          "nullable": true
+        },
+        "screenXdpi": {
+          "type": "number",
+          "format": "float",
+          "nullable": true
+        },
+        "screenYdpi": {
+          "type": "number",
+          "format": "float",
+          "nullable": true
+        },
+        "displayRotation": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3,
+          "nullable": true
         }
       }
     },
@@ -4630,40 +5328,6 @@
         "randomDeviceId": {
           "type": "string"
         },
-        "screenWidthPixels": {
-          "type": "integer",
-          "nullable": true,
-          "description": "Display width in pixels at report time; null if unavailable."
-        },
-        "screenHeightPixels": {
-          "type": "integer",
-          "nullable": true,
-          "description": "Display height in pixels at report time; null if unavailable."
-        },
-        "screenDensityDpi": {
-          "type": "integer",
-          "nullable": true,
-          "description": "Display density in DPI at report time; null if unavailable."
-        },
-        "displayRotation": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 3,
-          "nullable": true,
-          "description": "Display rotation as a Surface.ROTATION_* ordinal (0..3); null if unavailable."
-        },
-        "screenXdpi": {
-          "type": "number",
-          "format": "float",
-          "nullable": true,
-          "description": "Exact physical pixels per inch along the screen's X axis (DisplayMetrics.xdpi), unlike the screenDensityDpi bucket; screenWidthPixels / screenXdpi is the physical width in inches. Null if unavailable or sent by an app that predates it."
-        },
-        "screenYdpi": {
-          "type": "number",
-          "format": "float",
-          "nullable": true,
-          "description": "Exact physical pixels per inch along the screen's Y axis (DisplayMetrics.ydpi); screenHeightPixels / screenYdpi is the physical height in inches. Null if unavailable."
-        },
         "interactionPointerCaptureCapability": {
           "type": "string",
           "enum": [
@@ -4676,7 +5340,7 @@
         "availableSensors": {
           "type": "array",
           "uniqueItems": true,
-          "description": "Every AndroidSensorType the device has, checked whether or not a sensor source is enabled; a type missing here is one the device lacks.",
+          "description": "The app sends this report only while the participant has consented to at least one active hardware sensor source. It lists every AndroidSensorType the device has, including types the study does not collect.",
           "items": {
             "$ref": "#/components/schemas/AndroidSensorType"
           }
@@ -4691,40 +5355,6 @@
     "AndroidDeviceSensorAvailability": {
       "type": "object",
       "properties": {
-        "screenWidthPixels": {
-          "type": "integer",
-          "nullable": true,
-          "description": "Display width in pixels at report time; null if unavailable."
-        },
-        "screenHeightPixels": {
-          "type": "integer",
-          "nullable": true,
-          "description": "Display height in pixels at report time; null if unavailable."
-        },
-        "screenDensityDpi": {
-          "type": "integer",
-          "nullable": true,
-          "description": "Display density in DPI at report time; null if unavailable."
-        },
-        "displayRotation": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 3,
-          "nullable": true,
-          "description": "Display rotation as a Surface.ROTATION_* ordinal (0..3); null if unavailable."
-        },
-        "screenXdpi": {
-          "type": "number",
-          "format": "float",
-          "nullable": true,
-          "description": "Exact physical pixels per inch along the screen's X axis (DisplayMetrics.xdpi), unlike the screenDensityDpi bucket; screenWidthPixels / screenXdpi is the physical width in inches. Null if unavailable or sent by an app that predates it."
-        },
-        "screenYdpi": {
-          "type": "number",
-          "format": "float",
-          "nullable": true,
-          "description": "Exact physical pixels per inch along the screen's Y axis (DisplayMetrics.ydpi); screenHeightPixels / screenYdpi is the physical height in inches. Null if unavailable."
-        },
         "interactionPointerCaptureCapability": {
           "type": "string",
           "enum": [
@@ -4737,7 +5367,7 @@
         "availableSensors": {
           "type": "array",
           "uniqueItems": true,
-          "description": "Every AndroidSensorType the device has, checked whether or not a sensor source is enabled; a type missing here is one the device lacks.",
+          "description": "The app sends this report only while the participant has consented to at least one active hardware sensor source. It lists every AndroidSensorType the device has, including types the study does not collect.",
           "items": {
             "$ref": "#/components/schemas/AndroidSensorType"
           }
@@ -4779,7 +5409,7 @@
     "ScreenTimeUsageRecord": {
       "type": "object",
       "additionalProperties": false,
-      "description": "One DeviceActivity App & Web Usage total over one observation window. An `application` record names the app (`appName` or `bundleIdentifier`) and no `webDomain`; a `webDomain` record has a non-null `webDomain` (including an empty string supplied by Apple) and neither app label; for both, category labels are independent of row kind. Record schema 2 adds a `deviceHour` record (the whole phone's hour: no labels, and the only record that may carry `firstPickupAt`, `longestActivityStart`/`longestActivityEnd` (both or neither, end after start) and `pickupsWithoutAppCount`) and a `categoryHour` record (only `categoryName`, non-blank). `screenTimeUpdatedAt` and `deviceModel` may appear on any schema 2 record. The server refuses any other record as a row defect. Send both capture sequence fields together only when the enrolled server advertises support in the X-Chronicle-Screen-Time-Capture-Sequence header on the v4 device status response.",
+      "description": "One DeviceActivity App & Web Usage total over one observation window. An `application` record names the app (`appName` or `bundleIdentifier`) and no `webDomain`; a `webDomain` record has a non-null `webDomain` (including an empty string supplied by Apple) and neither app label; for both, category labels are independent of row kind. Record schema 2 adds a `deviceHour` record (the whole phone's hour: no labels, and the only record that may carry `firstPickupAt`, `longestActivityStart`/`longestActivityEnd` (both or neither, end after start) and `pickupsWithoutAppCount`) and a `categoryHour` record (only `categoryName`, non-blank). A `selection` record (19 Dec) has no labels and carries `selectedAppCount`, `selectedCategoryCount`, `selectedWebDomainCount` and `selectionChangedAt`, with `observationStart` and `observationEnd` equal to `selectionChangedAt` and `durationSeconds` 0; only a selection record carries those four fields. `screenTimeUpdatedAt` and `deviceModel` may appear on any schema 2 record. The server refuses any other record as a row defect. Send both capture sequence fields together only when the enrolled server advertises support in the X-Chronicle-Screen-Time-Capture-Sequence header on the v4 device status response.",
       "required": [
         "id",
         "rowKind",
@@ -4825,7 +5455,8 @@
             "application",
             "webDomain",
             "deviceHour",
-            "categoryHour"
+            "categoryHour",
+            "selection"
           ],
           "maxLength": 64
         },
@@ -4898,6 +5529,28 @@
         "deviceModel": {
           "type": "string",
           "maxLength": 100
+        },
+        "selectedAppCount": {
+          "type": "integer",
+          "minimum": 0,
+          "nullable": true,
+          "description": "selection rows only - how many apps the participant selected for reading."
+        },
+        "selectedCategoryCount": {
+          "type": "integer",
+          "minimum": 0,
+          "nullable": true
+        },
+        "selectedWebDomainCount": {
+          "type": "integer",
+          "minimum": 0,
+          "nullable": true
+        },
+        "selectionChangedAt": {
+          "type": "string",
+          "format": "date-time",
+          "nullable": true,
+          "description": "selection rows only - when the selection changed; observationStart and observationEnd equal it and durationSeconds is 0."
         }
       }
     },
@@ -5155,18 +5808,83 @@
         }
       }
     },
+    "StudyTeamNote": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "A dated note the study team keeps about a participant; it feeds the Study Team Notes download.",
+      "required": [
+        "noteId",
+        "participantId",
+        "refersTo",
+        "note",
+        "writtenBy",
+        "writtenAt"
+      ],
+      "properties": {
+        "noteId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "participantId": {
+          "type": "string"
+        },
+        "refersTo": {
+          "type": "string",
+          "format": "date",
+          "description": "The day the note is about."
+        },
+        "note": {
+          "type": "string"
+        },
+        "writtenBy": {
+          "type": "string",
+          "description": "The id of the study team member who created the note."
+        },
+        "writtenAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "editedBy": {
+          "type": "string",
+          "nullable": true,
+          "description": "The id of the study team member who last edited the note; null until then."
+        },
+        "editedAt": {
+          "type": "string",
+          "format": "date-time",
+          "nullable": true
+        }
+      }
+    },
+    "StudyTeamNoteRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "note",
+        "refersTo"
+      ],
+      "properties": {
+        "note": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20000,
+          "x-minLengthUtf16": 1,
+          "x-maxLengthUtf16": 20000,
+          "description": "Application length bounds (x-minLengthUtf16/x-maxLengthUtf16) count UTF-16 code units; standard minLength/maxLength count Unicode code points."
+        },
+        "refersTo": {
+          "type": "string",
+          "format": "date"
+        }
+      }
+    },
     "ParticipantAnnotations": {
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "participantNotes",
         "participantTags"
       ],
       "properties": {
-        "participantNotes": {
-          "type": "string",
-          "nullable": true
-        },
         "participantTags": {
           "type": "array",
           "nullable": true,
@@ -5179,15 +5897,8 @@
     "ParticipantAnnotationsUpdate": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Omitted fields are unchanged. Null clears notes or tags.",
+      "description": "Omitted fields are unchanged. Null clears the tags. Notes are study team notes (/notes).",
       "properties": {
-        "participantNotes": {
-          "type": "string",
-          "maxLength": 50000,
-          "nullable": true,
-          "x-maxLengthUtf16": 50000,
-          "description": "Application length bounds (x-minLengthUtf16/x-maxLengthUtf16) count UTF-16 code units; standard minLength/maxLength count Unicode code points."
-        },
         "participantTags": {
           "type": "array",
           "maxItems": 1000,
@@ -6113,6 +6824,146 @@
         "occurrenceCount": {
           "type": "string",
           "nullable": true
+        },
+        "device": {
+          "description": "The server-made id of the phone whose upload request the server refused.",
+          "type": "string",
+          "nullable": true
+        },
+        "route": {
+          "description": "Upload route template the server refused, without identifiers.",
+          "type": "string",
+          "nullable": true
+        },
+        "code": {
+          "description": "Why the server refused the whole request.",
+          "type": "string",
+          "nullable": true
+        },
+        "appBuild": {
+          "description": "App build that sent the refused request, as android/<versionCode> or ios/<build>.",
+          "type": "string",
+          "nullable": true
+        },
+        "minServerRelease": {
+          "description": "Oldest server release that app build works with.",
+          "type": "string",
+          "nullable": true
+        },
+        "serverRelease": {
+          "description": "This server's release when it refused the request.",
+          "type": "string",
+          "nullable": true
+        },
+        "errorId": {
+          "description": "Error id of the latest refusal, for the server log.",
+          "type": "string",
+          "nullable": true
+        }
+      }
+    },
+    "UploadRefusalSummary": {
+      "type": "object",
+      "required": [
+        "serverUpdateDevices",
+        "refusedDevices",
+        "refusedUploads",
+        "entries"
+      ],
+      "properties": {
+        "serverRelease": {
+          "description": "This server's release; null when the deployment names none.",
+          "type": "string",
+          "nullable": true
+        },
+        "serverUpdateDevices": {
+          "description": "Devices whose app needs a newer server release than this server's.",
+          "type": "integer",
+          "format": "int32"
+        },
+        "requiredServerRelease": {
+          "description": "Newest server release those apps need.",
+          "type": "string",
+          "nullable": true
+        },
+        "refusedDevices": {
+          "description": "Devices with uploads this server refused as a whole request for another reason.",
+          "type": "integer",
+          "format": "int32"
+        },
+        "refusedUploads": {
+          "description": "Number of those refused uploads, as a decimal string.",
+          "type": "string"
+        },
+        "refusedSince": {
+          "type": "string",
+          "format": "date-time",
+          "nullable": true
+        },
+        "entries": {
+          "type": "array",
+          "description": "Newest first; at most 500.",
+          "items": {
+            "$ref": "#/components/schemas/UploadRefusalEntry"
+          }
+        }
+      }
+    },
+    "UploadRefusalEntry": {
+      "type": "object",
+      "required": [
+        "participantId",
+        "deviceId",
+        "kind",
+        "uploads",
+        "firstRefusedAt",
+        "lastRefusedAt"
+      ],
+      "properties": {
+        "participantId": {
+          "type": "string"
+        },
+        "deviceId": {
+          "type": "string",
+          "description": "The server-made id of the phone (randomDeviceId in the study's device list)."
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "SERVER_UPDATE_REQUIRED",
+            "UPLOAD_REQUEST_REFUSED"
+          ]
+        },
+        "route": {
+          "type": "string",
+          "nullable": true
+        },
+        "code": {
+          "type": "string",
+          "nullable": true
+        },
+        "appBuild": {
+          "type": "string",
+          "nullable": true
+        },
+        "minServerRelease": {
+          "type": "string",
+          "nullable": true
+        },
+        "errorId": {
+          "type": "string",
+          "nullable": true
+        },
+        "uploads": {
+          "type": "string"
+        },
+        "firstRefusedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "lastRefusedAt": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },
@@ -6645,11 +7496,17 @@
       }
     },
     "ParticipantDataType": {
-      "description": "AndroidUsageEvents returns every Android usage row in the selected range, including device lifecycle events, with every stored column except usage_identity_version. The activity_class and username columns stay present in CSV and JSON, with blank values where the study did not collect them. AndroidSensor returns all Android sensor samples in the selected range, optionally filtered by sensorTypes.",
+      "description": "One download per data type (ontology ParticipantDataType). AndroidAppUsage holds App Usage rows only; System Events, In-App Sections, Shared Device Use and Notifications each have their own download. AndroidCombinedUsage (or AndroidOriginalChronicleUsage under the Original Chronicle switch) is the one combined Android usage file the server puts together for the preprocessing app. StudyDates, EnrolledDevices, DeviceSharing, ParticipantHistory, StudyTeamNotes and ServerAvailability come from the server's own records. AndroidSensor returns Android sensor samples in the selected range, optionally filtered by sensorTypes.",
       "type": "string",
       "enum": [
-        "AndroidUsageEvents",
-        "AndroidUploadDiagnostics",
+        "AndroidAppUsage",
+        "AndroidSystemEvents",
+        "AndroidInAppSections",
+        "AndroidSharedDeviceUse",
+        "AndroidNotifications",
+        "AndroidCombinedUsage",
+        "AndroidOriginalChronicleUsage",
+        "AndroidChronicleDiagnostics",
         "AndroidSensorAvailability",
         "AndroidBattery",
         "AndroidSensor",
@@ -6660,9 +7517,9 @@
         "AndroidSleepSegments",
         "AndroidActivityRecognition",
         "AndroidHealthConnect",
-        "AndroidConnectivity",
+        "AndroidConnectionStatus",
         "AndroidAppNetworkUsage",
-        "AndroidDeviceSettings",
+        "AndroidSettingsHistory",
         "IosScreenTime",
         "IosScreenState",
         "IosMotionActivity",
@@ -6670,8 +7527,15 @@
         "IosBattery",
         "IosNetworkPath",
         "IosSoundClassification",
-        "IosUserIdentification",
-        "AppUsageSurvey"
+        "IosSharedDeviceUse",
+        "IosChronicleDiagnostics",
+        "AppUsageSurvey",
+        "StudyDates",
+        "EnrolledDevices",
+        "DeviceSharing",
+        "ParticipantHistory",
+        "StudyTeamNotes",
+        "ServerAvailability"
       ]
     },
     "Question": {
@@ -7791,6 +8655,243 @@
         }
       }
     },
+    "/chronicle/v3/study/{studyId}/participant/{participantId}/notes": {
+      "get": {
+        "tags": [
+          "Study"
+        ],
+        "summary": "List the study team's dated notes about a participant (read permission)",
+        "operationId": "getStudyTeamNotes",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/studyId"
+          },
+          {
+            "$ref": "#/components/parameters/participantId"
+          }
+        ],
+        "responses": {
+          "406": {
+            "$ref": "#/components/responses/NotAcceptable"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "501": {
+            "description": "The server still runs the legacy storage layout"
+          },
+          "200": {
+            "description": "The notes, oldest day first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/StudyTeamNote"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Study"
+        ],
+        "summary": "Add a dated note about a participant, written by the caller (write permission)",
+        "operationId": "createStudyTeamNote",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/studyId"
+          },
+          {
+            "$ref": "#/components/parameters/participantId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StudyTeamNoteRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "406": {
+            "$ref": "#/components/responses/NotAcceptable"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "501": {
+            "description": "The server still runs the legacy storage layout"
+          },
+          "200": {
+            "description": "The note as stored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudyTeamNote"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/chronicle/v3/study/{studyId}/participant/{participantId}/notes/{noteId}": {
+      "put": {
+        "tags": [
+          "Study"
+        ],
+        "summary": "Replace a note's text and day; the caller becomes its editor (write permission)",
+        "operationId": "updateStudyTeamNote",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/studyId"
+          },
+          {
+            "$ref": "#/components/parameters/participantId"
+          },
+          {
+            "name": "noteId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StudyTeamNoteRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "406": {
+            "$ref": "#/components/responses/NotAcceptable"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "501": {
+            "description": "The server still runs the legacy storage layout"
+          },
+          "200": {
+            "description": "The note as stored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudyTeamNote"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Study"
+        ],
+        "summary": "Delete a note (write permission)",
+        "operationId": "deleteStudyTeamNote",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/studyId"
+          },
+          {
+            "$ref": "#/components/parameters/participantId"
+          },
+          {
+            "name": "noteId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "406": {
+            "$ref": "#/components/responses/NotAcceptable"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "501": {
+            "description": "The server still runs the legacy storage layout"
+          },
+          "200": {
+            "description": "Deleted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OK"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/chronicle/v3/study/{studyId}/participant/{participantId}/annotations": {
       "get": {
         "tags": [
@@ -7826,7 +8927,7 @@
             "$ref": "#/components/responses/NotFound"
           },
           "200": {
-            "description": "The participant's notes and tags",
+            "description": "The participant's tags",
             "headers": {
               "ETag": {
                 "schema": {
@@ -8025,6 +9126,15 @@
         "summary": "Enroll a participant's device in a study",
         "operationId": "enrollV4",
         "parameters": [
+          {
+            "in": "header",
+            "name": "X-Chronicle-App-Build",
+            "required": false,
+            "description": "Required for Android device enrollment. Send one android/<versionCode> header with a decimal build number of at least 106. The server rejects missing, malformed or older values with HTTP 400 before binding the invitation. Other platforms can omit this header.",
+            "schema": {
+              "type": "string"
+            }
+          },
           {
             "$ref": "#/components/parameters/studyId"
           },
@@ -9283,6 +10393,460 @@
               "application/json": {
                 "schema": {
                   "type": "integer"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/chronicle/v4/study/{studyId}/participant/{participantId}/android/system-events": {
+      "post": {
+        "tags": [
+          "Study"
+        ],
+        "summary": "Upload Android System Events rows",
+        "description": "Uploads android_device_lifecycle (System Events) rows: usage-log types 15-18 and 26-29 and Chronicle's own system rows.\nAuth (`X-Api-Key`) and the Chronicle app-instance id (`X-Chronicle-Random-Device-Id`) ride the standard v4\nandroid headers. Each data type has its own route, queue, table and download.\n",
+        "operationId": "uploadAndroidSystemEvents",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/mobileApiKeyHeader"
+          },
+          {
+            "$ref": "#/components/parameters/studyId"
+          },
+          {
+            "$ref": "#/components/parameters/participantId"
+          },
+          {
+            "in": "header",
+            "name": "X-Chronicle-Random-Device-Id",
+            "required": true,
+            "description": "Chronicle app-instance ID generated and encrypted by the mobile app.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/AndroidSystemEvent"
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "503": {
+            "$ref": "#/components/responses/CollectionClockUnavailable"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "406": {
+            "$ref": "#/components/responses/NotAcceptable"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "200": {
+            "headers": {
+              "X-Chronicle-Server-Release": {
+                "$ref": "#/components/headers/ServerRelease"
+              }
+            },
+            "description": "Number of rows uploaded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/chronicle/v4/study/{studyId}/participant/{participantId}/android/in-app-sections": {
+      "post": {
+        "tags": [
+          "Study"
+        ],
+        "summary": "Upload Android In-App Sections rows",
+        "description": "Uploads android_usage_events_activity_class (In-App Sections) rows: the activity class of App Usage rows of types 1, 2 and 23.\nAuth (`X-Api-Key`) and the Chronicle app-instance id (`X-Chronicle-Random-Device-Id`) ride the standard v4\nandroid headers. Each data type has its own route, queue, table and download.\n",
+        "operationId": "uploadAndroidInAppSections",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/mobileApiKeyHeader"
+          },
+          {
+            "$ref": "#/components/parameters/studyId"
+          },
+          {
+            "$ref": "#/components/parameters/participantId"
+          },
+          {
+            "in": "header",
+            "name": "X-Chronicle-Random-Device-Id",
+            "required": true,
+            "description": "Chronicle app-instance ID generated and encrypted by the mobile app.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/AndroidInAppSection"
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "503": {
+            "$ref": "#/components/responses/CollectionClockUnavailable"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "406": {
+            "$ref": "#/components/responses/NotAcceptable"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "200": {
+            "headers": {
+              "X-Chronicle-Server-Release": {
+                "$ref": "#/components/headers/ServerRelease"
+              }
+            },
+            "description": "Number of rows uploaded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/chronicle/v4/study/{studyId}/participant/{participantId}/android/shared-device-use": {
+      "post": {
+        "tags": [
+          "Study"
+        ],
+        "summary": "Upload Android Shared Device Use answers",
+        "description": "Uploads android_user_identification (Shared Device Use) rows: answered prompts with the span of usage each labels.\nAuth (`X-Api-Key`) and the Chronicle app-instance id (`X-Chronicle-Random-Device-Id`) ride the standard v4\nandroid headers. Each data type has its own route, queue, table and download.\n",
+        "operationId": "uploadAndroidSharedDeviceUse",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/mobileApiKeyHeader"
+          },
+          {
+            "$ref": "#/components/parameters/studyId"
+          },
+          {
+            "$ref": "#/components/parameters/participantId"
+          },
+          {
+            "in": "header",
+            "name": "X-Chronicle-Random-Device-Id",
+            "required": true,
+            "description": "Chronicle app-instance ID generated and encrypted by the mobile app.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/AndroidSharedDeviceUseAnswer"
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "503": {
+            "$ref": "#/components/responses/CollectionClockUnavailable"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "406": {
+            "$ref": "#/components/responses/NotAcceptable"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "200": {
+            "headers": {
+              "X-Chronicle-Server-Release": {
+                "$ref": "#/components/headers/ServerRelease"
+              }
+            },
+            "description": "Number of rows uploaded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/chronicle/v4/study/{studyId}/participant/{participantId}/android/notifications": {
+      "post": {
+        "tags": [
+          "Study"
+        ],
+        "summary": "Upload Android Notifications rows",
+        "description": "Uploads android_notifications rows: usage-log types 10 (Notification Seen) and 12 (Notification Interruption).\nAuth (`X-Api-Key`) and the Chronicle app-instance id (`X-Chronicle-Random-Device-Id`) ride the standard v4\nandroid headers. Each data type has its own route, queue, table and download.\n",
+        "operationId": "uploadAndroidNotifications",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/mobileApiKeyHeader"
+          },
+          {
+            "$ref": "#/components/parameters/studyId"
+          },
+          {
+            "$ref": "#/components/parameters/participantId"
+          },
+          {
+            "in": "header",
+            "name": "X-Chronicle-Random-Device-Id",
+            "required": true,
+            "description": "Chronicle app-instance ID generated and encrypted by the mobile app.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/AndroidNotificationEntry"
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "503": {
+            "$ref": "#/components/responses/CollectionClockUnavailable"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "406": {
+            "$ref": "#/components/responses/NotAcceptable"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "200": {
+            "headers": {
+              "X-Chronicle-Server-Release": {
+                "$ref": "#/components/headers/ServerRelease"
+              }
+            },
+            "description": "Number of rows uploaded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/chronicle/v4/study/{studyId}/participant/{participantId}/device-sharing": {
+      "post": {
+        "tags": [
+          "Study"
+        ],
+        "summary": "Record the participant's shared-phone answer",
+        "description": "The participant changed their answer to whether anyone else uses the phone. The server keeps every answer with its time.\n",
+        "operationId": "recordDeviceSharingV4",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/mobileApiKeyHeader"
+          },
+          {
+            "$ref": "#/components/parameters/studyId"
+          },
+          {
+            "$ref": "#/components/parameters/participantId"
+          },
+          {
+            "in": "header",
+            "name": "X-Chronicle-Random-Device-Id",
+            "required": true,
+            "description": "Chronicle app-instance ID generated and encrypted by the mobile app.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceSharingAnswer"
+              }
+            }
+          }
+        },
+        "responses": {
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "204": {
+            "description": "Answer stored"
+          }
+        }
+      }
+    },
+    "/chronicle/v4/study/{studyId}/participant/{participantId}/silence-form": {
+      "post": {
+        "tags": [
+          "Study"
+        ],
+        "summary": "Record an answer to the silence form",
+        "description": "The participant answered the optional form the app shows after the study's silence length (SilenceForm setting).\n",
+        "operationId": "recordSilenceFormV4",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/mobileApiKeyHeader"
+          },
+          {
+            "$ref": "#/components/parameters/studyId"
+          },
+          {
+            "$ref": "#/components/parameters/participantId"
+          },
+          {
+            "in": "header",
+            "name": "X-Chronicle-Random-Device-Id",
+            "required": true,
+            "description": "Chronicle app-instance ID generated and encrypted by the mobile app.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SilenceFormAnswer"
+              }
+            }
+          }
+        },
+        "responses": {
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "204": {
+            "description": "Answer stored"
+          },
+          "409": {
+            "description": "The study disabled the silence form. The app can clear the queued answer only when the\nresponse includes the code SILENCE_FORM_DISABLED. Other conflicts leave the answer pending.\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
@@ -13788,108 +15352,6 @@
         }
       }
     },
-    "/chronicle/v3/notification/{studyId}": {
-      "post": {
-        "tags": [
-          "Notification"
-        ],
-        "summary": "Send notifications to participants",
-        "operationId": "sendNotifications",
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/studyId"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "array",
-                "items": {
-                  "$ref": "#/components/schemas/ParticipantNotification"
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          },
-          "406": {
-            "$ref": "#/components/responses/NotAcceptable"
-          },
-          "429": {
-            "$ref": "#/components/responses/TooManyRequests"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "501": {
-            "description": "Participant notification delivery is not supported. This is a permanent capability refusal.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/chronicle/v3/notification/status": {
-      "post": {
-        "tags": [
-          "Notification"
-        ],
-        "summary": "Webhook callback for notification delivery status updates",
-        "operationId": "updateNotificationStatus",
-        "parameters": [
-          {
-            "name": "MessageSid",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "MessageStatus",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "406": {
-            "$ref": "#/components/responses/NotAcceptable"
-          },
-          "429": {
-            "$ref": "#/components/responses/TooManyRequests"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "200": {
-            "description": "OK"
-          }
-        }
-      }
-    },
     "/chronicle/principal": {
       "post": {
         "tags": [
@@ -14263,6 +15725,114 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ParticipantAlertPage"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/chronicle/v3/compliance/counts": {
+      "get": {
+        "tags": [
+          "Study"
+        ],
+        "summary": "Count participants with unacknowledged alerts, per study",
+        "description": "For the study list and the study page. For each requested study, the number of participants with an open alert nobody has acknowledged. The caller must be able to read each study. The API accepts up to 500 study IDs, but the server or a proxy can reject a long URL before it reaches the API. Send at most 100 IDs per request to keep URLs short. Servers using the legacy storage layout return an empty object.",
+        "operationId": "getComplianceCounts",
+        "parameters": [
+          {
+            "name": "studyId",
+            "in": "query",
+            "required": false,
+            "style": "form",
+            "explode": true,
+            "schema": {
+              "type": "array",
+              "maxItems": 500,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              }
+            }
+          }
+        ],
+        "responses": {
+          "414": {
+            "description": "The request URI is too long. Retry with fewer study IDs per request."
+          },
+          "406": {
+            "$ref": "#/components/responses/NotAcceptable"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "integer",
+                    "format": "int32",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/chronicle/v3/compliance/study/{studyId}/upload-refusals": {
+      "get": {
+        "tags": [
+          "Study"
+        ],
+        "summary": "Summarize uploads this server refused as whole requests, by device",
+        "description": "Counts the enrolled devices whose app needs a newer server release than this server's, and the devices whose uploads this server refused as a whole request (for example a body it could not read). The data stays on the device until the server accepts it. Row-level refusals are reported by the phone and are not counted here.",
+        "operationId": "getUploadRefusals",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/studyId"
+          }
+        ],
+        "responses": {
+          "406": {
+            "$ref": "#/components/responses/NotAcceptable"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadRefusalSummary"
                 }
               }
             }
@@ -15686,92 +17256,6 @@
           }
         },
         "security": []
-      }
-    },
-    "/chronicle/v3/compliance/notifications": {
-      "get": {
-        "tags": [
-          "Auth"
-        ],
-        "summary": "Trigger all compliance notifications",
-        "operationId": "triggerAllComplianceNotifications",
-        "parameters": [],
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/OK"
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          },
-          "429": {
-            "$ref": "#/components/responses/TooManyRequests"
-          }
-        }
-      },
-      "post": {
-        "tags": [
-          "Auth"
-        ],
-        "summary": "Trigger study compliance notifications",
-        "operationId": "triggerStudyComplianceNotifications",
-        "parameters": [],
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/OK"
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          },
-          "429": {
-            "$ref": "#/components/responses/TooManyRequests"
-          }
-        },
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "array",
-                "items": {
-                  "type": "string",
-                  "format": "uuid"
-                }
-              }
-            }
-          }
-        }
       }
     },
     "/chronicle/v3/participant-access/exchange": {

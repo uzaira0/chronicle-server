@@ -134,6 +134,7 @@ DECLARE
     observed text;
     identifier text;
     columns text[];
+    absent text[];
     expressions text[];
     restored text[];
     predicates text;
@@ -182,6 +183,16 @@ BEGIN
                         expressions := expressions || ARRAY['100'];
                         reverse_expr := 't.battery_level';
                     END IF;
+                    IF f.source = 'ios_user_identification' AND a.key = 'answer' THEN
+                        -- Only the two legacy choices and an explicit nonresponse are reversible.
+                        predicates := predicates || $answer$
+                            AND v.answer IN ('participant', 'someone_else', 'no_answer')
+                            AND (v.answer = 'no_answer') = (v.answered_at IS NULL)$answer$;
+                        forward_expr := $answer$CASE v.answer WHEN 'participant' THEN 'Study Participant'
+                            WHEN 'someone_else' THEN 'Someone Else' END$answer$;
+                        reverse_expr := $answer$CASE t.answer WHEN 'Study Participant' THEN 'participant'
+                            WHEN 'Someone Else' THEN 'someone_else' ELSE 'no_answer' END$answer$;
+                    END IF;
                     SELECT atttypid INTO STRICT target_type FROM pg_attribute
                     WHERE attrelid = format('public.%I', f.destination)::regclass AND attname = col AND NOT attisdropped;
                     field := f.source || '.' || a.key;
@@ -218,6 +229,23 @@ BEGIN
             END CASE;
             restored := array_append(restored, reverse_expr);
         END LOOP;
+
+        -- V17 had scheduled battery samples and settings snapshots only. It recorded none of
+        -- the new device fields. Name them explicitly so an unknown destination column still fails.
+        IF f.source IN ('battery_telemetry', 'device_settings') THEN
+            columns := array_append(columns, 'trigger');
+            expressions := array_append(expressions, '1::smallint'); -- SAMPLE or SNAPSHOT
+        END IF;
+        absent := CASE f.source
+            WHEN 'connectivity_state_events' THEN ARRAY['is_airplane_mode']
+            WHEN 'device_settings' THEN ARRAY[
+                'screen_timeout_millis', 'screen_width_pixels', 'screen_height_pixels', 'screen_density_dpi',
+                'screen_xdpi', 'screen_ydpi', 'display_rotation', 'is_stay_awake_while_charging',
+                'is_auto_time', 'is_auto_time_zone', 'is_screen_lock_set', 'is_chronicle_battery_optimized',
+                'is_data_saver_enabled', 'configuration_changes', 'home_screen_app']
+            ELSE ARRAY[]::text[] END;
+        columns := columns || absent;
+        expressions := expressions || array_fill('NULL'::text, ARRAY[cardinality(absent)]);
 
         SELECT string_agg(expressions[array_position(columns, attname::text)], ', ' ORDER BY attnum),
                string_agg(expressions[array_position(columns, attname::text)], ', ' ORDER BY attnum)

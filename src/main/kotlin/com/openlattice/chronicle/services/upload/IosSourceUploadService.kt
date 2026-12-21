@@ -18,6 +18,7 @@ import com.openlattice.chronicle.mapstores.stats.ParticipantStatsMapstore
 import com.openlattice.chronicle.storage.IosSourceTable
 import com.openlattice.chronicle.storage.IosSourceTables
 import com.openlattice.chronicle.storage.ParticipantPurgeCutoff
+import com.openlattice.chronicle.storage.PurgeCutoffBatches
 import com.openlattice.chronicle.storage.PostgresColumns
 import com.openlattice.chronicle.storage.StorageResolver
 import java.sql.Connection
@@ -80,7 +81,7 @@ public abstract class IosSourceUploadService<T : IosSourceRecord>(
         if (data.isEmpty()) return 0
         requireUploadBatchSize(data.size)
         requireUploadRow(data.mapTo(HashSet()) { it.recordId }.size == data.size) { "Duplicate ${table.source.id} record IDs" }
-        return ParticipantPurgeCutoff.withPermittedBatch(
+        return PurgeCutoffBatches.withPermittedBatch(
             storageResolver.getPlatformStorage(), studyId, participantId, data, ::observedAt,
         ) { connection, retained ->
             ParticipantPurgeCutoff.requireResolvedCutoff(data, retained, table.source.id) { it.recordId.toString() }
@@ -273,7 +274,7 @@ public open class IosSoundClassificationUploadService(storageResolver: StorageRe
 public open class IosUserIdentificationUploadService(storageResolver: StorageResolver) :
     IosSourceUploadService<IosUserIdentificationPrompt>(storageResolver, IosSourceTables.USER_IDENTIFICATION) {
     override fun recordFields(record: IosUserIdentificationPrompt): List<Pair<String, Any?>> = listOf(
-        "promptedAt" to record.promptedAt, "answeredAt" to record.answeredAt, "answer" to record.answer.name,
+        "promptedAt" to record.promptedAt, "answeredAt" to record.answeredAt, "answer" to record.answer?.wireValue,
         "trigger" to record.trigger.name, "thresholdMinutes" to record.thresholdMinutes,
     )
 

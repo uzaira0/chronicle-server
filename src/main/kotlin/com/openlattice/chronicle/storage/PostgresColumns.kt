@@ -27,6 +27,7 @@ public class PostgresColumns private constructor() {
         @JvmField val CONTACT = PostgresColumnDefinition("contact", PostgresDatatype.TEXT)
         @JvmField val CREATED_AT = PostgresColumnDefinition("created_at", PostgresDatatype.TIMESTAMPTZ).notNull().withDefault("now()")
         @JvmField val DATA_EXPIRES = PostgresColumnDefinition("data_expires", PostgresDatatype.TIMESTAMPTZ)
+        @JvmField val PARTICIPANT_LIMIT = PostgresColumnDefinition("participant_limit", PostgresDatatype.INTEGER)
         @JvmField val DATE_OF_BIRTH = PostgresColumnDefinition("dob", PostgresDatatype.DATE)
         @JvmField val DATA_RETENTION = PostgresColumnDefinition("data_retention", PostgresDatatype.JSONB).notNull()
         @JvmField val DELETED_ROWS = PostgresColumnDefinition("deleted_rows", PostgresDatatype.BIGINT).notNull()

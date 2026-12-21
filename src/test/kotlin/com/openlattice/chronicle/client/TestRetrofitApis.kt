@@ -117,4 +117,21 @@ interface TestTimeUseDiaryApi {
         @Path("participantId") participantId: String,
         @Body responses: List<TimeUseDiaryResponse>,
     ): UUID
+
+    /** The participant web form's request as sent: its JSON body, unparsed by the client. */
+    @POST("$BASE/{studyId}/participant/{participantId}")
+    fun submitTimeUseDiaryBody(
+        @Path("studyId") studyId: UUID,
+        @Path("participantId") participantId: String,
+        @Body body: okhttp3.RequestBody,
+    ): UUID
+
+    /** The researcher download as CSV text (the converter returns text/csv bodies as a String). */
+    @GET("$BASE/{studyId}/data")
+    fun downloadStudyTUDSubmissions(
+        @Path("studyId") studyId: UUID,
+        @Query("dataType") dataType: com.openlattice.chronicle.timeusediary.TimeUseDiaryDownloadDataType,
+        @Query("startDate") startDate: OffsetDateTime,
+        @Query("endDate") endDate: OffsetDateTime,
+    ): String
 }

@@ -1,5 +1,6 @@
 package com.openlattice.chronicle.controllers
 
+import com.openlattice.chronicle.testing.executeFixture
 import com.openlattice.chronicle.data.ParticipationStatus
 import com.openlattice.chronicle.services.enrollment.EnrollmentAttemptDigest
 import com.openlattice.chronicle.services.enrollment.EnrollmentService
@@ -102,13 +103,13 @@ internal class FreshStudyDevicesContractTest : StudyControllerFixture() {
                         sql.executeQuery("SELECT baseline FROM chronicle_storage_history").use { rows ->
                             check(rows.next() && rows.getString(1) == "pg19-1" && !rows.next())
                         }
-                        sql.execute("""
-                            INSERT INTO studies (study_id, title) VALUES ('$study', 'Device contract');
-                            INSERT INTO candidates (candidate_id) VALUES ('$candidate');
-                            SET LOCAL app.authorized_studies = '$study';
+                        sql.executeFixture("""
+                            INSERT INTO studies (study_id, title) VALUES (?, 'Device contract');
+                            INSERT INTO candidates (candidate_id) VALUES (?);
+                            SELECT set_config('app.authorized_studies', ?, true);
                             SET LOCAL app.is_admin = 'false';
                             SET LOCAL ROLE chronicle_app;
-                        """)
+                        """, study, candidate, study)
                     }
                     PinnedPlatformConnection.pinning(pool, db) {
                         whenever(storageResolver.getPlatformStorage()).thenReturn(PinnedPlatformConnection.resolve(pool))

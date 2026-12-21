@@ -1,10 +1,14 @@
 package com.openlattice.chronicle.storage
 
+import com.openlattice.chronicle.testing.executeFixture
+import com.openlattice.chronicle.testing.queryFixture
+import com.openlattice.chronicle.testing.updateFixture
 import com.google.protobuf.ByteString
 import com.openlattice.chronicle.android.AndroidSensorSample
 import com.openlattice.chronicle.android.AndroidSensorType
 import com.openlattice.chronicle.android.RejectedUploadRow
 import com.openlattice.chronicle.android.UploadRowRejectionReason.CUTOFF_UNRESOLVED
+import com.openlattice.chronicle.collection.IosBatteryEvent
 import com.openlattice.chronicle.ios.IosBatteryUpload
 import com.openlattice.chronicle.sensor.SensorSource
 import com.openlattice.chronicle.services.studies.CollectionUploadAuthorization
@@ -46,7 +50,8 @@ class SensorPurgeTest {
             Instant.ofEpochSecond(second, nanos).atOffset(ZoneOffset.UTC), "UTC", values = listOf(nanos.toFloat()))
     }
 
-    private fun ingest(db: Connection) = StorageIngest(db, CollectionUploadRequest(study, "fixture", device, 1, 1), 250, 100)
+    private val upload = CollectionUploadRequest(study, "fixture", device, 1, 1)
+    private fun ingest(db: Connection) = StorageIngest(db, upload, 250, 100)
 
     // Capture order goes backwards. A repeated purge must retain original positions 1 and 3.
     private fun capture(seq: Long, origin: Long = second) = SensorCapture(sensorBurst()
@@ -76,20 +81,20 @@ class SensorPurgeTest {
             assertEquals("CB017", assertThrows(SQLException::class.java) { erase() }.sqlState)
             db.rollback(pending)
             db.createStatement().use { sql ->
-                assertEquals(1, sql.executeUpdate(
-                    "UPDATE consent_recovery_outbox SET durable_at=clock_timestamp() WHERE event_id='$operation'"
+                assertEquals(1, sql.updateFixture(
+                    "UPDATE consent_recovery_outbox SET durable_at=clock_timestamp() WHERE event_id=?", operation,
                 ))
                 val durable = db.setSavepoint()
                 erase()
                 checkProjection(db)
                 db.rollback(durable)
-                sql.executeQuery("SELECT count(*) FROM sensor_erasure_tombstones JOIN devices USING (device_id) " +
-                    "WHERE study_id='$study'").use { rows ->
+                sql.queryFixture("SELECT count(*) FROM sensor_erasure_tombstones JOIN devices USING (device_id) " +
+                    "WHERE study_id=?", study) { rows ->
                     check(rows.next())
                     assertEquals(0, rows.getInt(1))
                 }
-                sql.executeQuery("SELECT sum(reading_count) FROM android_sensor_bursts WHERE study_key IN " +
-                    "(SELECT study_key FROM studies WHERE study_id='$study')").use { rows ->
+                sql.queryFixture("SELECT sum(reading_count) FROM android_sensor_bursts WHERE study_key IN " +
+                    "(SELECT study_key FROM studies WHERE study_id=?)", study) { rows ->
                     check(rows.next())
                     assertEquals(23, rows.getInt(1))
                 }
@@ -97,11 +102,11 @@ class SensorPurgeTest {
                 val first = checkProjection(db)
                 erase()
                 assertEquals(first, checkProjection(db))
-                sql.executeQuery("""
-                    SELECT attempt_count, deleted_rows FROM data_deletion_steps WHERE operation_id='$operation'
+                sql.queryFixture("""
+                    SELECT attempt_count, deleted_rows FROM data_deletion_steps WHERE operation_id=?
                       AND asset_id IN ('storage:android_sensor_bursts','storage:trimmed_sensor_readings')
                       AND status='VERIFIED' AND residual_rows=0 ORDER BY asset_id
-                """).use { rows ->
+                """, operation) { rows ->
                     check(rows.next())
                     assertEquals(2, rows.getInt(1))
                     assertEquals(2, rows.getInt(2))
@@ -129,69 +134,83 @@ class SensorPurgeTest {
             assertEquals(2, ingest(db).iosBatteryEvent(old))
             seedPurge(db)
             db.createStatement().use { sql ->
-                sql.execute("""
-                    UPDATE consent_recovery_outbox SET durable_at=clock_timestamp() WHERE event_id='$operation';
+                sql.executeFixture("""
+                    UPDATE consent_recovery_outbox SET durable_at=clock_timestamp() WHERE event_id=?;
                     SET LOCAL ROLE chronicle_app;
-                """)
+                """, operation)
                 repeat(2) { ConsentRecovery.eraseStorage(db, operation, lease) }
-                sql.execute("""
+                sql.executeFixture("""
                     RESET ROLE;
                     UPDATE data_deletion_operations SET status='COMPLETED', participant_id=NULL, completed_at=now(),
-                        worker_lease_token=NULL, worker_lease_expires_at=NULL WHERE operation_id='$operation';
-                """)
+                        worker_lease_token=NULL, worker_lease_expires_at=NULL WHERE operation_id=?;
+                """, operation)
                 val key = UUID.randomUUID()
                 bindDecision(db, key, "ios", "ios_battery")
                 val request = CollectionUploadRequest(study, "fixture", device, 1, 1, key)
-                fun writer() = StorageIngest(db, request, 250, 100)
-                fun UUID.bytes() = ByteString.copyFrom(ByteBuffer.allocate(16)
-                    .putLong(mostSignificantBits).putLong(leastSignificantBits).array())
-                fun batch(id: UUID, proof: UUID? = null, at: Instant = cutoff) = parseIosBattery(
-                    IosBatteryUpload.parseFrom(batteryWireBytes()).toBuilder().apply {
-                        getRecordsBuilder(0).setRecordId(id.bytes()).setRecordedAtSeconds(at.epochSecond)
-                            .setRecordedAtNanos(at.nano).apply { if (proof != null) setErasureOperationId(proof.bytes()) }
-                    }.build().toByteArray()
-                )
-                val shifted = old.map { it.copy(recordedAt = cutoff.plusSeconds(1).atOffset(ZoneOffset.UTC)) }
-                for (events in listOf(old, shifted)) {
-                    val json = writer()
-                    assertEquals(0, json.iosBatteryEvent(events))
-                    assertEquals(setOf(original.recordId, native), json.erasedBatteryIds)
-                    for (event in events) {
-                        val proto = writer()
-                        assertEquals(0, proto.storeBattery(batch(event.recordId, operation, event.recordedAt.toInstant())))
-                        assertEquals(setOf(event.recordId), proto.erasedBatteryIds)
-                    }
-                }
-                sql.executeQuery("SELECT count(*) FROM streams WHERE study_id='$study'").use { rows ->
+                checkErasedBatteryReplays(db, request, old, setOf(original.recordId, native))
+                sql.queryFixture("SELECT count(*) FROM streams WHERE study_id=?", study) { rows ->
                     check(rows.next())
                     assertEquals(0, rows.getInt(1))
                 }
-                val fresh = UUID.randomUUID()
-                fun held(block: () -> Unit) {
-                    val savepoint = db.setSavepoint()
-                    val error = assertThrows(UploadRowRejectedException::class.java) { block() }
-                    assertEquals(listOf(RejectedUploadRow(fresh.toString(), CUTOFF_UNRESOLVED)), error.rejectedRows)
-                    db.rollback(savepoint)
-                }
-                val early = batch(fresh, at = cutoff.minusNanos(1))
-                held { writer().iosBatteryEvent(early.events) }
-                held { writer().storeBattery(early) }
-                held { writer().iosBatteryEvent(batch(fresh).events) }
-                held { writer().storeBattery(batch(fresh)) }
-                held { writer().storeBattery(batch(fresh, UUID.randomUUID())) }
-                held { ingest(db).storeBattery(batch(fresh, operation)) }
-                val confirmed = batch(fresh, operation)
-                assertEquals(1, writer().storeBattery(confirmed))
-                assertEquals(1, writer().storeBattery(batch(fresh)))
-                val missing = batch(UUID.randomUUID())
-                val error = assertThrows(UploadRowRejectedException::class.java) {
-                    writer().storeBattery(confirmed.copy(events = confirmed.events + missing.events))
-                }
-                assertEquals(listOf(RejectedUploadRow(missing.events.single().recordId.toString(), CUTOFF_UNRESOLVED)),
-                    error.rejectedRows)
+                checkNewBatteryHeldUntilConfirmed(db, request)
             }
             db.rollback()
         }
+    }
+
+    private fun purgeWriter(db: Connection, request: CollectionUploadRequest) = StorageIngest(db, request, 250, 100)
+
+    private fun UUID.bytes() = ByteString.copyFrom(ByteBuffer.allocate(16)
+        .putLong(mostSignificantBits).putLong(leastSignificantBits).array())
+
+    private fun batteryBatch(id: UUID, proof: UUID? = null, at: Instant = cutoff) = parseIosBattery(
+        IosBatteryUpload.parseFrom(batteryWireBytes()).toBuilder().apply {
+            getRecordsBuilder(0).setRecordId(id.bytes()).setRecordedAtSeconds(at.epochSecond)
+                .setRecordedAtNanos(at.nano).apply { if (proof != null) setErasureOperationId(proof.bytes()) }
+        }.build().toByteArray()
+    )
+
+    private fun checkErasedBatteryReplays(
+        db: Connection, request: CollectionUploadRequest, old: List<IosBatteryEvent>, erasedIds: Set<UUID>,
+    ) {
+        val shifted = old.map { it.copy(recordedAt = cutoff.plusSeconds(1).atOffset(ZoneOffset.UTC)) }
+        for (events in listOf(old, shifted)) {
+            val json = purgeWriter(db, request)
+            assertEquals(0, json.iosBatteryEvent(events))
+            assertEquals(erasedIds, json.erasedBatteryIds)
+            for (event in events) {
+                val proto = purgeWriter(db, request)
+                assertEquals(0, proto.storeBattery(batteryBatch(event.recordId, operation, event.recordedAt.toInstant())))
+                assertEquals(setOf(event.recordId), proto.erasedBatteryIds)
+            }
+        }
+    }
+
+    private fun checkNewBatteryHeldUntilConfirmed(db: Connection, request: CollectionUploadRequest) {
+        fun writer() = purgeWriter(db, request)
+        val fresh = UUID.randomUUID()
+        fun held(block: () -> Unit) {
+            val savepoint = db.setSavepoint()
+            val error = assertThrows(UploadRowRejectedException::class.java) { block() }
+            assertEquals(listOf(RejectedUploadRow(fresh.toString(), CUTOFF_UNRESOLVED)), error.rejectedRows)
+            db.rollback(savepoint)
+        }
+        val early = batteryBatch(fresh, at = cutoff.minusNanos(1))
+        held { writer().iosBatteryEvent(early.events) }
+        held { writer().storeBattery(early) }
+        held { writer().iosBatteryEvent(batteryBatch(fresh).events) }
+        held { writer().storeBattery(batteryBatch(fresh)) }
+        held { writer().storeBattery(batteryBatch(fresh, UUID.randomUUID())) }
+        held { ingest(db).storeBattery(batteryBatch(fresh, operation)) }
+        val confirmed = batteryBatch(fresh, operation)
+        assertEquals(1, writer().storeBattery(confirmed))
+        assertEquals(1, writer().storeBattery(batteryBatch(fresh)))
+        val missing = batteryBatch(UUID.randomUUID())
+        val error = assertThrows(UploadRowRejectedException::class.java) {
+            writer().storeBattery(confirmed.copy(events = confirmed.events + missing.events))
+        }
+        assertEquals(listOf(RejectedUploadRow(missing.events.single().recordId.toString(), CUTOFF_UNRESOLVED)),
+            error.rejectedRows)
     }
 
     private fun verifyReplays(db: Connection) {
@@ -211,7 +230,7 @@ class SensorPurgeTest {
                 assertEquals(kept.map { it.id }, buildList { while (rows.next()) add(rows.getObject(1, UUID::class.java)) })
             }
             val retry = listOf(capture(1).project(cutoff), capture(2).project(cutoff))
-            assertEquals(0, SensorBurstWriter(db).write(study, "fixture", device, retry, retry.size, 1, 1L, 250, 100))
+            assertEquals(0, SensorBurstWriter(db).write(upload, retry, retry.size, 1, 250, 100))
             assertEquals(2, ingest(db).sensorSamples(kept.reversed(), 2))
             sql.executeQuery("""
                 SELECT records_duplicate FROM uploads JOIN devices USING (device_id)
@@ -251,7 +270,7 @@ class SensorPurgeTest {
         assertEquals(SensorCutoff(cutoff, operation), bound)
         verifyErasedReceipts(db, request)
         fun write(vararg rows: SensorCapture): Int = SensorBurstWriter(db).write(
-            study, "fixture", device, rows.map { it.forUpload(bound) }, rows.size, 1, 1L, 250, 100,
+            request, rows.map { it.forUpload(bound) }, rows.size, 1, 250, 100,
         )
         val retry = capture(1)
         val fresh = capture(5)
@@ -277,10 +296,10 @@ class SensorPurgeTest {
         }
         assertTrue(ParticipantPurgeCutoff.erasedBursts(db, request.copy(randomDeviceId = UUID.randomUUID()), exact).isEmpty())
         db.createStatement().use { sql ->
-            sql.executeQuery("""
+            sql.queryFixture("""
                 SELECT count(*) FROM streams JOIN sources USING (source_id)
-                WHERE study_id='$study' AND name='android_sensor_gyroscope'
-            """).use { rows ->
+                WHERE study_id=? AND name='android_sensor_gyroscope'
+            """, study) { rows ->
                 check(rows.next())
                 assertEquals(0, rows.getInt(1))
             }
@@ -310,40 +329,41 @@ class SensorPurgeTest {
     }
 
     private fun bindDecision(db: Connection, key: UUID, platform: String, source: String) = db.createStatement().use { sql ->
-        sql.execute("""
+        sql.executeFixture("""
             RESET ROLE;
             SET LOCAL app.is_admin='true';
             SET LOCAL app.is_deletion_worker='true';
-            UPDATE participant_purge_cutoffs SET erasure_operation_id='$operation' WHERE study_id='$study';
+            UPDATE participant_purge_cutoffs SET erasure_operation_id=? WHERE study_id=?;
             INSERT INTO api_keys(key_id,study_id,key_hash,key_prefix,scope,created_by,expires_at,participant_id,random_device_id)
-            VALUES ('$key','$study','$key','prefix','MOBILE','fixture',now()+interval '1 day','fixture','$device');
+            VALUES (?,?,?,'prefix','MOBILE','fixture',now()+interval '1 day','fixture',?);
             INSERT INTO participant_collection_acknowledgment
                 (id,study_id,participant_id,source_random_device_id,platform,build,acknowledged_modules,
                  collection_trigger,acknowledged_at,acknowledged_ns,acknowledged_offset_seconds,
                  settings_version,disclosure_version,manifest_digest,decision_seq,evidence_access_code_id,
                  evidence_api_key_id,receipt_provenance,signing_key_id,signing_generation,receipt_signature)
-            VALUES (gen_random_uuid(),'$study','fixture','$device','$platform','research','["$source"]',
+            VALUES (gen_random_uuid(),?,'fixture',?,?,'research',jsonb_build_array(?::text),
                     'SETTINGS_CHANGE',now(),0,0,1,'fixture',repeat('a',64),1,gen_random_uuid(),
-                    '$key',3,gen_random_uuid(),1,decode(repeat('00',64),'hex'));
+                    ?,3,gen_random_uuid(),1,decode(repeat('00',64),'hex'));
             SET LOCAL app.is_admin='false';
             SET LOCAL app.is_deletion_worker='false';
             SET LOCAL ROLE chronicle_app;
-        """)
+        """, operation, study, key, study, key, device, study, device, platform, source, key)
     }
 
     private fun seedParticipant(db: Connection, platform: String, source: String) = db.createStatement().use { sql ->
-        sql.execute("""
-            INSERT INTO studies (study_id,title,settings) VALUES ('$study','Sensor purge',
-                '{"DataCollection":{"settingsVersion":1,"${platform.lowercase()}":{"sources":{"$source":{"enabled":true}}}}}');
+        val settings = """{"DataCollection":{"settingsVersion":1,"${platform.lowercase()}":{"sources":{"$source":{"enabled":true}}}}}"""
+        sql.executeFixture("""
+            INSERT INTO studies (study_id,title,settings) VALUES (?,'Sensor purge',
+                ?);
             WITH candidate AS (INSERT INTO candidates(candidate_id) VALUES (gen_random_uuid()) RETURNING candidate_id)
             INSERT INTO study_participants(study_id,participant_id,candidate_id,participation_status)
-            SELECT '$study','fixture',candidate_id,'ENROLLED' FROM candidate;
+            SELECT ?,'fixture',candidate_id,'ENROLLED' FROM candidate;
             INSERT INTO devices(study_id,participant_id,random_device_id,device_type,source_device)
-            VALUES ('$study','fixture','$device','$platform','{}');
-            SET LOCAL app.authorized_studies='$study';
-            SELECT chronicle_sensor_partitions_ensure(study_key) FROM studies WHERE study_id='$study';
+            VALUES (?,'fixture',?,?,'{}');
+            SELECT set_config('app.authorized_studies', ?, true);
+            SELECT chronicle_sensor_partitions_ensure(study_key) FROM studies WHERE study_id=?;
             SET LOCAL ROLE chronicle_app;
-        """)
+        """, study, settings, study, study, device, platform, study, study)
     }
 
     private fun seed(db: Connection) {
@@ -355,7 +375,7 @@ class SensorPurgeTest {
             SensorBurstCodec.Encoded(codec, SensorBurstCodec.encode(projection.offsets, projection.axes,
                 projection.accuracy, codec, projection.positions, 4))
         }
-        assertEquals(19, writer.write(study, "fixture", device, rows, rows.size, 1, 1L, 250, 100))
+        assertEquals(19, writer.write(upload, rows, rows.size, 1, 250, 100))
         assertEquals(4, ingest(db).sensorSamples(jsonSamples, jsonSamples.size))
         seedPurge(db)
     }

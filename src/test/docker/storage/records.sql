@@ -27,7 +27,7 @@ WHERE name IN (
     'ios_sound_classification',
     'ios_user_identification',
     'android_upload_diagnostics',
-    'ios_upload_diagnostics'
+    'ios_chronicle_diagnostics'
 );
 
 DO $$
@@ -56,7 +56,7 @@ BEGIN
     SELECT stream_id INTO STRICT sid FROM public.streams JOIN public.sources USING (source_id)
         WHERE name = 'android_battery';
     INSERT INTO public.android_battery_readings VALUES
-        (ts, 1, rid, sid, 1, 1, 1, 65540, 100000, 65540, 65540, 1, 1, 1, 1, false);
+        (ts, 1, rid, sid, 1, 1, 1, 65540, 100000, 65540, 65540, 1, 1, 1, 1, 1, false);
     SELECT stream_id INTO STRICT sid FROM public.streams JOIN public.sources USING (source_id)
         WHERE name = 'android_accessibility_interaction';
     INSERT INTO public.android_interaction_events VALUES
@@ -107,7 +107,11 @@ BEGIN
         (reread, 1, rid, sid, 1, 1, ts, ts, 1, 1, 1, 1, 1, 1, 1, 1, 1, '  Exact.Ö  ');
     SELECT stream_id INTO STRICT sid FROM public.streams JOIN public.sources USING (source_id)
         WHERE name = 'android_device_settings';
-    INSERT INTO public.android_settings_snapshots VALUES
+    INSERT INTO public.android_settings_snapshots (recorded_at, upload_id, record_id, stream_id, storage_free_bytes,
+        storage_total_bytes, font_scale, zone_id, offset_seconds, build_id, screen_brightness, media_volume,
+        media_volume_max, ring_volume, ring_volume_max, notification_volume, notification_volume_max, alarm_volume,
+        alarm_volume_max, recorded_ns, thermal_status, ringer_mode, is_dark_mode, is_accessibility_enabled,
+        is_dnd_active, is_battery_saver, is_auto_rotate, is_location_enabled, is_screen_brightness_auto) VALUES
         (ts, 1, rid, sid, 1, 1, 1.123456789, 1, 1, 1, 65540, 65540, 65540, 65540, 65540, 65540,
          65540, 65540, 65540, 1, 1, 1, false, false, false, false, false, false, false);
     ASSERT (SELECT font_scale = 1.123456789::double precision
@@ -115,8 +119,8 @@ BEGIN
     SELECT stream_id INTO STRICT sid FROM public.streams JOIN public.sources USING (source_id)
         WHERE name = 'ios_screen_time';
     INSERT INTO public.ios_screen_time_captures VALUES
-        (ts, 1, rid, sid, ts, ts, ts, ts, ts + interval '1 microsecond', ts, gen_random_uuid(), 1, DEFAULT, 1, 1, 1, item, 1, 1, 1, 1, 1,
-        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1);
+        (ts, 1, rid, sid, ts, ts, ts, ts, ts + interval '1 microsecond', ts, gen_random_uuid(), 1, DEFAULT, NULL, 1, 1, 1,
+        item, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, NULL, NULL, NULL, NULL, 1, 1, 1, 1, 1, 1, 1, NULL);
     SELECT stream_id INTO STRICT sid FROM public.streams JOIN public.sources USING (source_id)
         WHERE name = 'ios_screen_state';
     INSERT INTO public.ios_screen_state_events VALUES
@@ -149,10 +153,12 @@ BEGIN
     SELECT stream_id INTO STRICT sid FROM public.streams JOIN public.sources USING (source_id)
         WHERE name = 'ios_user_identification';
     INSERT INTO public.ios_user_identifications VALUES
-        (ts, 1, rid, sid, ts, ts, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1);
+        (ts, 1, rid, sid, ts, ts, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 'Someone Else');
     SELECT stream_id INTO STRICT sid FROM public.streams JOIN public.sources USING (source_id)
         WHERE name = 'android_upload_diagnostics';
-    INSERT INTO public.upload_diagnostics VALUES
+    INSERT INTO public.upload_diagnostics (recorded_at, upload_id, record_id, stream_id, first_occurred_at,
+        last_occurred_at, build_id, diagnostic_day, occurrence_count, recorded_ns, module_family, issue_code,
+        first_occurred_ns, last_occurred_ns, http_status, capture_hold_reason, error_type) VALUES
         (reread, 1, rid, sid, ts, ts, 1, DATE '1970-01-01', 65540, 1, 1, 1, 1, 1, 503, 1,
         'Example.CustomFailure');
     ASSERT (SELECT error_type = 'Example.CustomFailure' FROM public.upload_diagnostics);
@@ -181,7 +187,7 @@ BEGIN
     INSERT INTO public.upload_diagnostics
         SELECT (jsonb_populate_record(d, jsonb_build_object('stream_id', s.stream_id))).*
         FROM public.upload_diagnostics d CROSS JOIN public.streams s JOIN public.sources USING (source_id)
-        WHERE name = 'ios_upload_diagnostics';
+        WHERE name = 'ios_chronicle_diagnostics';
     ASSERT (SELECT count(*) = 2 FROM public.upload_diagnostics);
     ASSERT (SELECT source_package = '  Exact.Ö  ' AND unit = 'legacy μg/m³' FROM public.android_health_metrics);
     ASSERT (SELECT package_name = '  Exact.Ö  ' FROM public.android_network_usage_buckets);

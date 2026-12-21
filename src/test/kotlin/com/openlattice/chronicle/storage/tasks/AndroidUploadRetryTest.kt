@@ -142,7 +142,7 @@ class AndroidUploadRetryTest {
         val received = OffsetDateTime.parse("2026-09-01T12:00:00Z")
         val event = ChronicleUsageEvent(appPackageName = "com.example.receipt",
             interactionType = "Move to Foreground", timestamp = received.minusDays(1),
-            timezone = "UTC", user = "", applicationLabel = "Receipt", clientEventId = UUID.randomUUID(),
+            timezone = "UTC", applicationLabel = "Receipt", clientEventId = UUID.randomUUID(),
             usageIdentityVersion = 2, uncertainReread = false)
 
         upload.uploadAndroidUsageEvents(study, participant, device, listOf(event), received)
@@ -208,7 +208,7 @@ class AndroidUploadRetryTest {
         val upload = AppDataUploadService(storage, Mockito.mock(StudyManager::class.java))
         val event = ChronicleUsageEvent(appPackageName = "com.example.retry",
             interactionType = "Move to Foreground", timestamp = OffsetDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.MICROS),
-            timezone = "UTC", user = "", applicationLabel = "Retry", clientEventId = UUID.randomUUID(),
+            timezone = "UTC", applicationLabel = "Retry", clientEventId = UUID.randomUUID(),
             usageIdentityVersion = 2, uncertainReread = false)
         upload.uploadAndroidUsageEvents(study, participant, device, listOf(event))
         upload.drainEventStorage()
@@ -225,7 +225,7 @@ class AndroidUploadRetryTest {
         val upload = AppDataUploadService(storage, Mockito.mock(StudyManager::class.java))
         val event = ChronicleUsageEvent(appPackageName = "com.example.twice",
             interactionType = "Move to Foreground", timestamp = OffsetDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.MICROS),
-            timezone = "UTC", user = "", applicationLabel = "Twice", clientEventId = UUID.randomUUID(),
+            timezone = "UTC", applicationLabel = "Twice", clientEventId = UUID.randomUUID(),
             usageIdentityVersion = 2, uncertainReread = false)
         val received = OffsetDateTime.now()
         seedPublishedBuffer(device, received, listOf(event))
@@ -403,7 +403,7 @@ class AndroidUploadRetryTest {
         "@class":"com.openlattice.chronicle.android.ChronicleUsageEvent",
         "appPackageName":"com.example.travel",
         "interactionType":"Move to Foreground","eventType":1,"timestamp":"$at",$zoneMember
-        "user":"","applicationLabel":"Travel","clientEventId":"$id",
+        "applicationLabel":"Travel","clientEventId":"$id",
         "usageIdentityVersion":2,"uncertainReread":false
     }]"""
 
@@ -498,7 +498,7 @@ class AndroidUploadRetryTest {
 
     private fun usageEvent(packageName: String) = ChronicleUsageEvent(
         appPackageName = packageName, interactionType = "Move to Foreground",
-        timestamp = OffsetDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.MICROS), timezone = "UTC", user = "",
+        timestamp = OffsetDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.MICROS), timezone = "UTC",
         applicationLabel = packageName, clientEventId = UUID.randomUUID(),
             usageIdentityVersion = 2, uncertainReread = false)
 
@@ -538,12 +538,12 @@ class AndroidUploadRetryTest {
         val packed = events.map { event ->
             listOf(
                 UsageEventColumn("app_package_name", PostgresDatatype.TEXT, 3, event.appPackageName),
-                UsageEventColumn("activity_class", PostgresDatatype.TEXT, 4, event.activityClass),
+                UsageEventColumn("activity_class", PostgresDatatype.TEXT, 4, null),
                 UsageEventColumn("interaction_type", PostgresDatatype.TEXT, 5, event.interactionType),
                 UsageEventColumn("event_type", PostgresDatatype.INTEGER, 6, event.eventType),
                 UsageEventColumn("event_timestamp", PostgresDatatype.TIMESTAMPTZ, 7, event.timestamp),
                 UsageEventColumn("timezone", PostgresDatatype.TEXT, 8, event.timezone),
-                UsageEventColumn("username", PostgresDatatype.TEXT, 9, event.user),
+                UsageEventColumn("username", PostgresDatatype.TEXT, 9, ""),
                 UsageEventColumn("application_label", PostgresDatatype.TEXT, 10, event.applicationLabel),
                 UsageEventColumn("client_event_id", PostgresDatatype.TEXT, 12, event.clientEventId.toString()),
             ).associateBy { it.name }
@@ -627,7 +627,7 @@ class AndroidUploadRetryTest {
         }
         val start = OffsetDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.MICROS)
         fun event(n: Long) = ChronicleUsageEvent(appPackageName = "com.example.logs",
-            interactionType = "Move to Foreground", timestamp = start.plusSeconds(n), timezone = "UTC", user = "",
+            interactionType = "Move to Foreground", timestamp = start.plusSeconds(n), timezone = "UTC",
             applicationLabel = "Logs", clientEventId = UUID.randomUUID(),
             usageIdentityVersion = 2, uncertainReread = false)
         val logs = ScopedLogCapture("com.openlattice.chronicle").use { capture ->
@@ -680,7 +680,7 @@ class AndroidUploadRetryTest {
             val events = (0 until 300).map { n ->
                 ChronicleUsageEvent(appPackageName = "com.example.overlap",
                     interactionType = "Move to Foreground", timestamp = start.plusSeconds(n.toLong()),
-                    timezone = "UTC", user = "", applicationLabel = "Overlap", clientEventId = UUID.randomUUID(),
+                    timezone = "UTC", applicationLabel = "Overlap", clientEventId = UUID.randomUUID(),
                     usageIdentityVersion = 2, uncertainReread = false)
             }
             upload.uploadAndroidUsageEvents(study, participant, device, events)

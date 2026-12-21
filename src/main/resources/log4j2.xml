@@ -8,7 +8,7 @@
         <Property name="rollingDir">${logDir}</Property>
         <Property name="auditDir">${env:AUDIT_LOG_DIR:-/var/log/chronicle}</Property>
         <Property name="logFormat">${env:LOG_FORMAT:-text}</Property>
-        <Property name="jsonLogPattern">{"timestamp":"%d{yyyy-MM-dd&apos;T&apos;HH:mm:ss.SSSXXX}","service":"backend","severity":"%p","logger":"%enc{%c}{JSON}","request_id":"%enc{%X{requestId}}{JSON}","method":"%enc{%X{httpMethod}}{JSON}","route":"%enc{%X{httpPath}}{JSON}","error_id":"%enc{%X{errorId}}{JSON}","message":"%enc{%m{nolookups}}{JSON}","error_class":"%enc{%ex{short.className}}{JSON}","error_stack":"%enc{%safeEx}{JSON}"}%n</Property>
+        <Property name="jsonLogPattern">{"timestamp":"%d{yyyy-MM-dd&apos;T&apos;HH:mm:ss.SSSXXX}","service":"backend","severity":"%p","logger":"%enc{%c}{JSON}","request_id":"%enc{%X{requestId}}{JSON}","method":"%enc{%X{httpMethod}}{JSON}","route":"%enc{%X{httpPath}}{JSON}","status":"%enc{%X{httpStatus}}{JSON}","error_id":"%enc{%X{errorId}}{JSON}","message":"%enc{%m{nolookups}}{JSON}","error_class":"%enc{%equals{%X{errorClass}}{}{%safeEx{class}}}{JSON}","error_cause":"%enc{%X{errorCause}}{JSON}","error_stack":"%enc{%safeEx}{JSON}"}%n</Property>
     </Properties>
 
     <Appenders>

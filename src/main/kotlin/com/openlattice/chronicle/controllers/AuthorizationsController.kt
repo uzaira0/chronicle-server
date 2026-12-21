@@ -53,7 +53,7 @@ public open class AuthorizationsController @Inject constructor(
         method = [RequestMethod.POST], consumes = [MediaType.APPLICATION_JSON_VALUE],
         produces = [MediaType.APPLICATION_JSON_VALUE]
     )
-    override fun checkAuthorizations(@Valid @RequestBody queries: Set<AccessCheck>): Iterable<Authorization> {
+    override fun checkAuthorizations(@RequestBody queries: Set<@Valid AccessCheck>): Iterable<Authorization> {
         return Iterable {
             authorizationManager.accessChecksForPrincipals(
                 queries, Principals.getCurrentPrincipals()

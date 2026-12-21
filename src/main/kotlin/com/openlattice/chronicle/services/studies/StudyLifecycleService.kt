@@ -36,6 +36,7 @@ import com.openlattice.chronicle.storage.PostgresColumns.Companion.STUDY_ID
 import com.openlattice.chronicle.storage.StorageResolver
 import com.openlattice.chronicle.storage.ChroniclePostgresTables.Companion.STUDY_LIMITS
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.STUDY_ENDS
+import com.openlattice.chronicle.storage.PostgresColumns.Companion.DATA_EXPIRES
 import com.openlattice.chronicle.study.Study
 import com.openlattice.chronicle.study.StudyCloneRequest
 import com.openlattice.chronicle.study.StudyLifecycleStatus
@@ -249,9 +250,9 @@ public open class StudyLifecycleService(
             ps.setString(7, originalStudy.version)
             ps.setString(8, originalStudy.contact)
             ps.setString(9, originalStudy.storage)
-            ps.setString(10, if (request.includeSettings) mapper.writeValueAsString(originalStudy.settings) else "{}")
+            ps.setString(10, if (request.includeSettings) mapper.writeValueAsString(withoutContactData(originalStudy.settings)) else "{}")
             ps.setString(11, mapper.writeValueAsString(originalStudy.modules))
-            ps.setString(12, originalStudy.phoneNumber)
+            ps.setString(12, "") // The server stores no phone numbers.
             ps.executeUpdate()
         }
     }
@@ -507,7 +508,7 @@ public open class StudyLifecycleService(
                 SELECT sl.${STUDY_ID.name}
                 FROM ${STUDY_LIMITS.name} sl
                 JOIN ${STUDIES.name} s ON s.${STUDY_ID.name} = sl.${STUDY_ID.name}
-                WHERE sl.${STUDY_ENDS.name} <= now()
+                WHERE least(sl.${STUDY_ENDS.name}, sl.${DATA_EXPIRES.name}) <= now()
                 AND s.${LIFECYCLE_STATUS.name} = '${StudyLifecycleStatus.ACTIVE.name}'
                 AND NOT ${StudyDeletionGuard.blockedStudySql("s.study_id")}
             """.trimIndent()).use { ps ->

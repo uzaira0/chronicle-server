@@ -5,6 +5,7 @@ import com.openlattice.chronicle.android.UploadReceipt
 import com.openlattice.chronicle.collection.sourceDecisionSurvives
 import com.openlattice.chronicle.storage.CollectionDecisionHistory
 import com.openlattice.chronicle.storage.CollectionDecisionRepository
+import com.openlattice.chronicle.storage.CollectionHistoryIncomplete
 import com.openlattice.chronicle.storage.DeviceCollectionSettingsSnapshot
 import com.openlattice.chronicle.storage.DeletionStudyFence
 import com.openlattice.chronicle.storage.ParticipantCollectionGate
@@ -102,9 +103,6 @@ public class CollectionHaltedException(
 
 /** The batch must wait for the acknowledgment it cites before any rows or fields can be settled. */
 public class CollectionDecisionPendingException : RuntimeException("Collection decision has not been recorded")
-
-/** The cited decision may be known, so ask for a retry without placing that sequence on permanent hold. */
-internal class CollectionHistoryIncomplete : RuntimeException("Collection decision history is incomplete")
 
 /**
  * The acknowledgment itself can never be accepted: its evidence contradicts the enrollment receipt, the issued settings
@@ -304,6 +302,25 @@ public open class ParticipantCollectionAcknowledgmentService(
         request: CollectionUploadRequest, uploadSources: Set<CollectionSource>, allowPartial: Boolean,
         allowQueuedCaptures: Boolean = true,
         write: (CollectionUploadAuthorization) -> T,
+    ): T = uploadRecheck(request, uploadSources, allowPartial, allowQueuedCaptures,
+        admits = { allowPartial || it.acceptedSources.containsAll(uploadSources) }, write)
+
+    /**
+     * An operational report that belongs to several sources at once (the hardware-sensor list belongs to every hardware
+     * sensor): written, under the same atomic rules as [withCollectionUploadRecheck], when the device accepts at least
+     * one of [anyOf]; refused ([CollectionHaltedException]) when it accepts none of them.
+     */
+    public open fun <T> withAnySourceUploadRecheck(
+        request: CollectionUploadRequest, anyOf: Set<CollectionSource>, allowQueuedCaptures: Boolean,
+        write: (CollectionUploadAuthorization) -> T,
+    ): T = uploadRecheck(request, anyOf, allowPartial = false, allowQueuedCaptures,
+        admits = { authorization -> authorization.acceptedSources.any { it in anyOf } }, write)
+
+    private fun <T> uploadRecheck(
+        request: CollectionUploadRequest, uploadSources: Set<CollectionSource>, allowPartial: Boolean,
+        allowQueuedCaptures: Boolean,
+        admits: (CollectionUploadAuthorization) -> Boolean,
+        write: (CollectionUploadAuthorization) -> T,
     ): T = withCollectionWrite(request.studyId, request.randomDeviceId) { connection ->
         val (studyId, participantId, randomDeviceId) = request
         val halted = { CollectionHaltedException(studyId, participantId, randomDeviceId) }
@@ -315,26 +332,20 @@ public open class ParticipantCollectionAcknowledgmentService(
             val settings = CollectionSettingsRepository(connection)
             val latest = settings.latest(studyId) ?: throw halted()
             val revisions = settings.through(studyId, latest.settingsVersion)
-            val sequence = request.decisionSeq
             // The device lock and idx_api_keys_active_mobile keep this history on the one live key checked above.
             val history = CollectionDecisionRepository(connection).history(studyId, participantId, randomDeviceId)
-            if (sequence != null && sequence !in history.acknowledgedSequences) throw CollectionDecisionPendingException()
-            val captured = if (request.settingsVersion == null) latest
-                else revisions.singleOrNull { it.settingsVersion == request.settingsVersion } ?: throw halted()
-            if (history.hasUnresolvedGap(latest) || history.hasUnresolvedGap(captured, sequence, uploadSources)) {
-                throw CollectionHistoryIncomplete()
-            }
+            val captured = request.captureSettings(latest, revisions, history, uploadSources)
             if (collectionIsHalted(latest, revisions, history.platforms, history.current())) throw halted()
-            val decisions = history.current(sequence)
+            val decisions = history.current(request.decisionSeq)
             val result = collectionUploadAuthorization(captured, revisions, history.platforms, decisions, uploadSources)
-            if (allowPartial && result.discardedSources.any { it !in usageFields } && StorageLayout.isModern(connection)) {
+            if (allowPartial && request.discardedRowSources(result.discardedSources).isNotEmpty() && StorageLayout.isModern(connection)) {
                 result.proveDiscards(request, captured, revisions, history)
             } else {
                 if (allowPartial && history.isEmpty()) throw halted()
                 result
             }
         }
-        if (!allowPartial && !authorization.acceptedSources.containsAll(uploadSources)) throw halted()
+        if (!admits(authorization)) throw halted()
         write(authorization)
     }
 
@@ -493,23 +504,42 @@ public open class ParticipantCollectionAcknowledgmentService(
         db: Connection, request: CollectionUploadRequest, authority: CollectionAcknowledgmentAuthority,
         platform: CollectionPlatform, signer: CollectionAcknowledgmentSigningBundle,
     ): Boolean {
-        val (study, participant, device, version, sequence) = request
-        if (version == null || sequence == null || authority.devicePlatform != platform ||
-            !ParticipantCollectionGate(db).isUploadActive(study, participant, allowQueuedCaptures = false) ||
+        val (study, participant) = request
+        if (request.settingsVersion == null || request.decisionSeq == null || authority.devicePlatform != platform) return false
+        if (!ParticipantCollectionGate(db).isUploadActive(study, participant, allowQueuedCaptures = false) ||
             ParticipantPurgeCutoff.load(db, study, participant) != null) return false
+        val history = retryHistory(db, request, platform) ?: return false
+        return matchesSignedHistory(db, request, authority, signer, history.acknowledgedSequences.size) &&
+            retryKeyActive(db, authority.apiKeyId)
+    }
+
+    private fun retryHistory(
+        db: Connection, request: CollectionUploadRequest, platform: CollectionPlatform,
+    ): CollectionDecisionHistory? {
+        val (study, participant, device) = request
+        val version = checkNotNull(request.settingsVersion)
+        val sequence = checkNotNull(request.decisionSeq)
         val settings = CollectionSettingsRepository(db)
-        val latest = settings.latest(study) ?: return false
+        val latest = settings.latest(study) ?: return null
         val ledger = settings.through(study, latest.settingsVersion)
-        val cited = ledger.singleOrNull { it.settingsVersion == version } ?: return false
-        if (latest != ledger.lastOrNull() || ledger.withIndex().any { (i, item) -> item.settingsVersion != i + 1 }) return false
+        val cited = ledger.singleOrNull { it.settingsVersion == version } ?: return null
+        if (latest != ledger.lastOrNull() || ledger.withIndex().any { (i, item) -> item.settingsVersion != i + 1 }) return null
         val history = CollectionDecisionRepository(db).history(study, participant, device)
         val sequences = history.acknowledgedSequences
-        if (history.platform != platform || history.acknowledgedVersions[sequence] != version ||
-            sequences.any { it <= 0L || it > sequences.size.toLong() } ||
-            history.acknowledgedVersions.values.any { it !in 1..latest.settingsVersion } ||
-            collectionIsHalted(latest, ledger, history.platforms, history.current()) ||
-            collectionIsHalted(cited, ledger.take(version), history.platforms, history.current(sequence))) return false
+        val valid = history.platform == platform && history.acknowledgedVersions[sequence] == version &&
+            sequences.all { it in 1L..sequences.size.toLong() } &&
+            history.acknowledgedVersions.values.all { it in 1..latest.settingsVersion }
+        return history.takeIf {
+            valid && !collectionIsHalted(latest, ledger, history.platforms, history.current()) &&
+                !collectionIsHalted(cited, ledger.take(version), history.platforms, history.current(sequence))
+        }
+    }
 
+    private fun matchesSignedHistory(
+        db: Connection, request: CollectionUploadRequest, authority: CollectionAcknowledgmentAuthority,
+        signer: CollectionAcknowledgmentSigningBundle, expectedCount: Int,
+    ): Boolean {
+        val (study, participant) = request
         // Missing a later decision leaves a contiguous prefix. Compare the full signed set with the
         // independent head, including the row just repaired, without sending phone data to the socket.
         val local = MessageDigest.getInstance("SHA-256")
@@ -523,37 +553,21 @@ public open class ParticipantCollectionAcknowledgmentService(
             sql.setObject(1, study)
             sql.setString(2, participant)
             sql.executeQuery().use { rows ->
-                var count = 0
-                val revisions = mutableMapOf<Int, PublishedCollectionRevision>()
-                while (rows.next()) {
-                    val signature = rows.getBytes("receipt_signature") ?: return false
-                    if (rows.getObject("evidence_api_key_id") != authority.apiKeyId ||
-                        rows.getObject("evidence_access_code_id") != authority.accessCodeId) return false
-                    val entry = acknowledgmentEntry(rows)
-                    val issued = entry.settingsVersion ?: return false
-                    val revision = revisions.getOrPut(issued) { PublishedCollectionRevision.load(db, entry) }
-                    val digest = revision.digestFor(entry)
-                    val proof = CollectionAcknowledgmentReceipt(
-                        rows.getObject("signing_key_id", UUID::class.java), rows.getLong("signing_generation"), digest,
-                        Base64.getUrlEncoder().withoutPadding().encodeToString(signature),
-                    )
-                    if (!signer.verify(proof, entry, authority.accessCodeId, authority.apiKeyId, digest)) return false
-                    val commitment = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(signature))
-                    local.update("\n${entry.id}:$commitment".toByteArray())
-                    count++
-                }
-                if (count != sequences.size) return false
+                if (signedHistoryCount(db, rows, authority, signer, local) != expectedCount) return false
             }
         }
         val independent = ReceiptAuthority.retryHistory(db, study, participant) ?: return false
-        if (!MessageDigest.isEqual(local.digest(), independent)) return false
+        return MessageDigest.isEqual(local.digest(), independent)
+    }
+
+    private fun retryKeyActive(db: Connection, apiKeyId: UUID): Boolean {
         // A key or study can expire during the authority request, after the transaction clock was set.
         return db.prepareCredentialStatement("""
             SELECT 1 FROM api_keys k LEFT JOIN study_limits l ON l.study_id = k.study_id
             WHERE k.key_id = ? AND NOT k.revoked AND k.expires_at > clock_timestamp()
               AND (l.study_ends_at IS NULL OR l.study_ends_at > clock_timestamp())
         """.trimIndent()).use { statement ->
-            statement.setObject(1, authority.apiKeyId)
+            statement.setObject(1, apiKeyId)
             statement.executeQuery().use { it.next() }
         }
     }
@@ -616,11 +630,7 @@ public open class ParticipantCollectionAcknowledgmentService(
             }
             if (signer != null) {
                 val proof = recovered ?: run {
-                    // Normalize with the same JDBC binding as the insert, including a carry across midnight.
-                    val received = connection.prepareStatement("SELECT ?::timestamptz").use { time ->
-                        time.setObject(1, context.recordedAt)
-                        time.executeQuery().use { rows -> check(rows.next()); rows.getObject(1, OffsetDateTime::class.java) }
-                    }
+                    val received = normalizedTimestamp(connection, context.recordedAt)
                     val entry = CollectionAcknowledgmentEntry.from(acknowledgment, context.studyId, context.participantId,
                         context.sourceRandomDeviceId, received, context.entryId, decisionSeq)
                     val revision = PublishedCollectionRevision.load(connection, entry)
@@ -684,6 +694,53 @@ public open class ParticipantCollectionAcknowledgmentService(
     }
 }
 
+private fun normalizedTimestamp(connection: Connection, at: OffsetDateTime): OffsetDateTime =
+    // Normalize with the same JDBC binding as the insert, including a carry across midnight.
+    connection.prepareStatement("SELECT ?::timestamptz").use { time ->
+        time.setObject(1, at)
+        time.executeQuery().use { rows -> check(rows.next()); rows.getObject(1, OffsetDateTime::class.java) }
+    }
+
+private fun CollectionUploadRequest.captureSettings(
+    latest: CollectionSettings, revisions: List<CollectionSettings>, history: CollectionDecisionHistory,
+    sources: Set<CollectionSource>,
+): CollectionSettings {
+    if (decisionSeq != null && decisionSeq !in history.acknowledgedSequences) throw CollectionDecisionPendingException()
+    val captured = if (settingsVersion == null) latest
+        else revisions.singleOrNull { it.settingsVersion == settingsVersion }
+    if (captured == null) throw CollectionHaltedException(studyId, participantId, randomDeviceId)
+    if (history.hasUnresolvedGap(latest) || history.hasUnresolvedGap(captured, decisionSeq, sources)) {
+        throw CollectionHistoryIncomplete()
+    }
+    return captured
+}
+
+private fun signedHistoryCount(
+    db: Connection, rows: ResultSet, authority: CollectionAcknowledgmentAuthority,
+    signer: CollectionAcknowledgmentSigningBundle, local: MessageDigest,
+): Int? {
+    var count = 0
+    val revisions = mutableMapOf<Int, PublishedCollectionRevision>()
+    while (rows.next()) {
+        val signature = rows.getBytes("receipt_signature")
+        if (signature == null || rows.getObject("evidence_api_key_id") != authority.apiKeyId ||
+            rows.getObject("evidence_access_code_id") != authority.accessCodeId) return null
+        val entry = acknowledgmentEntry(rows)
+        val issued = entry.settingsVersion ?: return null
+        val revision = revisions.getOrPut(issued) { PublishedCollectionRevision.load(db, entry) }
+        val digest = revision.digestFor(entry)
+        val proof = CollectionAcknowledgmentReceipt(
+            rows.getObject("signing_key_id", UUID::class.java), rows.getLong("signing_generation"), digest,
+            Base64.getUrlEncoder().withoutPadding().encodeToString(signature),
+        )
+        if (!signer.verify(proof, entry, authority.accessCodeId, authority.apiKeyId, digest)) return null
+        val commitment = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(signature))
+        local.update("\n${entry.id}:$commitment".toByteArray())
+        count++
+    }
+    return count
+}
+
 /** The sources the device's current decisions accept at the latest revision; null when collection is halted or closed. */
 private fun currentlyConsentedSources(
     connection: Connection,
@@ -700,9 +757,8 @@ private fun currentlyConsentedSources(
     val revisions = CollectionSettingsRepository(connection).through(studyId, latest.settingsVersion)
     // The atomic upload gate must distinguish a missing citation from a gap elsewhere in the history.
     if (history.hasUnresolvedGap(latest)) {
-        if (beforeUpload) return emptySet()
-        if (uploadSources.isEmpty()) throw CollectionHistoryIncomplete()
-        return null
+        if (!beforeUpload && uploadSources.isEmpty()) throw CollectionHistoryIncomplete()
+        return if (beforeUpload) emptySet() else null
     }
     if (collectionIsHalted(latest, revisions, history.platforms, decisions)) return null
     return uploadSources.filterTo(linkedSetOf()) {
@@ -718,7 +774,10 @@ public data class CollectionUploadRequest(
     val settingsVersion: Int?,
     val decisionSeq: Long?,
     val apiKeyId: UUID? = null,
-)
+) {
+    /** Every upload carries whole rows of one data type; no column is redacted under another source. */
+    internal fun discardedRowSources(discarded: Set<CollectionSource>): Set<CollectionSource> = discarded
+}
 
 public data class CollectionUploadAuthorization(
     val acceptedSources: Set<CollectionSource>,
@@ -732,8 +791,6 @@ public data class CollectionUploadAuthorization(
             if (provedDecisionSeq != null) discarded.map { DiscardedRow(it, "NOT_CONSENTED") } else emptyList())
 }
 
-// Redacted columns of an otherwise authorized usage row are never individual receipt entries.
-private val usageFields = setOf(AndroidCollectionSource.USER_IDENTIFICATION, AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS)
 
 /** Reject the entire batch before the write callback if even one row lacks proof of an optional decline.
  * A partial acknowledgment can carry forward a prior choice, but only across an uninterrupted enabled run.
@@ -746,16 +803,20 @@ internal fun CollectionUploadAuthorization.proveDiscards(
 ): CollectionUploadAuthorization {
     val sequence = request.decisionSeq ?: throw CollectionDecisionPendingException()
     // A settings-only refresh advances the capture revision without issuing another decision.
-    val citedVersion = history.acknowledgedVersions[sequence] ?: throw CollectionDecisionPendingException()
-    if (request.apiKeyId == null || request.settingsVersion != captured.settingsVersion ||
-        citedVersion !in 1..captured.settingsVersion) throw CollectionDecisionPendingException()
+    val citedVersion = history.acknowledgedVersions[sequence]
+    val matchesRequest = request.apiKeyId != null && request.settingsVersion == captured.settingsVersion
+    if (!matchesRequest || citedVersion == null || citedVersion !in 1..captured.settingsVersion) {
+        throw CollectionDecisionPendingException()
+    }
     val decisions = history.current(sequence)
-    if (collectionIsHalted(captured, revisions, history.platforms, decisions) || (discardedSources - usageFields).any { source ->
+    fun unproved(source: CollectionSource): Boolean {
+        if (source.platform != history.platform || !source.consentGated || captured.effectiveSettings(source).required) return true
         val decision = decisions[source]
-        source.platform != history.platform || !source.consentGated || captured.effectiveSettings(source).required ||
-            decision?.state != IssuedCollectionDecisionState.DECLINED || decision.settingsVersion > citedVersion ||
+        return decision?.state != IssuedCollectionDecisionState.DECLINED || decision.settingsVersion > citedVersion ||
             !sourceDecisionSurvives(source, decision.settingsVersion, captured, revisions)
-    }) throw CollectionDecisionPendingException()
+    }
+    if (collectionIsHalted(captured, revisions, history.platforms, decisions) ||
+        request.discardedRowSources(discardedSources).any(::unproved)) throw CollectionDecisionPendingException()
     return copy(provedDecisionSeq = sequence)
 }
 

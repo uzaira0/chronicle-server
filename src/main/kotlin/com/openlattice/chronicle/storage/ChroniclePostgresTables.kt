@@ -202,6 +202,7 @@ import com.openlattice.chronicle.storage.PostgresColumns.Companion.NOTIFICATION_
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.ORGANIZATION_ID
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.PARTICIPANT_ID
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.PARTICIPANT_NOTES
+import com.openlattice.chronicle.storage.PostgresColumns.Companion.PARTICIPANT_LIMIT
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.PARTICIPANT_TAGS
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.PARTICIPATION_STATUS
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.PARTITION_INDEX
@@ -472,7 +473,7 @@ public class ChroniclePostgresTables private constructor() {
 
         @JvmField
         public val STUDY_LIMITS = PostgresTableDefinition("study_limits")
-            .addColumns(STUDY_ID, STUDY_DURATION, DATA_RETENTION, STUDY_ENDS, DATA_EXPIRES)
+            .addColumns(STUDY_ID, STUDY_DURATION, DATA_RETENTION, STUDY_ENDS, DATA_EXPIRES, PARTICIPANT_LIMIT)
             .primaryKey(STUDY_ID)
             .overwriteOnConflict()
 

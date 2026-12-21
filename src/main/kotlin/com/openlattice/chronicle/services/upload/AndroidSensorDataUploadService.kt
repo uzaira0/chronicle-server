@@ -44,7 +44,6 @@ internal fun writeSensorBursts(
     connection: Connection, request: CollectionUploadRequest, captures: List<SensorCapture>,
     authorization: CollectionUploadAuthorization, bodyBytes: Int, wireBytes: Int, notifySubmission: (Int) -> Unit,
 ): SensorReceipt {
-    val (studyId, participantId, device) = request
     val decision = checkNotNull(request.decisionSeq)
     val cutoff = ParticipantPurgeCutoff.sensorCutoff(connection, request)
     val tombstones = ParticipantPurgeCutoff.erasedBursts(connection, request, captures)
@@ -53,7 +52,7 @@ internal fun writeSensorBursts(
     check(discarded.isEmpty() || authorization.provedDecisionSeq == decision && discarded.all { it.source in authorization.discardedSources })
     val rows = accepted.map { it.forUpload(cutoff) }
     val inserted = SensorBurstWriter(connection).write(
-        studyId, participantId, device, rows, captures.size, authorization.settingsVersion, decision, bodyBytes, wireBytes,
+        request, rows, captures.size, authorization.settingsVersion, bodyBytes, wireBytes,
     )
     if (inserted > 0) notifySubmission(inserted)
     val receipt = authorization.burstReceipt(

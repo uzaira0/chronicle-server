@@ -1,5 +1,6 @@
 package com.openlattice.chronicle.services.participantaccess
 
+import com.openlattice.chronicle.storage.CollectionHistoryIncomplete
 import com.openlattice.chronicle.storage.withTransaction
 import com.openlattice.chronicle.auditing.AuditEventType
 import com.openlattice.chronicle.auditing.AuditableEvent
@@ -674,7 +675,7 @@ public class ParticipantFormAccessService(
         sessionAdmission.admitted(rawSessionToken, mutationCsrfToken, requireCsrf, touch = false) != null
     } catch (_: ParticipantProcessingBlockedException) {
         false
-    } catch (_: com.openlattice.chronicle.services.studies.CollectionHistoryIncomplete) {
+    } catch (_: CollectionHistoryIncomplete) {
         false
     }
 }

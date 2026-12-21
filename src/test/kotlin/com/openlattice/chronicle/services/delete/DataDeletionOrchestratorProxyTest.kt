@@ -1,11 +1,13 @@
 package com.openlattice.chronicle.services.delete
 
+import com.geekbeast.jdbc.SqlFailures
 import com.openlattice.chronicle.auditing.AuditingManager
 import com.openlattice.chronicle.storage.ConsentCopyPending
 import com.openlattice.chronicle.storage.StorageResolver
 import com.zaxxer.hikari.HikariDataSource
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertSame
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Test
 import org.mockito.ArgumentMatchers.contains
@@ -73,7 +75,11 @@ class DataDeletionOrchestratorProxyTest {
         Mockito.verify(retry).setObject(3, operation)
         Mockito.verify(retry).executeUpdate()
         Mockito.verify(connection, Mockito.never()).prepareStatement(contains("data_deletion_steps"))
-        assertSame(other, assertThrows(SQLException::class.java) { proxy.eraseNow(operation, study, "owner") })
+        val failure = assertThrows(SqlFailures.StorageFailure::class.java) { proxy.eraseNow(operation, study, "owner") }
+        assertEquals(other.sqlState, failure.sqlState)
+        assertEquals(other.javaClass.simpleName, failure.category)
+        assertFalse(failure.message.orEmpty().contains(other.message!!))
+        assertNull(failure.cause)
         Mockito.verify(retry).setInt(2, 3600)
     }
 

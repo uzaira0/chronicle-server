@@ -31,15 +31,16 @@ RETURNING upload_id AS usage_upload_id \gset
 -- 100,000 ordered events, 100 packages, one stream. UUIDv7 prefix is the event's time in milliseconds.
 INSERT INTO public.android_usage_events
 SELECT to_timestamp(i), :usage_upload_id, (lpad(to_hex(i::bigint * 1000), 12, '0') || '70008000000000000000')::uuid,
-       2, to_timestamp(i + 30), -10800, -10800, 1, 1, 0, 0, 1, 2, false,
-       'org.example.package' || (i % 100), 'org.example.MainActivity', 'Example ' || (i % 100),
-       'device', 'America/Santiago', CASE WHEN i % 2 = 0 THEN 'Activity Resumed' ELSE 'Move to Foreground' END
+       2, to_timestamp(i + 30), -10800, -10800, 1, 1, 0, 0, 1, 2, NULL, false,
+       'org.example.package' || (i % 100), NULL, 'Example ' || (i % 100),
+       'America/Santiago', CASE WHEN i % 2 = 0 THEN 'Activity Resumed' ELSE 'Move to Foreground' END
 FROM generate_series(1,100000) i;
 RESET ROLE;
 
 INSERT INTO usage_v17
-SELECT s.study_id::text, s.participant_id, e.app_package_name, e.activity_class, e.interaction_type,
-       e.event_type, e.occurred_at, e.timezone, e.username, e.application_label, u.received_at, e.record_id::text,
+-- V17 kept the activity class and user label in the usage row; PG19 App Usage has neither.
+SELECT s.study_id::text, s.participant_id, e.app_package_name, 'org.example.MainActivity', e.interaction_type,
+       e.event_type, e.occurred_at, e.timezone, 'device', e.application_label, u.received_at, e.record_id::text,
        d.random_device_id, e.usage_identity_version, e.is_uncertain_reread
 FROM public.android_usage_events e JOIN public.streams s USING (stream_id)
 JOIN public.devices d USING (device_id) JOIN public.uploads u USING (upload_id, device_id)

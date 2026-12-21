@@ -75,6 +75,131 @@ ALTER TABLE ONLY public.participant_collection_acknowledgment
     );
 ALTER TABLE ONLY public.participant_collection_acknowledgment ALTER COLUMN receipt_signature SET STATISTICS 0;
 
+-- What the separated data types work (19 Dec 2026) adds to the study records: a participant limit, each participant's
+-- history (pauses, shared-phone answers, a new phone model under the same enrollment, silence form answers), dated
+-- study-team notes and the server's own running record. Study erasure removes every row through study_id.
+
+ALTER TABLE public.study_limits
+    ADD COLUMN participant_limit integer CHECK (participant_limit IS NULL OR participant_limit BETWEEN 1 AND 100000);
+
+CREATE TABLE public.participant_history (
+    history_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    study_id uuid NOT NULL,
+    participant_id text NOT NULL,
+    random_device_id uuid,
+    occurred_at timestamptz NOT NULL,
+    recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    event_kind text NOT NULL CHECK (event_kind IN ('PARTICIPATION_STATUS', 'SHARED_DEVICE', 'DEVICE_MODEL', 'SILENCE_FORM')),
+    platform text CHECK (platform IN ('android', 'ios')),
+    value_before text CHECK (octet_length(value_before) <= 1024),
+    value_after text NOT NULL CHECK (octet_length(value_after) <= 4096),
+    CHECK ((event_kind IN ('DEVICE_MODEL', 'SILENCE_FORM')) <= (random_device_id IS NOT NULL)),
+    FOREIGN KEY (study_id, participant_id) REFERENCES public.study_participants ON DELETE CASCADE
+) USING tde_heap;
+CREATE INDEX participant_history_participant_idx ON public.participant_history (study_id, participant_id, occurred_at);
+
+-- The dated notes below replace the single free-text participant_notes field.
+DROP VIEW public.study_participants_with_withdrawals;
+ALTER TABLE public.study_participants DROP COLUMN participant_notes;
+CREATE VIEW public.study_participants_with_withdrawals WITH (security_invoker='true') AS
+ WITH withdrawals AS (
+         SELECT mobile_withdrawal_requests.study_id,
+            mobile_withdrawal_requests.participant_id,
+            min(mobile_withdrawal_requests.created_at) AS withdrawn_at
+           FROM public.mobile_withdrawal_requests
+          GROUP BY mobile_withdrawal_requests.study_id, mobile_withdrawal_requests.participant_id
+        )
+ SELECT study_id,
+    participant_id,
+    COALESCE(p.candidate_id, '00000000-0000-0000-0000-000000000000'::uuid) AS candidate_id,
+        CASE
+            WHEN (w.withdrawn_at IS NOT NULL) THEN 'NOT_ENROLLED'::text
+            ELSE p.participation_status
+        END AS participation_status,
+    p.participant_tags,
+    p.processing_blocked_at,
+    p.processing_block_reason,
+    p.processing_blocked_by,
+    w.withdrawn_at,
+    COALESCE(p.status_revision, (0)::bigint) AS status_revision
+   FROM (public.study_participants p
+     FULL JOIN withdrawals w USING (study_id, participant_id));
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.study_participants_with_withdrawals TO chronicle_app;
+GRANT ALL ON TABLE public.study_participants_with_withdrawals TO chronicle_admin;
+GRANT SELECT ON TABLE public.study_participants_with_withdrawals TO chronicle;
+
+-- Dated notes the study team writes about a participant in the dashboard. refers_to is the day the note is about.
+-- Erasing the participant erases their notes.
+CREATE TABLE public.study_team_notes (
+    note_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    study_id uuid NOT NULL,
+    participant_id text NOT NULL,
+    refers_to date NOT NULL,
+    note text NOT NULL CHECK (btrim(note) <> '' AND octet_length(note) <= 65536),
+    written_by text NOT NULL CHECK (btrim(written_by) <> '' AND octet_length(written_by) <= 512),
+    written_at timestamptz NOT NULL DEFAULT now(),
+    edited_by text CHECK (octet_length(edited_by) <= 512),
+    edited_at timestamptz,
+    CHECK ((edited_by IS NULL) = (edited_at IS NULL)),
+    FOREIGN KEY (study_id, participant_id) REFERENCES public.study_participants ON DELETE CASCADE
+) USING tde_heap;
+CREATE INDEX study_team_notes_participant_idx ON public.study_team_notes (study_id, participant_id, refers_to);
+
+-- One row per server process: started at boot, ended_at moved forward while it runs. A gap between one row's
+-- ended_at and the next row's started_at is time the server was down.
+CREATE TABLE public.server_availability (
+    run_id uuid PRIMARY KEY,
+    started_at timestamptz NOT NULL,
+    ended_at timestamptz NOT NULL,
+    detail text CHECK (octet_length(detail) <= 256),
+    CHECK (ended_at >= started_at)
+) USING tde_heap;
+
+-- Every status change is recorded where it happens, whoever writes it: a researcher, a study-wide pause, the
+-- duration limit or a withdrawal.
+CREATE FUNCTION public.chronicle_record_participation_status() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    INSERT INTO public.participant_history (study_id, participant_id, occurred_at, event_kind, value_before, value_after)
+    -- clock_timestamp(): several changes inside one transaction keep their order.
+    VALUES (NEW.study_id, NEW.participant_id, clock_timestamp(), 'PARTICIPATION_STATUS',
+            CASE WHEN TG_OP = 'UPDATE' THEN OLD.participation_status END, NEW.participation_status);
+    RETURN NULL;
+END
+$$;
+CREATE TRIGGER participant_history_status AFTER INSERT ON public.study_participants
+    FOR EACH ROW EXECUTE FUNCTION public.chronicle_record_participation_status();
+CREATE TRIGGER participant_history_status_change AFTER UPDATE OF participation_status ON public.study_participants
+    FOR EACH ROW WHEN (OLD.participation_status IS DISTINCT FROM NEW.participation_status)
+    EXECUTE FUNCTION public.chronicle_record_participation_status();
+REVOKE ALL ON FUNCTION public.chronicle_record_participation_status() FROM PUBLIC;
+
+DO $$
+DECLARE
+    target text;
+BEGIN
+    FOREACH target IN ARRAY ARRAY['participant_history', 'study_team_notes'] LOOP
+        EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', target);
+        EXECUTE format('ALTER TABLE ONLY public.%I FORCE ROW LEVEL SECURITY', target);
+        EXECUTE format($policy$CREATE POLICY study_isolation_%1$s ON public.%1$I USING (
+            (SELECT public.chronicle_rls_is_admin()) OR study_id IN (SELECT public.chronicle_authorized_study_ids())
+        ) WITH CHECK (
+            (SELECT public.chronicle_rls_is_admin()) OR study_id IN (SELECT public.chronicle_authorized_study_ids())
+        )$policy$, target);
+        EXECUTE format('GRANT SELECT, INSERT, DELETE ON TABLE public.%I TO chronicle_app', target);
+        EXECUTE format('GRANT ALL ON TABLE public.%I TO chronicle_admin', target);
+    END LOOP;
+END $$;
+-- History is appended; nothing edits a recorded row. The study team edits its own notes.
+REVOKE UPDATE ON public.participant_history FROM chronicle_app;
+GRANT UPDATE (note, refers_to, edited_by, edited_at) ON public.study_team_notes TO chronicle_app;
+GRANT SELECT, INSERT, UPDATE ON TABLE public.server_availability TO chronicle_app;
+GRANT ALL ON TABLE public.server_availability TO chronicle_admin;
+
+-- The model the phone last reported in X-Chronicle-Device-Model. Enrollment stores the platform's own model name
+-- (an iPhone enrolls as "iPhone"); a change of the reported model is a different phone under the same enrollment.
+ALTER TABLE public.devices ADD COLUMN reported_model text CHECK (length(reported_model) <= 128);
+
 INSERT INTO public.participant_token_keys (key_bytes) VALUES (public.gen_random_bytes(32));
 -- Seed only a new installation. Historical conversion keeps the high-water marks.
 INSERT INTO public.id_gen (partition_index, msb, lsb)

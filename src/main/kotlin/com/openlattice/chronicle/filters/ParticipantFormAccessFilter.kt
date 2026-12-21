@@ -8,6 +8,7 @@ import com.openlattice.chronicle.observability.ChronicleMetrics
 import com.openlattice.chronicle.participantaccess.ParticipantFormKind
 import com.openlattice.chronicle.services.participantaccess.ParticipantFormAccessService
 import com.openlattice.chronicle.services.participantaccess.ParticipantFormAccessScope
+import com.openlattice.chronicle.storage.CollectionHistoryIncomplete
 import com.openlattice.chronicle.storage.ParticipantProcessingBlockedException
 import com.openlattice.chronicle.generated.ParticipantProcessingContracts
 import com.openlattice.chronicle.storage.rls.RLSConnectionContext
@@ -162,7 +163,7 @@ public class ParticipantFormAccessFilter(
         val rawSession = sessionCookie(request)
         val scope = try {
             rawSession?.let { participantFormAccessService.resolveSession(it, request.getHeader(CSRF_HEADER), requireCsrf) }
-        } catch (_: com.openlattice.chronicle.services.studies.CollectionHistoryIncomplete) {
+        } catch (_: CollectionHistoryIncomplete) {
             response.setHeader("Retry-After", "5")
             writeFilterError(response, HttpStatus.SERVICE_UNAVAILABLE.value(),
                 Messages.get("error.enrollment.collectionHalted", request), retryAfterSeconds = 5)

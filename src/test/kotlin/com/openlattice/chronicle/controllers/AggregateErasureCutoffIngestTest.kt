@@ -240,7 +240,7 @@ class AggregateErasureCutoffIngestTest : ServerSweepTestFixture() {
     ) { study, storage, upload ->
         val now = OffsetDateTime.now()
         val usage = ChronicleUsageEvent("example.app", "Move to Foreground", timestamp = now.plusHours(1),
-            timezone = "UTC", user = "", applicationLabel = "Fixture", clientEventId = UUID.randomUUID(),
+            timezone = "UTC", applicationLabel = "Fixture", clientEventId = UUID.randomUUID(),
             usageIdentityVersion = 2, uncertainReread = false)
         val oldUsage = usage.copy(clientEventId = UUID.randomUUID(), timestamp = now.minusHours(1))
         val refusedUsage = oldUsage.copy(clientEventId = UUID.randomUUID(), appPackageName = "android",
@@ -274,7 +274,9 @@ class AggregateErasureCutoffIngestTest : ServerSweepTestFixture() {
         assertEquals(setOf(sensor.id.toString()), eventIds(study, "android_sensor_data", "sample_id"))
     }
 
-    @Test fun androidDiagnosticsDistinguishClockDisputeFromAnErasedRecord() = withEnrolledDevice { study, storage, upload ->
+    @Test fun androidDiagnosticsDistinguishClockDisputeFromAnErasedRecord() = withEnrolledDevice(
+        setOf(AndroidCollectionSource.UPLOAD_DIAGNOSTICS),
+    ) { study, storage, upload ->
         val now = OffsetDateTime.now()
         fun diagnostic(captured: OffsetDateTime) = AndroidUploadDiagnosticEvent(UUID.randomUUID().toString(),
             captured.toLocalDate(), "BATTERY", "TIMEOUT", 1, captured, captured)

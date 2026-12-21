@@ -363,16 +363,17 @@ class DataCollectionSettingsVersionTest {
         StudySettings(mapOf(StudySettingType.DataCollection to setting))
 
     @Test
-    fun `disabling upload telemetry is rejected because the Play client refuses to enroll without it`() {
-        val error = assertThrows(IllegalArgumentException::class.java) {
+    fun `upload diagnostics may be disabled optional or required`() {
+        val diagnostics = AndroidCollectionSource.UPLOAD_DIAGNOSTICS
+        assertTrue(diagnostics.consentGated)
+        for (setting in listOf(AndroidSourceSetting(false), AndroidSourceSetting(true), AndroidSourceSetting(true, required = true))) {
             validateClientSupportedCollectionPolicy(
                 CollectionSettings(
-                    android = AndroidCollectionSection(mapOf(AndroidCollectionSource.UPLOAD_DIAGNOSTICS to AndroidSourceSetting(enabled = false))),
+                    android = AndroidCollectionSection(mapOf(diagnostics to setting)),
                     ios = IosCollectionSection(),
                 ),
             )
         }
-        assertTrue(error.message.orEmpty(), error.message.orEmpty().contains("android_upload_diagnostics cannot be disabled"))
     }
 
     private fun update(setting: CollectionSettings): StudyUpdate = StudyUpdate(settings = settings(setting))

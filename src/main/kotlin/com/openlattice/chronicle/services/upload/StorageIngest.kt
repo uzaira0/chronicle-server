@@ -21,7 +21,7 @@ internal data class AndroidRowReceipt(val acceptedIds: List<String>, val setting
         val attribute = AndroidRowReceipt::class.java.name
 
         fun stage(family: Int, rows: List<IngestRow>, request: CollectionUploadRequest) {
-            if (family != 4 && family !in 6..14) return
+            if (family != 4 && family !in 6..14 && family !in 28..31) return
             val http = (RequestContextHolder.getRequestAttributes() as? ServletRequestAttributes)?.request ?: return
             if (http.getHeader(HEADER) != "1") return
             val version = request.settingsVersion ?: return
@@ -108,9 +108,9 @@ internal class StorageIngest(
                 SELECT ?, ?, ?, ? WHERE NOT EXISTS (
                     SELECT FROM builds WHERE platform = ? AND distribution = ? AND version = ? AND build_number = ?
                 ) ON CONFLICT DO NOTHING
-            """, *keys, *keys)
+            """, args = keys + keys)
             query("SELECT build_id FROM builds WHERE platform = ? AND distribution = ? AND version = ? AND build_number = ?",
-                *keys) { it.getInt(1) }.single()
+                args = keys) { it.getInt(1) }.single()
         }
     }
 
@@ -146,13 +146,50 @@ internal class StorageIngest(
 
     private fun prepare(stream: Long, source: String, table: String, rows: List<IngestRow>): Prepared {
         if (rows.isEmpty()) return Prepared(0) {}
+        val androidDiagnostics = source == "android_upload_diagnostics" && table == UploadDiagnosticsUploadService.TABLE
+        val newAliases = mutableMapOf<String, UUID>()
+        val incoming = assignIds(stream, table, rows, newAliases)
+        val fields = rows.first().fields.keys
+        check(rows.all { it.fields.keys == fields })
+        val columns = fields.joinToString()
+        val screenTime = table == "ios_screen_time_captures"
+        val repeated = if (screenTime) groupLegacyScreenTime(rows) else emptySet()
+        val payload = mapper.writeValueAsString(rows.map { row -> row.screenLabels?.let { row.fields + it } ?: row.fields })
+        checkDiagnosticIds(stream, source, table, payload, incoming.keys)
+        val existing = checkReplays(table, fields, payload, incoming, androidDiagnostics)
+        if (androidDiagnostics && existing.isNotEmpty()) execute(MERGE_DIAGNOSTICS, payload)
+        val duplicates = existing.keys + repeated
+        val fresh = rows.size - duplicates.size
+        newAliases.values.removeAll(duplicates)
+        if (newAliases.isNotEmpty()) {
+            check(execute("""
+                INSERT INTO client_record_ids(stream_id, client_id, record_id)
+                SELECT ?, * FROM unnest(?::text[], ?::uuid[])
+            """, stream, newAliases.keys.toTypedArray(), newAliases.values.toTypedArray()) == newAliases.size)
+        }
+        return Prepared(fresh) { upload ->
+            if (fresh == 0) return@Prepared
+            val insertPayload = if (screenTime) {
+                mapper.writeValueAsString(incoming.filterKeys { it !in duplicates }.values.map { row ->
+                    row.fields.apply { put("screen_time_item_id", screenTimeItem(stream, checkNotNull(row.screenLabels))) }
+                })
+            } else payload
+            check(execute("""
+                INSERT INTO public.$table (upload_id, $columns)
+                SELECT ?, $columns FROM json_populate_recordset(NULL::public.$table, ?::json)
+                WHERE record_id <> ALL(?::uuid[])
+            """, upload, insertPayload, duplicates.toTypedArray()) == fresh)
+        }
+    }
+
+    private fun assignIds(
+        stream: Long, table: String, rows: List<IngestRow>, newAliases: MutableMap<String, UUID>,
+    ): Map<UUID, IngestRow> {
         val aliases = query("""
             SELECT client_id, record_id FROM client_record_ids WHERE stream_id = ? AND client_id = ANY(?)
         """, stream, rows.map { it.clientId }.toTypedArray()) {
             it.getString(1) to it.getObject(2, UUID::class.java)
         }.toMap()
-        val androidDiagnostics = source == "android_upload_diagnostics" && table == UploadDiagnosticsUploadService.TABLE
-        val newAliases = mutableMapOf<String, UUID>()
         val moved = mutableMapOf<UUID, String>()
         val incoming = rows.associateBy { row ->
             val id = aliases[row.clientId] ?: run {
@@ -178,22 +215,25 @@ internal class StorageIngest(
             }
             if (reused.isNotEmpty()) throw UploadRowRejectedException("Stored record differs", rejectedRows = reused)
         }
-        val fields = rows.first().fields.keys
-        check(rows.all { it.fields.keys == fields })
-        val columns = fields.joinToString()
-        val screenTime = table == "ios_screen_time_captures"
-        val repeated = if (screenTime) groupLegacyScreenTime(rows) else emptySet()
-        val payload = mapper.writeValueAsString(rows.map { row -> row.screenLabels?.let { row.fields + it } ?: row.fields })
+        return incoming
+    }
+
+    private fun checkDiagnosticIds(stream: Long, source: String, table: String, payload: String, ids: Set<UUID>) {
         if (source == IOS_DIAGNOSTICS && table == UploadDiagnosticsUploadService.TABLE) checkStoredIntervals(payload)
         if (table == "release_spans" || source == IOS_DIAGNOSTICS) {
             val other = if (table == "release_spans") UploadDiagnosticsUploadService.TABLE else "release_spans"
             val reused = query("SELECT record_id FROM public.$other WHERE stream_id = ? AND record_id = ANY(?)",
-                stream, incoming.keys.toTypedArray()) {
+                stream, ids.toTypedArray()) {
                 RejectedUploadRow(it.getString(1), UploadRowRejectionReason.CONTENT_DIFFERS)
             }
             if (reused.isNotEmpty()) throw UploadRowRejectedException("Diagnostic identity reused", rejectedRows = reused)
         }
-        val existing = if (screenTime) {
+    }
+
+    private fun checkReplays(
+        table: String, fields: Set<String>, payload: String, incoming: Map<UUID, IngestRow>, androidDiagnostics: Boolean,
+    ): Map<UUID, Boolean> {
+        val existing = if (table == "ios_screen_time_captures") {
             matchScreenTime(payload, fields)
         } else {
             val comparison = if (androidDiagnostics) DIAGNOSTIC_MATCH else recordMatch(table, fields)
@@ -215,35 +255,13 @@ internal class StorageIngest(
             RejectedUploadRow(incoming.getValue(it).clientId, UploadRowRejectionReason.CONTENT_DIFFERS)
         }
         if (conflicts.isNotEmpty()) throw UploadRowRejectedException("Stored record differs", rejectedRows = conflicts)
-        if (rows.any { it.replayOnly }) {
+        if (incoming.values.any { it.replayOnly }) {
             val held = incoming.filter { (id, row) -> row.replayOnly && id !in existing }.values.map {
                 RejectedUploadRow(it.clientId, UploadRowRejectionReason.CUTOFF_UNRESOLVED)
             }
             if (held.isNotEmpty()) throw UploadRowRejectedException("Unverified erasure operation", rejectedRows = held)
         }
-        if (androidDiagnostics && existing.isNotEmpty()) execute(MERGE_DIAGNOSTICS, payload)
-        val duplicates = existing.keys + repeated
-        val fresh = rows.size - duplicates.size
-        newAliases.values.removeAll(duplicates)
-        if (newAliases.isNotEmpty()) {
-            check(execute("""
-                INSERT INTO client_record_ids(stream_id, client_id, record_id)
-                SELECT ?, * FROM unnest(?::text[], ?::uuid[])
-            """, stream, newAliases.keys.toTypedArray(), newAliases.values.toTypedArray()) == newAliases.size)
-        }
-        return Prepared(fresh) { upload ->
-            if (fresh == 0) return@Prepared
-            val insertPayload = if (screenTime) {
-                mapper.writeValueAsString(incoming.filterKeys { it !in duplicates }.values.map { row ->
-                    row.fields.apply { put("screen_time_item_id", screenTimeItem(stream, checkNotNull(row.screenLabels))) }
-                })
-            } else payload
-            check(execute("""
-                INSERT INTO public.$table (upload_id, $columns)
-                SELECT ?, $columns FROM json_populate_recordset(NULL::public.$table, ?::json)
-                WHERE record_id <> ALL(?::uuid[])
-            """, upload, insertPayload, duplicates.toTypedArray()) == fresh)
-        }
+        return existing
     }
 
     // Only the conversion ledger establishes V17 origin. Its build and clock offsets came from

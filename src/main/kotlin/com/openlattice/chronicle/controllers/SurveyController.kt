@@ -145,7 +145,7 @@ public open class SurveyController @Inject constructor(
     )
     override fun setAppsFilteredForStudyAppUsageSurvey(
         @PathVariable(STUDY_ID) studyId: UUID,
-        @Valid @RequestBody appPackages: Set<String>,
+        @RequestBody appPackages: Set<String>,
         @org.springframework.web.bind.annotation.RequestHeader(value = "If-Match", required = false) ifMatch: String?,
     ): OK {
         ensureWriteAccess(AclKey(studyId))
@@ -170,7 +170,7 @@ public open class SurveyController @Inject constructor(
     )
     override fun filterAppForStudyAppUsageSurvey(
         @PathVariable(STUDY_ID) studyId: UUID,
-        @Valid @RequestBody appPackages: Set<String>,
+        @RequestBody appPackages: Set<String>,
     ): OK {
         ensureWriteAccess(AclKey(studyId))
         return audited(
@@ -190,7 +190,7 @@ public open class SurveyController @Inject constructor(
     )
     override fun allowAppForStudyAppUsageSurvey(
         @PathVariable(STUDY_ID) studyId: UUID,
-        @Valid @RequestBody appPackages: Set<String>,
+        @RequestBody appPackages: Set<String>,
     ): OK {
         ensureWriteAccess(AclKey(studyId))
         return audited(
@@ -220,10 +220,6 @@ public open class SurveyController @Inject constructor(
         return realStudyId
     }
 
-    private fun usageThreshold(studyId: UUID, thresholdInSeconds: Int?, setting: (SurveySettings) -> Int): Int =
-        thresholdInSeconds ?: setting(studyService.getStudySettings(studyId)
-            .getOrDefault(StudySettingType.Survey, SurveySettings()) as SurveySettings)
-
     @Timed
     @GetMapping(
         path = [STUDY_ID_PATH + PARTICIPANT_PATH + PARTICIPANT_ID_PATH + DEVICE_USAGE_PATH],
@@ -240,7 +236,8 @@ public open class SurveyController @Inject constructor(
         // Participant format validation prevents injection; data query is scoped to (studyId, participantId)
         val deviceUsageData = surveysService.getDeviceUsageData(realStudyId, participantId, startDateTime, endDateTime)
 
-        val threshold = usageThreshold(realStudyId, thresholdInSeconds, SurveySettings::deviceUsageThresholdInSeconds)
+        val threshold = thresholdInSeconds ?: (studyService.getStudySettings(realStudyId)
+            .getOrDefault(StudySettingType.Survey, SurveySettings()) as SurveySettings).deviceUsageThresholdInSeconds
         val packagesToKeep = deviceUsageData.usageByPackage.filterValues { it <= threshold }.keys
         val usageByPackage = deviceUsageData.usageByPackage - packagesToKeep
         auditService.logWithContext {
@@ -342,7 +339,7 @@ public open class SurveyController @Inject constructor(
         @PathVariable(STUDY_ID) studyId: UUID,
         @PathVariable(PARTICIPANT_ID) participantId: String,
         @RequestParam(DATE) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) date: LocalDate,
-        @Valid @RequestBody @Size(max = 10_000) answers: List<AppUsageAnswer>,
+        @RequestBody @Size(max = 10_000) answers: List<@Valid AppUsageAnswer>,
     ) {
         val realStudyId = studyService.requireStudyId(studyId)
         requireKnownParticipant(realStudyId, participantId)
@@ -497,7 +494,7 @@ public open class SurveyController @Inject constructor(
         @PathVariable(STUDY_ID) studyId: UUID,
         @PathVariable(PARTICIPANT_ID) participantId: String,
         @PathVariable(QUESTIONNAIRE_ID) questionnaireId: UUID,
-        @Valid @RequestBody @Size(max = 10_000) responses: List<QuestionnaireResponse>,
+        @RequestBody @Size(max = 10_000) responses: List<@Valid QuestionnaireResponse>,
     ): OK {
         val realStudyId = studyService.requireStudyId(studyId)
         requireKnownParticipant(realStudyId, participantId)
@@ -550,11 +547,11 @@ public open class SurveyController @Inject constructor(
         @PathVariable(STUDY_ID) studyId: UUID,
         @PathVariable(QUESTIONNAIRE_ID) questionnaireId: UUID,
         @PathVariable(TYPE) fileType: FileType,
-    ): Iterable<Map<String, Any>> = questionnaireDownload(studyId, questionnaireId, fileType, 1)
+    ): QuestionnaireExportRows = questionnaireDownload(studyId, questionnaireId, fileType, 1)
 
     private fun questionnaireDownload(
         studyId: UUID, questionnaireId: UUID, fileType: FileType, schemaVersion: Int,
-    ): Iterable<Map<String, Any>> {
+    ): QuestionnaireExportRows {
         ensureReadAccess(AclKey(studyId))
         if (fileType == FileType.parquet) throw ResponseStatusException(HttpStatus.NOT_ACCEPTABLE)
         val data = when (schemaVersion) {
@@ -580,11 +577,11 @@ public open class SurveyController @Inject constructor(
     public fun getQuestionnaireResponses(
         @PathVariable(STUDY_ID) studyId: UUID,
         @PathVariable(QUESTIONNAIRE_ID) questionnaireId: UUID,
-        @RequestParam(value = TYPE) fileType: FileType,
-        @RequestParam(value = FILE_NAME) fileName: String?,
+        @RequestParam(TYPE) fileType: FileType,
+        @RequestParam(FILE_NAME) fileName: String?,
         httpServletResponse: HttpServletResponse,
-        @RequestParam(value = "schemaVersion", required = false) schemaVersion: Int? = null,
-    ): Iterable<Map<String, Any>> {
+        @RequestParam("schemaVersion", required = false) schemaVersion: Int? = null,
+    ): QuestionnaireExportRows {
 
         val data = questionnaireDownload(studyId, questionnaireId, fileType, schemaVersion ?: 1)
 
@@ -607,11 +604,11 @@ public open class SurveyController @Inject constructor(
     public fun postQuestionnaireResponses(
         @PathVariable(STUDY_ID) studyId: UUID,
         @PathVariable(QUESTIONNAIRE_ID) questionnaireId: UUID,
-        @RequestParam(value = TYPE) fileType: FileType,
-        @RequestParam(value = FILE_NAME) fileName: String?,
+        @RequestParam(TYPE) fileType: FileType,
+        @RequestParam(FILE_NAME) fileName: String?,
         httpServletResponse: HttpServletResponse,
-        @RequestParam(value = "schemaVersion", required = false) schemaVersion: Int? = null,
-    ): Iterable<Map<String, Any>> =
+        @RequestParam("schemaVersion", required = false) schemaVersion: Int? = null,
+    ): QuestionnaireExportRows =
         getQuestionnaireResponses(studyId, questionnaireId, fileType, fileName, httpServletResponse, schemaVersion)
 
     /**
@@ -656,3 +653,5 @@ public open class SurveyController @Inject constructor(
         }
     }
 }
+
+private typealias QuestionnaireExportRows = Iterable<Map<String, Any>>

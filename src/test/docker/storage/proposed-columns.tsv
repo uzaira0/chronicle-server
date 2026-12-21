@@ -494,12 +494,12 @@ audit	request_method	text	audit	request_method	text	keep	outside fixture
 chronicle_usage_events	study_id	varchar(36)	android_usage_events		uuid	move	join inputs
 chronicle_usage_events	participant_id	text	android_usage_events			move	join inputs
 chronicle_usage_events	app_package_name	text	android_usage_events	app_package_name	text	keep	name and type match
-chronicle_usage_events	activity_class	text	android_usage_events	activity_class	text	keep	name and type match
+chronicle_usage_events	activity_class	text	android_in_app_sections	activity_class	text	move	name and type match
 chronicle_usage_events	interaction_type	text	android_usage_events	interaction_type	text	keep	name and type match
 chronicle_usage_events	event_type	integer	android_usage_events	event_type	integer	keep	name and type match
 chronicle_usage_events	event_timestamp	timestamptz	android_usage_events	occurred_at	timestamptz	rename	name and type match
 chronicle_usage_events	timezone	text	android_usage_events	timezone, offset_seconds	text, integer	keep	projection inputs
-chronicle_usage_events	username	text	android_usage_events	username	text	keep	name and type match
+chronicle_usage_events	username	text	android_shared_device_use	answer	text	move	name and type match
 chronicle_usage_events	application_label	text	android_usage_events	application_label	text	keep	name and type match
 chronicle_usage_events	uploaded_at	timestamptz	android_usage_events	upload_id	bigint	move	name and type match
 chronicle_usage_events	client_event_id	text	android_usage_events	record_id	uuid	preserve-id	identity bridge
@@ -802,7 +802,7 @@ ios_user_identification	recorded_at	timestamptz	ios_user_identifications	recorde
 ios_user_identification	timezone	text	ios_user_identifications	zone_id, offset_seconds	integer, integer	intern	projection inputs
 ios_user_identification	prompted_at	timestamptz	ios_user_identifications	prompted_at	timestamptz	keep	name and type match
 ios_user_identification	answered_at	timestamptz	ios_user_identifications	answered_at	timestamptz	keep	name and type match
-ios_user_identification	answer	text	ios_user_identifications	answer	smallint	retype	name and type match
+ios_user_identification	answer	text	ios_user_identifications	answer	text	keep	name and type match
 ios_user_identification	prompt_trigger	text	ios_user_identifications	prompt_trigger	smallint	retype	name and type match
 ios_user_identification	threshold_minutes	integer	ios_user_identifications	threshold_minutes	integer	keep	name and type match
 ios_user_identification	producer_version	text	ios_user_identifications	build_id	integer	preserve-id	identity bridge

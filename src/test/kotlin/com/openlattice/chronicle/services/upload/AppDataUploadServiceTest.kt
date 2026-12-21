@@ -53,7 +53,6 @@ class AppDataUploadServiceTest {
         interactionType = "Move to Foreground",
         timestamp = OffsetDateTime.now(),
         timezone = "UTC",
-        user = "",
         applicationLabel = "Example",
         clientEventId = UUID.randomUUID(), usageIdentityVersion = 2, uncertainReread = false,
     )
@@ -133,7 +132,8 @@ class AppDataUploadServiceTest {
         val kept = usageEvent().copy(clientEventId = UUID.randomUUID())
         val btreeMaxItemBytes = 2704
         val longLabel = kept.copy(applicationLabel = "x".repeat(btreeMaxItemBytes), clientEventId = UUID.randomUUID())
-        val oversized = kept.copy(activityClass = "é".repeat(btreeMaxItemBytes / 2), clientEventId = UUID.randomUUID())
+        val oversized = kept.copy(interactionType = "Foreground Service Start", eventType = 19,
+            serviceClass = "é".repeat(btreeMaxItemBytes / 2), clientEventId = UUID.randomUUID())
         val counter = ChronicleMetrics.uploadErrors.labels("android_usage", "index_key_too_large")
         val before = counter.get()
         val stored = service.uploadAndroidUsageEvents(studyId, "p1", UUID.randomUUID(), listOf(kept, longLabel, oversized))

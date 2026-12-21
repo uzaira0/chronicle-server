@@ -333,6 +333,10 @@ class EnrollmentServiceMutationTest {
         whenever(insertPs.executeQuery()).doReturn(insertRs)
         val insertConn: Connection = mock()
         whenever(insertConn.prepareStatement(any())).doReturn(insertPs)
+        // The study has no participant limit row, so the limit check reads nothing.
+        val limitPs: PreparedStatement = mock()
+        whenever(limitPs.executeQuery()).doReturn(mock())
+        whenever(insertConn.prepareStatement(EnrollmentService.PARTICIPANT_LIMIT_SQL)).doReturn(limitPs)
         allowReuse(insertConn)
         val insertHds: HikariDataSource = mock()
         whenever(insertHds.connection).doReturn(insertConn)

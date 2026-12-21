@@ -79,8 +79,8 @@ class ApiKeyMixedCredentialsTests : ChronicleServerTests() {
         val participant = TestDataFactory.participant()
         clientUser1.studyApi.registerParticipant(studyId, participant)
         val result = readModifyWrite("$base/$studyId/participant/${participant.participantId}/annotations",
-            createKey(studyId, ApiKeyScope.WRITE), ParticipantAnnotationsUpdate(Optional.of("updated by key")))
-        assertEquals("updated by key", mapper.readTree(result.body()).get("participantNotes").asText())
+            createKey(studyId, ApiKeyScope.WRITE), ParticipantAnnotationsUpdate(Optional.of(listOf("updated by key"))))
+        assertEquals("updated by key", mapper.readTree(result.body()).get("participantTags").single().asText())
     }
 
     @Test
@@ -168,7 +168,9 @@ class ApiKeyMixedCredentialsTests : ChronicleServerTests() {
                 .method("PATCH", HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(AppUsageSurveySetting())))
             if (precondition != null) request.header(EditRevisionApi.IF_MATCH, precondition)
             val result = send(request)
-            assertEquals(result.body(), if (precondition == revision) 200 else 428, result.statusCode())
+            // No If-Match needs a revision (428); a wildcard is refused as a malformed precondition (400, as EntityTagsTest).
+            val expected = when (precondition) { revision -> 200; "*" -> 400; else -> 428 }
+            assertEquals(result.body(), expected, result.statusCode())
         }
     }
 

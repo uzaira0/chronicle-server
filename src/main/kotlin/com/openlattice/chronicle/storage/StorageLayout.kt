@@ -18,6 +18,39 @@ internal object StorageLayout {
                count(*) FROM public.chronicle_storage_history
     """
 
+    // The original pg19-1 marker predates separated types. Check the schema once at startup, before serving traffic.
+    private const val MISSING_SEPARATED_TYPES = """
+        SELECT * FROM (VALUES
+            ('android_usage_events', 'standby_bucket'),
+            ('android_usage_events', 'service_class'),
+            ('android_system_events', 'event_type'),
+            ('android_in_app_sections', 'activity_class'),
+            ('android_shared_device_use', 'answer'),
+            ('android_notifications', 'event_type'),
+            ('ios_screen_time_captures', 'selection_changed_at'),
+            ('export_ios_screen_time_usage', 'selection_changed_at')
+        ) AS required(relation, field)
+        WHERE NOT EXISTS (
+            SELECT FROM pg_catalog.pg_attribute
+            WHERE attrelid = to_regclass('public.' || required.relation)
+              AND attname = required.field AND NOT attisdropped
+        )
+    """
+
+    fun verifyForStartup(connection: Connection): Boolean {
+        if (!isModern(connection)) return false
+        connection.createStatement().use { sql ->
+            sql.executeQuery(MISSING_SEPARATED_TYPES).use { rows ->
+                check(!rows.next()) {
+                    "Incompatible PostgreSQL 19 storage: missing ${rows.getString(1)}.${rows.getString(2)}. " +
+                        "Keep this database intact and use a fresh installation with an empty database. " +
+                        "This release cannot upgrade earlier PostgreSQL 19 layouts in place."
+                }
+            }
+        }
+        return true
+    }
+
     fun isModern(connection: Connection): Boolean {
         val major = connection.metaData.databaseMajorVersion
         if (major < 19) return false

@@ -1,10 +1,62 @@
 package com.openlattice.chronicle.storage
 
 import java.sql.Connection
+import java.time.Duration
 import java.time.OffsetDateTime
 import java.util.UUID
+import java.util.concurrent.Semaphore
 
 internal class ConsentCopyPending : RuntimeException("Required consent copy pending")
+
+/**
+ * Keeps an enrollment request open while the backup sidecar publishes the consent copy. The sidecar starts within
+ * a second (selfhost/backup-image/init.sh) and one publication runs eight Restic commands, each deriving the
+ * repository key again. Without this wait the phone learned the result only at its next five-second retry
+ * (Retry-After in ChronicleServerExceptionHandler.consentCopyPending). A wait that reaches [limit], or that finds
+ * [waiters] already taken, ends with the same 503 as before, and the phone retries.
+ */
+public class ConsentCopyWait(
+    private val limit: Duration = Duration.ofSeconds(20),
+    private val interval: Duration = Duration.ofMillis(200),
+    private val waiters: Semaphore = Semaphore(16),
+    private val nanoTime: () -> Long = System::nanoTime,
+    private val pause: (Duration) -> Unit = { Thread.sleep(it.toMillis()) },
+) {
+    public fun <T> await(attempt: () -> T): T {
+        val first = try {
+            return attempt()
+        } catch (pending: ConsentCopyPending) {
+            pending
+        }
+        if (!waiters.tryAcquire()) throw first
+        try {
+            return retryUntil(nanoTime() + limit.toNanos(), first, attempt)
+        } finally {
+            waiters.release()
+        }
+    }
+
+    private fun <T> retryUntil(deadline: Long, first: ConsentCopyPending, attempt: () -> T): T {
+        while (true) {
+            pauseOrThrow(first)
+            try {
+                return attempt()
+            } catch (pending: ConsentCopyPending) {
+                if (nanoTime() - deadline >= 0) throw pending
+            }
+        }
+    }
+
+    /** An interrupted wait keeps the interrupt and ends with the first refusal. */
+    private fun pauseOrThrow(first: ConsentCopyPending) {
+        try {
+            pause(interval)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw first
+        }
+    }
+}
 
 internal object ConsentRecovery {
     /** Caller already locked the unrevoked invitation and authenticated its entire binding. */

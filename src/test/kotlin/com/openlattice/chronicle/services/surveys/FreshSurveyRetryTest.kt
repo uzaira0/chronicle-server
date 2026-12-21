@@ -1,5 +1,6 @@
 package com.openlattice.chronicle.services.surveys
 
+import com.openlattice.chronicle.testing.executeFixture
 import com.geekbeast.configuration.postgres.PostgresFlavor
 import com.geekbeast.mappers.mappers.ObjectMappers
 import com.geekbeast.rhizome.KotlinDelegatedStringSet
@@ -85,20 +86,7 @@ class FreshSurveyRetryTest {
             ) { db -> surveys.submitAppUsageDay(db, study, "p", date, answers, rules) }
 
             val key = UUID.randomUUID()
-            fun checkCommitted() = pool.connection.use { db ->
-                val expected = StoredAnswer("org.example", start.toInstant(), date, zone, listOf("Child"))
-                assertEquals(listOf(expected), AppUsageSurveyStore(storage).answers(db, study, "p"))
-                db.createStatement().use { sql ->
-                    sql.executeQuery("""
-                        SELECT idempotency_key, status FROM participant_form_submission_receipts WHERE study_id = '$study'
-                    """).use { rows ->
-                        assertTrue(rows.next())
-                        assertEquals(key, rows.getObject(1, UUID::class.java))
-                        assertEquals("COMPLETED", rows.getString(2))
-                        assertFalse(rows.next())
-                    }
-                }
-            }
+            fun checkCommitted() = checkCommittedOnce(pool, storage, key)
 
             assertFalse(submit(key).replayed)
             checkCommitted()
@@ -108,6 +96,21 @@ class FreshSurveyRetryTest {
             assertEquals(409, conflict.statusCode.value())
             assertEquals(AppUsageDayConflict.ALREADY_ANSWERED, conflict.conflict)
             checkCommitted()
+        }
+    }
+
+    private fun checkCommittedOnce(pool: HikariDataSource, storage: StorageResolver, key: UUID) = pool.connection.use { db ->
+        val expected = StoredAnswer("org.example", start.toInstant(), date, zone, listOf("Child"))
+        assertEquals(listOf(expected), AppUsageSurveyStore(storage).answers(db, study, "p"))
+        db.createStatement().use { sql ->
+            sql.executeQuery("""
+                SELECT idempotency_key, status FROM participant_form_submission_receipts WHERE study_id = '$study'
+            """).use { rows ->
+                assertTrue(rows.next())
+                assertEquals(key, rows.getObject(1, UUID::class.java))
+                assertEquals("COMPLETED", rows.getString(2))
+                assertFalse(rows.next())
+            }
         }
     }
 
@@ -124,27 +127,27 @@ class FreshSurveyRetryTest {
             sql.executeUpdate()
         }
         db.createStatement().use { sql ->
-            sql.execute("""
+            sql.executeFixture("""
                 WITH candidate AS (INSERT INTO candidates (candidate_id) VALUES (gen_random_uuid()) RETURNING candidate_id)
                 INSERT INTO study_participants (study_id, participant_id, candidate_id, participation_status)
-                SELECT '$study', 'p', candidate_id, 'ENROLLED' FROM candidate;
+                SELECT ?, 'p', candidate_id, 'ENROLLED' FROM candidate;
                 INSERT INTO devices (study_id, participant_id, random_device_id, device_type, source_device)
-                VALUES ('$study', 'p', '$phone', 'Android', '{}');
+                VALUES (?, 'p', ?, 'Android', '{}');
                 INSERT INTO api_keys (key_id, study_id, key_hash, key_prefix, scope, created_by, created_at, expires_at,
                     participant_id, random_device_id)
-                VALUES (gen_random_uuid(), '$study', gen_random_uuid()::text, 'test', 'WRITE', 'fixture', '$start',
-                    now() + interval '1 day', 'p', '$phone');
+                VALUES (gen_random_uuid(), ?, gen_random_uuid()::text, 'test', 'WRITE', 'fixture', ?,
+                    now() + interval '1 day', 'p', ?);
                 INSERT INTO participant_form_access_codes (access_code_id, token_hash, study_id, participant_id,
                     form_kind, issuer_type, issued_by, exchanged_at, expires_at)
-                VALUES ('$code', sha256(uuid_send('$code'::uuid)), '$study', 'p', 'APP_USAGE', 'RESEARCHER',
+                VALUES (?, sha256(uuid_send(?::uuid)), ?, 'p', 'APP_USAGE', 'RESEARCHER',
                     'fixture', now(), now() + interval '1 day');
-                SET LOCAL app.authorized_studies = '$study';
+                SELECT set_config('app.authorized_studies', ?, true);
                 SET LOCAL app.is_admin = 'false';
                 SET LOCAL ROLE chronicle_app;
-            """)
+            """, study, study, phone, study, start, phone, code, code, study, study)
         }
         fun event(minutes: Long, kind: String, type: Int) = ChronicleUsageEvent(
-            "org.example", kind, type, start.plusMinutes(minutes), zone.id, "", "Example", null, UUID.randomUUID(), 2, false,
+            "org.example", kind, type, start.plusMinutes(minutes), zone.id, "Example", null, null, UUID.randomUUID(), 2, false,
         )
         val events = listOf(event(1, "Activity Resumed", 1), event(4, "Activity Paused", 2))
         StorageIngest(db, CollectionUploadRequest(study, "p", phone, null, null), 300, 200).usageEvents(events, events.size)

@@ -192,15 +192,15 @@ abstract class ServerSweepTestFixture {
         }
     }
 
-    protected fun assertParticipantAnnotations(hds: HikariDataSource, studyId: UUID, notes: String?, tags: List<String>) =
+    protected fun assertParticipantAnnotations(hds: HikariDataSource, studyId: UUID, tags: List<String>) =
         hds.connection.use { connection ->
             connection.prepareStatement(
-                "SELECT participant_notes, participant_tags FROM study_participants WHERE study_id = ?",
+                "SELECT participant_tags FROM study_participants WHERE study_id = ?",
             ).use {
                 it.setObject(1, studyId)
                 it.executeQuery().use { rows ->
-                    assertTrue(rows.next()); assertEquals(notes, rows.getString(1))
-                    assertEquals(tags, (rows.getArray(2).array as Array<*>).toList())
+                    assertTrue(rows.next())
+                    assertEquals(tags, (rows.getArray(1).array as Array<*>).toList())
                 }
             }
         }
@@ -210,7 +210,7 @@ abstract class ServerSweepTestFixture {
         seed(studyId, participantId)
         queuedRace(studyId, SweepRaceRow.PARTICIPANT) { storage ->
             if (annotations) studyService(storage).updateParticipantAnnotations(studyId, participantId,
-                ParticipantAnnotationsUpdate(participantNotes = Optional.of("note")))
+                ParticipantAnnotationsUpdate(participantTags = Optional.of(listOf("note"))))
             else studyService(storage).updateParticipationStatus(studyId, participantId, ParticipationStatus.PAUSED, expectedRevision = 0)
         }
     }
@@ -219,7 +219,7 @@ abstract class ServerSweepTestFixture {
 enum class SweepRaceRow(private val table: String, private val unchangedColumn: String,
                         private val idColumn: String = "study_id") {
     STUDY("studies", "title"),
-    PARTICIPANT("study_participants", "participant_notes"),
+    PARTICIPANT("study_participants", "candidate_id"),
     ACCESS_CODE("participant_form_access_codes", "revoked_at", "access_code_id");
 
     val select: String get() = "SELECT * FROM $table WHERE $idColumn = ? FOR UPDATE"

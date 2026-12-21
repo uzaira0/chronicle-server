@@ -38,15 +38,7 @@ class AuditRetirementTest {
         DriverManager.getConnection(url, "fresh_owner", pass).use { observer ->
             observer.autoCommit = false
             observer.transactionIsolation = Connection.TRANSACTION_READ_COMMITTED
-            val buffered = observer.createStatement().use { sql ->
-                sql.execute("SET LOCAL lock_timeout = '1s'")
-                val exists = sql.executeQuery("SELECT to_regclass('public.audit_buffer') IS NOT NULL").use {
-                    check(it.next())
-                    it.getBoolean(1)
-                }
-                if (exists) sql.execute("LOCK TABLE public.audit_buffer IN ACCESS EXCLUSIVE MODE")
-                exists
-            }
+            val buffered = lockBuffer(observer)
             HikariDataSource().use { pool ->
                 pool.jdbcUrl = url
                 pool.username = "fresh_owner"
@@ -65,22 +57,7 @@ class AuditRetirementTest {
                     request = AuditRequest("fixture-ref", "fixture-agent", "/fixture", "PATCH"),
                 )
                 val denial = success.copy(eventType = AuditEventType.ACCESS_DENIED, eventId = UUID.randomUUID(), request = null)
-                pool.connection.use { owner ->
-                    owner.autoCommit = false
-                    PinnedPlatformConnection.committing(pool, owner, commitWhen = { false }) {
-                        writer.recordEvents(listOf(success, denial))
-                        verifyRow(observer, success, present = false)
-                        verifyRow(observer, denial)
-                    }
-                    verifyRow(observer, success, present = false)
-                    verifyRow(observer, denial)
-                    repeat(2) {
-                        PinnedPlatformConnection.committing(pool, owner) {
-                            writer.recordEvents(owner, listOf(success))
-                        }
-                        verifyRow(observer, success)
-                    }
-                }
+                verifyOwnerRollback(pool, writer, observer, success, denial)
                 verifyReporting(pool, writer, observer, success, denial)
                 assertEquals(0, writer.recordEvents(listOf(denial)))
                 val collision = assertThrows(SQLException::class.java) {
@@ -92,17 +69,53 @@ class AuditRetirementTest {
                 verifyConcurrentReplay(pool, writer, observer, success.copy(eventId = UUID.randomUUID()), conflict = false)
                 verifyConcurrentReplay(pool, writer, observer, success.copy(eventId = UUID.randomUUID()), conflict = true)
 
-                // An outbox retry has a fresh audit UUID and the same stable deletion key.
-                val deletion = denial.copy(eventId = UUID.randomUUID(),
-                    data = denial.data + ("deletionAuditEventId" to UUID.randomUUID().toString()))
-                ScopedLogCapture("AUDIT").use { capture ->
-                    assertEquals(1, writer.recordEvents(listOf(deletion)))
-                    assertEquals(0, writer.recordEvents(listOf(deletion.copy(eventId = UUID.randomUUID()))))
-                    assertTrue(capture.messages.single().contains(deletion.eventId.toString()))
-                }
-                verifyRow(observer, deletion)
+                verifyDeletionKey(writer, observer, denial)
             }
         }
+    }
+
+    private fun lockBuffer(observer: Connection): Boolean = observer.createStatement().use { sql ->
+        sql.execute("SET LOCAL lock_timeout = '1s'")
+        val exists = sql.executeQuery("SELECT to_regclass('public.audit_buffer') IS NOT NULL").use {
+            check(it.next())
+            it.getBoolean(1)
+        }
+        if (exists) sql.execute("LOCK TABLE public.audit_buffer IN ACCESS EXCLUSIVE MODE")
+        exists
+    }
+
+    private fun verifyOwnerRollback(
+        pool: HikariDataSource, writer: PostgresAuditingManager, observer: Connection,
+        success: AuditableEvent, denial: AuditableEvent,
+    ) {
+        pool.connection.use { owner ->
+            owner.autoCommit = false
+            PinnedPlatformConnection.committing(pool, owner, commitWhen = { false }) {
+                writer.recordEvents(listOf(success, denial))
+                verifyRow(observer, success, present = false)
+                verifyRow(observer, denial)
+            }
+            verifyRow(observer, success, present = false)
+            verifyRow(observer, denial)
+            repeat(2) {
+                PinnedPlatformConnection.committing(pool, owner) {
+                    writer.recordEvents(owner, listOf(success))
+                }
+                verifyRow(observer, success)
+            }
+        }
+    }
+
+    private fun verifyDeletionKey(writer: PostgresAuditingManager, observer: Connection, denial: AuditableEvent) {
+        // An outbox retry has a fresh audit UUID and the same stable deletion key.
+        val deletion = denial.copy(eventId = UUID.randomUUID(),
+            data = denial.data + ("deletionAuditEventId" to UUID.randomUUID().toString()))
+        ScopedLogCapture("AUDIT").use { capture ->
+            assertEquals(1, writer.recordEvents(listOf(deletion)))
+            assertEquals(0, writer.recordEvents(listOf(deletion.copy(eventId = UUID.randomUUID()))))
+            assertTrue(capture.messages.single().contains(deletion.eventId.toString()))
+        }
+        verifyRow(observer, deletion)
     }
 
     private fun verifyReporting(

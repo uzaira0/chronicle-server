@@ -18,7 +18,10 @@ public class StoredDataRepository(private val storageResolver: StorageResolver) 
     ): Boolean {
         val storage = if (eventStorage) storageResolver.resolveAndGetFlavor(studyId).dataSource else storageResolver.getPlatformReadStorage()
         return BasePostgresIterable(StreamingReadTransaction(
-            storage, "SELECT EXISTS (SELECT 1 FROM ${table.name} WHERE study_id = ?)", fetchSize = 1,
+            storage,
+            if (table.name in DataDownloadService.PG19_ONLY_TABLES) "SELECT EXISTS (SELECT 1 WHERE false AND ?::text IS NOT NULL)"
+            else "SELECT EXISTS (SELECT 1 FROM ${table.name} WHERE study_id = ?)",
+            fetchSize = 1,
             modernSql = "SELECT EXISTS (SELECT 1 FROM ${exportSource(table)} WHERE study_id = ?)",
         ) { DataDownloadService.bindDownloadScope(it, studyId, emptySet(), eventStorage = eventStorage) }) {
             it.getBoolean(1)

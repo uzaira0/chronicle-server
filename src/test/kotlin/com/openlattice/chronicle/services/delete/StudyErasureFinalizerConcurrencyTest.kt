@@ -143,7 +143,7 @@ class StudyErasureFinalizerConcurrencyTest {
             val drain = com.openlattice.chronicle.services.upload.AppDataUploadService(resolver(drainPool), mock())
             val event = com.openlattice.chronicle.android.ChronicleUsageEvent(
                 appPackageName = "com.example.order", interactionType = "Move to Foreground",
-                timestamp = java.time.OffsetDateTime.now(), timezone = "UTC", user = "", applicationLabel = "Order",
+                timestamp = java.time.OffsetDateTime.now(), timezone = "UTC", applicationLabel = "Order",
                 clientEventId = UUID.randomUUID(), usageIdentityVersion = 2, uncertainReread = false)
             assertEquals(setOf(event.clientEventId),
                 drain.uploadAndroidUsageEvents(bufferedStudy, participant, UUID.randomUUID(), listOf(event)))

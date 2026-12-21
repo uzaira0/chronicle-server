@@ -57,7 +57,10 @@ public open class StudyLimitsEnforcementTask : HazelcastFixedRateTask<StudyLimit
         }
     }
 
-    /** Retention expiry alerts operators; deletion remains an explicit study action. */
+    /**
+     * Retention expiry alerts operators. Collection already stopped on the date (the duration check above covers the
+     * study end and the retention end); the study keeps its owners and deletion remains an explicit study action.
+     */
     private fun expireStudiesOutsideOfRetentionPeriod() {
         val deps = getDependency()
         val studiesToExpire = deps.studyLimitsManager.getStudiesExcceedingDataRetentionPeriod()

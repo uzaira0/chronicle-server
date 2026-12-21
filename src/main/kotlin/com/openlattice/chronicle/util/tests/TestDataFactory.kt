@@ -30,6 +30,8 @@ import com.openlattice.chronicle.study.StudyDuration
 import com.openlattice.chronicle.study.StudyFeature
 import com.openlattice.chronicle.study.StudyLimits
 import com.openlattice.chronicle.study.StudyParticipantPolicy
+import com.openlattice.chronicle.study.CollectionModeSetting
+import com.openlattice.chronicle.study.SilenceFormSetting
 import com.openlattice.chronicle.study.StudySettingType
 import com.openlattice.chronicle.study.StudySettings
 import com.openlattice.chronicle.study.StudyWithdrawalSetting
@@ -37,7 +39,6 @@ import com.openlattice.chronicle.survey.SurveySettings
 import com.openlattice.chronicle.timeusediary.TimeUseDiaryResponse
 import com.openlattice.chronicle.timeusediary.TimeUseDiarySettings
 import org.apache.commons.lang3.RandomStringUtils
-import org.apache.commons.lang3.RandomUtils
 import org.apache.commons.text.CharacterPredicates
 import org.apache.commons.text.RandomStringGenerator
 import java.security.SecureRandom
@@ -96,6 +97,8 @@ public class TestDataFactory private constructor() {
                     StudySettingType.ParticipantPolicy -> participantPolicy()
                     StudySettingType.AppUsageSurvey -> AppUsageSurveySetting()
                     StudySettingType.Withdrawal -> StudyWithdrawalSetting()
+                    StudySettingType.CollectionMode -> CollectionModeSetting()
+                    StudySettingType.SilenceForm -> SilenceFormSetting()
                 }
             })
 
@@ -275,13 +278,12 @@ public class TestDataFactory private constructor() {
             val usageEvents = (0 until count).map {
                 ChronicleUsageEvent(
                     RandomStringUtils.randomAlphanumeric(5),
-                    RandomStringUtils.randomAlphanumeric(5),
-                    RandomUtils.nextInt(0,100),
+                    // Basic fixtures authorize app transitions, not arbitrary secondary sources.
+                    "Activity Resumed",
+                    1,
                     OffsetDateTime.now(),
                     TimeZone.getDefault().id,
                     RandomStringUtils.randomAlphanumeric(5),
-                    RandomStringUtils.randomAlphanumeric(5),
-                    "com.example.Activity$it",
                     clientEventId = UUID.randomUUID(),
                     usageIdentityVersion = 2, uncertainReread = false,
                 )

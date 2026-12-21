@@ -12,6 +12,7 @@ import com.openlattice.chronicle.study.AndroidDiagnosticsPage
 import com.openlattice.chronicle.study.AndroidQuarantineSummary
 import com.openlattice.chronicle.study.AndroidQuarantinedRows
 import java.nio.charset.StandardCharsets
+import java.sql.ResultSet
 import java.time.LocalDate
 import java.time.OffsetDateTime
 import java.time.format.DateTimeParseException
@@ -105,33 +106,44 @@ public class UploadDiagnosticsQueryService(
         val after = cursor?.let(::decodeCursor)
         val diagnosticFilters = mutableListOf("study_id = ?")
         val diagnosticParameters = mutableListOf<Any>(studyId)
-        participantId?.let {
-            diagnosticFilters += "participant_id = ?"
-            diagnosticParameters += it
+        fun filter(condition: String, value: Any?) {
+            if (value != null) {
+                diagnosticFilters += condition
+                diagnosticParameters += value
+            }
         }
-        randomDeviceId?.let {
-            diagnosticFilters += "random_device_id = ?"
-            diagnosticParameters += it
-        }
-        fromDay?.let {
-            diagnosticFilters += "diagnostic_day >= ?"
-            diagnosticParameters += it
-        }
-        toDay?.let {
-            diagnosticFilters += "diagnostic_day <= ?"
-            diagnosticParameters += it
-        }
-        moduleFamily?.let {
-            diagnosticFilters += "module_family = ?"
-            diagnosticParameters += it
-        }
-        issueCode?.let {
-            diagnosticFilters += "issue_code = ?"
-            diagnosticParameters += it
-        }
+        filter("participant_id = ?", participantId)
+        filter("random_device_id = ?", randomDeviceId)
+        filter("diagnostic_day >= ?", fromDay)
+        filter("diagnostic_day <= ?", toDay)
+        filter("module_family = ?", moduleFamily)
+        filter("issue_code = ?", issueCode)
 
+        val sql = pageSql(diagnosticFilters, after != null, moduleFamily != null, issueCode != null)
+        if (after != null) {
+            diagnosticParameters.addAll(listOf(
+                after.day, after.day, after.participantId, after.participantId,
+                after.sortRandomDeviceId, after.sortRandomDeviceId, after.rowKind, after.rowKind, after.tieBreaker,
+            ))
+        }
+        diagnosticParameters += limit + 1
+        diagnosticParameters += studyId
+        moduleFamily?.let { diagnosticParameters += it }
+        issueCode?.let { diagnosticParameters += it }
+        val rows = readPage(sql, diagnosticParameters)
+        val hasMore = rows.size > limit
+        val pageRows = rows.take(limit)
+        return AndroidDiagnosticsPage(
+            items = pageRows.map { it.first },
+            nextCursor = if (hasMore) pageRows.lastOrNull()?.second?.let(::encodeCursor) else null,
+        )
+    }
+
+    private fun pageSql(
+        diagnosticFilters: List<String>, hasCursor: Boolean, filterModule: Boolean, filterIssue: Boolean,
+    ): String {
         val cursorFilter =
-            if (after == null) {
+            if (!hasCursor) {
                 ""
             } else {
                 """
@@ -144,8 +156,7 @@ public class UploadDiagnosticsQueryService(
                 ))
                 """.trimIndent()
             }
-        val sql =
-            """
+        return """
             WITH diagnostic_keys AS (
                 SELECT participant_id, random_device_id, diagnostic_day,
                        NULL::uuid AS alert_id, 0::integer AS row_kind,
@@ -182,75 +193,54 @@ public class UploadDiagnosticsQueryService(
                   AND diagnostic.participant_id = page_keys.participant_id
                   AND diagnostic.random_device_id = page_keys.random_device_id
                   AND diagnostic.diagnostic_day = page_keys.diagnostic_day
-                  ${if (moduleFamily != null) "AND diagnostic.module_family = ?" else ""}
-                  ${if (issueCode != null) "AND diagnostic.issue_code = ?" else ""}
+                  ${if (filterModule) "AND diagnostic.module_family = ?" else ""}
+                  ${if (filterIssue) "AND diagnostic.issue_code = ?" else ""}
             ) AS codes ON true
             ORDER BY page_keys.diagnostic_day DESC, page_keys.participant_id ASC, page_keys.sort_random_device_id ASC,
                      row_kind ASC, tie_breaker ASC
             """.trimIndent()
+    }
 
-        val rows =
-            storageResolver.getPlatformReadStorage().connection.use { connection ->
-                connection.diagnostics(sql).use { statement ->
-                    statement.queryTimeout = 30
-                    var index = 1
-                    diagnosticParameters.forEach { value ->
-                        when (value) {
-                            is UUID -> statement.setObject(index++, value)
-                            is LocalDate -> statement.setObject(index++, value)
-                            else -> statement.setString(index++, value.toString())
-                        }
-                    }
-                    if (after != null) {
-                        statement.setObject(index++, after.day)
-                        statement.setObject(index++, after.day)
-                        statement.setString(index++, after.participantId)
-                        statement.setString(index++, after.participantId)
-                        statement.setString(index++, after.sortRandomDeviceId)
-                        statement.setString(index++, after.sortRandomDeviceId)
-                        statement.setInt(index++, after.rowKind)
-                        statement.setInt(index++, after.rowKind)
-                        statement.setString(index++, after.tieBreaker)
-                    }
-                    statement.setInt(index++, limit + 1)
-                    statement.setObject(index++, studyId)
-                    if (moduleFamily != null) statement.setString(index++, moduleFamily)
-                    if (issueCode != null) statement.setString(index++, issueCode)
-                    statement.executeQuery().use { resultSet ->
-                        buildList {
-                            while (resultSet.next()) {
-                                val rowKind = resultSet.getInt("row_kind")
-                                val rowDay = resultSet.getObject("diagnostic_day", LocalDate::class.java)
-                                val rowParticipant = resultSet.getString("participant_id")
-                                val rowDevice = resultSet.getObject("random_device_id", UUID::class.java)
-                                val codes = if (rowKind == 0) parseCodes(resultSet.getString("codes_json")) else emptyList()
-                                add(
-                                    AndroidDiagnosticsHistoryRow(
-                                        participantId = rowParticipant,
-                                        randomDeviceId = rowDevice,
-                                        day = rowDay,
-                                        codes = codes,
-                                    ) to
-                                        Cursor(
-                                            day = rowDay,
-                                            participantId = rowParticipant,
-                                            sortRandomDeviceId = resultSet.getString("sort_random_device_id"),
-                                            rowKind = rowKind,
-                                            tieBreaker = resultSet.getString("tie_breaker"),
-                                        ),
-                                )
-                            }
-                        }
+    private fun readPage(sql: String, parameters: List<Any>): List<Pair<AndroidDiagnosticsHistoryRow, Cursor>> =
+        storageResolver.getPlatformReadStorage().connection.use { connection ->
+            connection.diagnostics(sql).use { statement ->
+                statement.queryTimeout = 30
+                parameters.forEachIndexed { index, value ->
+                    when (value) {
+                        is Int -> statement.setInt(index + 1, value)
+                        is String -> statement.setString(index + 1, value)
+                        else -> statement.setObject(index + 1, value)
                     }
                 }
+                statement.executeQuery().use(::historyRows)
             }
-        val hasMore = rows.size > limit
-        val pageRows = rows.take(limit)
-        return AndroidDiagnosticsPage(
-            items = pageRows.map { it.first },
-            nextCursor = if (hasMore) pageRows.lastOrNull()?.second?.let(::encodeCursor) else null,
-        )
-    }
+        }
+
+    private fun historyRows(resultSet: ResultSet): List<Pair<AndroidDiagnosticsHistoryRow, Cursor>> =
+        buildList {
+            while (resultSet.next()) {
+                val rowKind = resultSet.getInt("row_kind")
+                val rowDay = resultSet.getObject("diagnostic_day", LocalDate::class.java)
+                val rowParticipant = resultSet.getString("participant_id")
+                val rowDevice = resultSet.getObject("random_device_id", UUID::class.java)
+                val codes = if (rowKind == 0) parseCodes(resultSet.getString("codes_json")) else emptyList()
+                add(
+                    AndroidDiagnosticsHistoryRow(
+                        participantId = rowParticipant,
+                        randomDeviceId = rowDevice,
+                        day = rowDay,
+                        codes = codes,
+                    ) to
+                        Cursor(
+                            day = rowDay,
+                            participantId = rowParticipant,
+                            sortRandomDeviceId = resultSet.getString("sort_random_device_id"),
+                            rowKind = rowKind,
+                            tieBreaker = resultSet.getString("tie_breaker"),
+                        ),
+                )
+            }
+        }
 
     private fun parseCodes(json: String): List<AndroidDiagnosticCodeSummary> =
         mapper.readTree(json).map { node: JsonNode ->

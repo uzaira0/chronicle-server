@@ -3,6 +3,7 @@ package com.openlattice.chronicle.storage
 import com.openlattice.chronicle.android.RejectedUploadRow
 import com.openlattice.chronicle.android.UploadRowRejectionReason.CONTENT_DIFFERS
 import com.openlattice.chronicle.android.UploadRowRejectionReason.CUTOFF_UNRESOLVED
+import com.openlattice.chronicle.services.studies.CollectionUploadRequest
 import com.openlattice.chronicle.services.upload.UploadRowRejectedException
 import java.sql.Connection
 import java.sql.ResultSet
@@ -22,45 +23,17 @@ internal class SensorBurstWriter(
     }
 
     fun write(
-        study: UUID, participant: String, device: UUID, rows: List<SensorProjection>,
-        sent: Int, revision: Int, decision: Long, bodyBytes: Int, wireBytes: Int,
+        request: CollectionUploadRequest, rows: List<SensorProjection>,
+        sent: Int, revision: Int, bodyBytes: Int, wireBytes: Int,
     ): Int {
-        // Same partition gate as StorageIngest, before touching streams or the other FK targets.
-        val (deviceId, studyKey) = connection.prepareStatement("""
-            SELECT device_id, study_key, pg_advisory_xact_lock_shared(83412, 0)
-            FROM devices JOIN studies USING (study_id)
-            WHERE study_id = ? AND participant_id = ? AND random_device_id = ?
-        """).use { query ->
-            query.setObject(1, study)
-            query.setString(2, participant)
-            query.setObject(3, device)
-            query.executeQuery().use { result ->
-                check(result.next())
-                (result.getInt(1) to result.getInt(2)).also { check(!result.next()) }
-            }
-        }
+        val decision = checkNotNull(request.decisionSeq)
+        val (deviceId, studyKey) = lockDevice(request.studyId, request.participantId, request.randomDeviceId)
         val streams = lockStreams(deviceId, rows)
         val fresh = rows.associateByTo(linkedMapOf()) {
             streams.getValue(it.capture.source.id) to it.capture.burst.captureSeq
         }
         check(fresh.size == rows.size)
-        connection.prepareStatement("""
-            SELECT b.*, z.name AS timezone, a.platform, a.distribution, a.version, a.build_number
-            FROM android_sensor_bursts b JOIN time_zones z USING (zone_id) JOIN builds a USING (build_id)
-            JOIN unnest(?::bigint[], ?::bigint[]) AS incoming(stream_id, capture_seq) USING (stream_id, capture_seq)
-            WHERE b.study_key = ?
-        """).use { query ->
-            query.setObject(1, fresh.keys.map { it.first }.toLongArray())
-            query.setObject(2, fresh.keys.map { it.second }.toLongArray())
-            query.setInt(3, studyKey)
-            query.executeQuery().use { stored ->
-                while (stored.next()) {
-                    val key = stored.getLong("stream_id") to stored.getLong("capture_seq")
-                    val row = checkNotNull(fresh.remove(key)) { "Multiple stored sensor captures for one sequence" }
-                    difference(row, stored)?.let { row.capture.reject(CONTENT_DIFFERS, it) }
-                }
-            }
-        }
+        removeStored(fresh, studyKey)
 
         val held = fresh.values.filter { it.replayOnly }.map { RejectedUploadRow(it.capture.id, CUTOFF_UNRESOLVED) }
         if (held.isNotEmpty()) throw UploadRowRejectedException("Sensor cutoff unresolved", rejectedRows = held)
@@ -83,6 +56,44 @@ internal class SensorBurstWriter(
         }
         if (fresh.isNotEmpty()) insert(studyKey, uploadId, fresh.values.toList(), streams)
         return fresh.values.sumOf { it.offsets.size }
+    }
+
+    /** Same partition gate as StorageIngest, before touching streams or the other FK targets. */
+    private fun lockDevice(study: UUID, participant: String, device: UUID): Pair<Int, Int> = connection.prepareStatement("""
+        SELECT device_id, study_key, pg_advisory_xact_lock_shared(83412, 0)
+        FROM devices JOIN studies USING (study_id)
+        WHERE study_id = ? AND participant_id = ? AND random_device_id = ?
+    """).use { query ->
+        query.setObject(1, study)
+        query.setString(2, participant)
+        query.setObject(3, device)
+        query.executeQuery().use { result ->
+            check(result.next())
+            (result.getInt(1) to result.getInt(2)).also { check(!result.next()) }
+        }
+    }
+
+    /** Drop the captures already stored from [fresh]; a stored capture with different content rejects its row. */
+    private fun removeStored(fresh: MutableMap<Pair<Long, Long>, SensorProjection>, studyKey: Int) {
+        connection.prepareStatement("""
+            SELECT b.*, z.name AS timezone, a.platform, a.distribution, a.version, a.build_number
+            FROM android_sensor_bursts b JOIN time_zones z USING (zone_id) JOIN builds a USING (build_id)
+            JOIN unnest(?::bigint[], ?::bigint[]) AS incoming(stream_id, capture_seq) USING (stream_id, capture_seq)
+            WHERE b.study_key = ?
+        """).use { query ->
+            query.setObject(1, fresh.keys.map { it.first }.toLongArray())
+            query.setObject(2, fresh.keys.map { it.second }.toLongArray())
+            query.setInt(3, studyKey)
+            query.executeQuery().use { stored -> removeStored(fresh, stored) }
+        }
+    }
+
+    private fun removeStored(fresh: MutableMap<Pair<Long, Long>, SensorProjection>, stored: ResultSet) {
+        while (stored.next()) {
+            val key = stored.getLong("stream_id") to stored.getLong("capture_seq")
+            val row = checkNotNull(fresh.remove(key)) { "Multiple stored sensor captures for one sequence" }
+            difference(row, stored)?.let { row.capture.reject(CONTENT_DIFFERS, it) }
+        }
     }
 
     private fun lockStreams(deviceId: Int, rows: List<SensorProjection>): Map<String, Long> {
@@ -137,26 +148,7 @@ internal class SensorBurstWriter(
         val distributions = builds.map { it.distribution }.toTypedArray()
         val versions = builds.map { it.version }.toTypedArray()
         val numbers = builds.map { it.buildNumber }.toTypedArray()
-        connection.prepareStatement("""
-            INSERT INTO time_zones (name)
-            SELECT DISTINCT name FROM unnest(?::text[]) AS z(name)
-            WHERE NOT EXISTS (SELECT FROM time_zones t WHERE t.name = z.name)
-            ORDER BY name ON CONFLICT DO NOTHING
-        """).use { query ->
-            query.setObject(1, zones)
-            query.executeUpdate()
-        }
-        connection.prepareStatement("""
-            INSERT INTO builds (platform, distribution, version, build_number)
-            SELECT DISTINCT 'android', d, v, n FROM unnest(?::text[], ?::text[], ?::text[]) AS b(d,v,n)
-            WHERE NOT EXISTS (SELECT FROM builds WHERE platform = 'android' AND distribution = d AND version = v AND build_number = n)
-            ORDER BY d,v,n ON CONFLICT DO NOTHING
-        """).use { query ->
-            query.setObject(1, distributions)
-            query.setObject(2, versions)
-            query.setObject(3, numbers)
-            query.executeUpdate()
-        }
+        insertZonesAndBuilds(zones, distributions, versions, numbers)
         connection.prepareStatement("""
             INSERT INTO android_sensor_bursts (received_at, burst_start, burst_end, upload_id, stream_id, capture_seq,
                 zone_id, offset_seconds, build_id, study_key, reading_count, value_count, codec, quality_flags, payload)
@@ -192,6 +184,31 @@ internal class SensorBurstWriter(
                 }
                 throw SqlFailures.sanitize(failure)
             }
+        }
+    }
+
+    private fun insertZonesAndBuilds(
+        zones: Array<String>, distributions: Array<String>, versions: Array<String>, numbers: Array<String>,
+    ) {
+        connection.prepareStatement("""
+            INSERT INTO time_zones (name)
+            SELECT DISTINCT name FROM unnest(?::text[]) AS z(name)
+            WHERE NOT EXISTS (SELECT FROM time_zones t WHERE t.name = z.name)
+            ORDER BY name ON CONFLICT DO NOTHING
+        """).use { query ->
+            query.setObject(1, zones)
+            query.executeUpdate()
+        }
+        connection.prepareStatement("""
+            INSERT INTO builds (platform, distribution, version, build_number)
+            SELECT DISTINCT 'android', d, v, n FROM unnest(?::text[], ?::text[], ?::text[]) AS b(d,v,n)
+            WHERE NOT EXISTS (SELECT FROM builds WHERE platform = 'android' AND distribution = d AND version = v AND build_number = n)
+            ORDER BY d,v,n ON CONFLICT DO NOTHING
+        """).use { query ->
+            query.setObject(1, distributions)
+            query.setObject(2, versions)
+            query.setObject(3, numbers)
+            query.executeUpdate()
         }
     }
 }

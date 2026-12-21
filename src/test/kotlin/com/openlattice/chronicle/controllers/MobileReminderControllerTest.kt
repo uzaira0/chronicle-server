@@ -1,6 +1,6 @@
 package com.openlattice.chronicle.controllers
 
-import com.openlattice.chronicle.services.studies.CollectionHistoryIncomplete
+import com.openlattice.chronicle.storage.CollectionHistoryIncomplete
 import com.openlattice.chronicle.apikey.ApiKeyScope
 import com.openlattice.chronicle.data.CaptureWindow
 import com.openlattice.chronicle.data.MobileParticipationStatus

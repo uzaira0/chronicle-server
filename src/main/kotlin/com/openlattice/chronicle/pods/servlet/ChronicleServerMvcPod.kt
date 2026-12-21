@@ -29,7 +29,6 @@ import com.openlattice.chronicle.controllers.AuthTokenController
 import com.openlattice.chronicle.controllers.CandidateController
 import com.openlattice.chronicle.controllers.ChronicleServerExceptionHandler
 import com.openlattice.chronicle.controllers.ExportController
-import com.openlattice.chronicle.controllers.NotificationController
 import com.openlattice.chronicle.controllers.PrincipalDirectoryController
 import com.openlattice.chronicle.controllers.StudyController
 import com.openlattice.chronicle.controllers.StudyV4Controller
@@ -74,7 +73,6 @@ import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandl
         AuthTokenController::class,
         CandidateController::class,
         ChronicleServerExceptionHandler::class,
-        NotificationController::class,
         StudyController::class,
         AdminController::class,
         PrincipalDirectoryController::class,

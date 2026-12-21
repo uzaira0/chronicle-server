@@ -77,7 +77,8 @@ class PublicCollectionSettingsProjectionTest : ChronicleServerTests() {
             assertFalse(setting.sources.getValue(AndroidCollectionSource.USAGE_EVENTS).enabled)
             assertTrue(setting.sources.getValue(AndroidCollectionSource.UPLOAD_DIAGNOSTICS).enabled)
             val ios = mapper.readValue(get(study, caller, IOS).body(), IosCollectionSettings::class.java)
-            assertTrue(ios.sources.values.none { it.enabled })
+            // Chronicle Diagnostics stays on with the feature off, on iPhone as on Android.
+            assertEquals(setOf(IosCollectionSource.CHRONICLE_DIAGNOSTICS), ios.sources.filterValues { it.enabled }.keys)
             assertPrivateFieldsAbsent(response.body())
         }
         hds.connection.use { connection ->

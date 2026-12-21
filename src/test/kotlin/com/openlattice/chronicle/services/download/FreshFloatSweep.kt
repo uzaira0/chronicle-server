@@ -5,6 +5,7 @@ import com.openlattice.chronicle.sensor.SensorBurst
 import com.openlattice.chronicle.sensor.SensorSource
 import com.openlattice.chronicle.sensor.SensorTime
 import com.openlattice.chronicle.sensor.SensorUpload
+import com.openlattice.chronicle.services.studies.CollectionUploadRequest
 import com.openlattice.chronicle.storage.SensorBurstWriter
 import com.openlattice.chronicle.storage.StorageLayout
 import com.openlattice.chronicle.storage.StorageResolver
@@ -44,21 +45,27 @@ internal object FreshFloatSweep {
             pool.password = System.getenv("POSTGRES_PASSWORD")
             pool.maximumPoolSize = 1
             pool.isAutoCommit = false
-            if (writing) pool.connection.use { db ->
-                check(StorageLayout.isModern(db))
-                seed(db)
-                for (shard in shards) {
-                    write(db, shard)
-                    db.commit()
-                }
-            } else {
-                pool.connectionInitSql = "SET ROLE chronicle_app; SET app.authorized_studies='$study'"
-                val resolver = mock<StorageResolver>()
-                whenever(resolver.getPlatformStorage()).thenReturn(pool)
-                val downloads = DataDownloadService(resolver)
-                for (shard in shards) export(downloads, shard)
+            if (writing) writeShards(pool, shards) else exportShards(pool, shards)
+        }
+    }
+
+    private fun writeShards(pool: HikariDataSource, shards: List<Int>) {
+        pool.connection.use { db ->
+            check(StorageLayout.isModern(db))
+            seed(db)
+            for (shard in shards) {
+                write(db, shard)
+                db.commit()
             }
         }
+    }
+
+    private fun exportShards(pool: HikariDataSource, shards: List<Int>) {
+        pool.connectionInitSql = "SET ROLE chronicle_app; SET app.authorized_studies='$study'"
+        val resolver = mock<StorageResolver>()
+        whenever(resolver.getPlatformStorage()).thenReturn(pool)
+        val downloads = DataDownloadService(resolver)
+        for (shard in shards) export(downloads, shard)
     }
 
     private fun seed(db: Connection) {
@@ -98,7 +105,8 @@ internal object FreshFloatSweep {
         }
         val body = upload.build().toByteArray()
         val rows = parseSensorUpload(body).map { it.project(null) }
-        val written = SensorBurstWriter(db).write(study, "fixture", device, rows, rows.size, 1, 1L, body.size, body.size)
+        val request = CollectionUploadRequest(study, "fixture", device, 1, 1)
+        val written = SensorBurstWriter(db).write(request, rows, rows.size, 1, body.size, body.size)
         check(written == rows.size * READINGS)
     }
 

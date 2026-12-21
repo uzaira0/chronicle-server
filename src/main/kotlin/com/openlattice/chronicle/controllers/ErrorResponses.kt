@@ -2,6 +2,7 @@ package com.openlattice.chronicle.controllers
 
 import com.openlattice.chronicle.android.RejectedUploadRow
 import com.openlattice.chronicle.configuration.ErrorSanitizationConfig
+import com.openlattice.chronicle.filters.RefusedRequest
 import jakarta.servlet.http.HttpServletRequest
 import org.springframework.http.HttpHeaders
 import org.springframework.http.HttpStatus
@@ -16,8 +17,12 @@ internal class ErrorResponses(private val config: ErrorSanitizationConfig) {
         details: List<String>? = null,
         code: String? = null,
         rejectedRows: List<RejectedUploadRow>? = null,
-    ): ResponseEntity<ApiError> = response(req, errorId, HttpStatus.BAD_REQUEST) {
-        ApiError.badRequest(message = message, details = details, errorId = it).copy(code = code, rejectedRows = rejectedRows)
+    ): ResponseEntity<ApiError> {
+        // MinServerReleaseFilter records a 400 for a whole upload request under this id and code.
+        RefusedRequest.mark(req, errorId, code)
+        return response(req, errorId, HttpStatus.BAD_REQUEST) {
+            ApiError.badRequest(message = message, details = details, errorId = it).copy(code = code, rejectedRows = rejectedRows)
+        }
     }
 
     fun notFound(req: HttpServletRequest, errorId: String): ResponseEntity<ApiError> =

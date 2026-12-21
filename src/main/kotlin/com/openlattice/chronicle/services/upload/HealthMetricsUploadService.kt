@@ -10,7 +10,7 @@ import com.openlattice.chronicle.collection.AndroidHealthMetricEvent
 import com.openlattice.chronicle.services.studies.AuthorizedHealthScope
 import com.openlattice.chronicle.storage.ChroniclePostgresTables
 import com.openlattice.chronicle.storage.StorageResolver
-import com.openlattice.chronicle.storage.ParticipantPurgeCutoff
+import com.openlattice.chronicle.storage.PurgeCutoffBatches
 import org.slf4j.LoggerFactory
 import org.slf4j.event.Level
 import java.util.UUID
@@ -70,7 +70,7 @@ public open class HealthMetricsUploadService(
                     batchInsert(ps, studyId, participantId, retained)
                 }
             }
-            ParticipantPurgeCutoff.withFullyPermittedBatch(
+            PurgeCutoffBatches.withFullyPermittedBatch(
                 storage, studyId, participantId, data, firstObservation, "health_metrics", write,
             )
         }

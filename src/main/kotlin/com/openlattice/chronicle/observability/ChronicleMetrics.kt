@@ -69,6 +69,17 @@ public object ChronicleMetrics {
         .labelNames("data_type", "error_type")
         .register()
 
+    /**
+     * Upload requests answered 400 for the request as a whole, by the code recorded for the study team
+     * (SERVER_UPDATE_REQUIRED, BODY_UNREADABLE, another ApiError code, or BAD_REQUEST). A row refused for its own
+     * content is not counted here; the phone reports those.
+     */
+    public val uploadRequestsRefused: Counter = Counter.build()
+        .name("chronicle_upload_requests_refused_total")
+        .help("Upload requests the server refused as a whole request, by refusal code")
+        .labelNames("code")
+        .register()
+
     public val sensorMaterializationRunsTotal: Counter = Counter.build()
         .name("chronicle_sensor_materialization_runs_total")
         .help("Android sensor upload-buffer materialization runs by outcome")

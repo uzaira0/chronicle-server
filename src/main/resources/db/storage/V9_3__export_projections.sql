@@ -19,8 +19,8 @@ REVOKE ALL ON FUNCTION public.export_label(text, smallint) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.export_label(text, smallint) TO chronicle_app;
 
 CREATE VIEW public.export_chronicle_usage_events WITH (security_invoker = true) AS
-SELECT s.study_id::varchar(36) AS study_id, s.participant_id, t.app_package_name, t.activity_class,
-       t.interaction_type, t.event_type, t.occurred_at AS event_timestamp, t.timezone, t.username,
+SELECT s.study_id::varchar(36) AS study_id, s.participant_id, t.app_package_name, t.service_class,
+       t.standby_bucket, t.interaction_type, t.event_type, t.occurred_at AS event_timestamp, t.timezone,
        t.application_label, u.received_at AS uploaded_at, d.random_device_id,
        CASE WHEN h.record_id IS NOT NULL THEN h.client_id ELSE coalesce(c.client_id, t.record_id::text) END AS client_event_id,
        t.is_uncertain_reread AS uncertain_reread,
@@ -38,14 +38,39 @@ SELECT s.study_id, s.participant_id, d.random_device_id, coalesce(h.client_id, c
        t.diagnostic_day, public.export_label('V17DiagnosticModule', t.module_family) AS module_family,
        public.export_label('V17DiagnosticIssue', t.issue_code) AS issue_code, t.occurrence_count,
        t.first_occurred_at, t.last_occurred_at, t.http_status::integer AS http_status, t.error_type,
-       u.received_at AS uploaded_at, public.export_label('V17DiagnosticHold', t.capture_hold_reason) AS capture_hold_reason
+       u.received_at AS uploaded_at, public.export_label('V17DiagnosticHold', t.capture_hold_reason) AS capture_hold_reason,
+       t.exit_reason, t.version_before AS app_version_before, t.version_after AS app_version_after,
+       t.read_window_start_at AS read_window_start, t.read_window_end_at AS read_window_end, t.rows_returned,
+       t.standby_bucket, t.is_background_restricted AS background_restricted, t.prompt_id,
+       public.export_label('upload_diagnostics.prompt_outcome', t.prompt_outcome) AS prompt_outcome
 FROM public.upload_diagnostics t
 JOIN public.streams s USING (stream_id)
+JOIN public.sources src USING (source_id)
 JOIN public.devices d USING (study_id, participant_id, device_id)
 JOIN public.uploads u USING (device_id, upload_id)
 LEFT JOIN public.export_historical_ids h USING (stream_id, record_id)
-LEFT JOIN public.client_record_ids c USING (stream_id, record_id);
+LEFT JOIN public.client_record_ids c USING (stream_id, record_id)
+WHERE src.name = 'android_upload_diagnostics';
 GRANT SELECT ON public.export_upload_diagnostics TO chronicle_app;
+
+-- iPhone Chronicle Diagnostics share the table and have their own download.
+CREATE VIEW public.export_ios_upload_diagnostics WITH (security_invoker = true) AS
+SELECT s.study_id, s.participant_id, d.random_device_id, coalesce(c.client_id, t.record_id::text) AS event_id,
+       t.diagnostic_day, public.export_label('V17DiagnosticModule', t.module_family) AS module_family,
+       public.export_label('V17DiagnosticIssue', t.issue_code) AS issue_code, t.occurrence_count,
+       t.first_occurred_at, t.last_occurred_at, t.http_status::integer AS http_status, t.exit_reason,
+       public.export_label('upload_diagnostics.read_outcome', t.read_outcome) AS read_outcome,
+       public.export_label('upload_diagnostics.read_trigger', t.read_trigger) AS read_trigger, t.hours_read,
+       t.is_enabled AS enabled, t.version_before, t.version_after, t.clock_shift_seconds, t.time_zone_before,
+       t.time_zone_after, u.received_at AS uploaded_at
+FROM public.upload_diagnostics t
+JOIN public.streams s USING (stream_id)
+JOIN public.sources src USING (source_id)
+JOIN public.devices d USING (study_id, participant_id, device_id)
+JOIN public.uploads u USING (device_id, upload_id)
+LEFT JOIN public.client_record_ids c USING (stream_id, record_id)
+WHERE src.name = 'ios_chronicle_diagnostics';
+GRANT SELECT ON public.export_ios_upload_diagnostics TO chronicle_app;
 
 CREATE VIEW public.export_ios_screen_time_usage WITH (security_invoker = true) AS
 SELECT s.study_id, s.participant_id, d.random_device_id, coalesce(h.client_id, c.client_id, t.record_id::text)::uuid AS record_id,
@@ -91,6 +116,7 @@ CREATE VIEW public.export_battery_telemetry WITH (security_invoker = true) AS
 SELECT s.study_id, s.participant_id,
        CASE WHEN h.record_id IS NOT NULL THEN h.client_id ELSE coalesce(c.client_id, t.record_id::text) END AS sample_id,
        t.recorded_at AS sample_timestamp, z.name AS timezone,
+       public.export_label('battery_telemetry.trigger', t.trigger) AS trigger,
        (100::bigint * t.battery_level / t.battery_scale)::integer AS level_percent,
        public.export_label('battery_telemetry.charging_state', t.charging_state) AS charging_state,
        public.export_label('battery_telemetry.plug_type', t.plug_type) AS plug_type,
@@ -238,13 +264,13 @@ JOIN public.time_zones z USING (zone_id);
 GRANT SELECT ON public.export_health_metrics TO chronicle_app;
 
 CREATE VIEW public.export_connectivity_state_events WITH (security_invoker = true) AS
-SELECT s.study_id, s.participant_id,
+SELECT s.study_id, s.participant_id, d.random_device_id,
        CASE WHEN h.record_id IS NOT NULL THEN h.client_id ELSE coalesce(c.client_id, t.record_id::text) END AS event_id,
        t.recorded_at AS sample_timestamp, z.name AS timezone,
        public.export_label('connectivity_state_events.event_type', t.event_type) AS event_type,
        public.export_label('connectivity_state_events.transport', t.transport) AS transport,
        t.is_connected AS connected, t.is_metered AS metered, t.is_validated AS validated,
-       u.received_at AS uploaded_at
+       t.is_airplane_mode AS airplane_mode, u.received_at AS uploaded_at
 FROM public.android_connectivity_events t
 JOIN public.streams s USING (stream_id)
 JOIN public.devices d USING (study_id, participant_id, device_id)
@@ -272,9 +298,11 @@ JOIN public.time_zones z USING (zone_id);
 GRANT SELECT ON public.export_app_network_usage TO chronicle_app;
 
 CREATE VIEW public.export_device_settings WITH (security_invoker = true) AS
-SELECT s.study_id, s.participant_id,
+SELECT s.study_id, s.participant_id, d.random_device_id,
        CASE WHEN h.record_id IS NOT NULL THEN h.client_id ELSE coalesce(c.client_id, t.record_id::text) END AS event_id,
-       t.recorded_at AS sample_timestamp, z.name AS timezone, t.is_dark_mode AS dark_mode, t.font_scale,
+       t.recorded_at AS sample_timestamp, z.name AS timezone,
+       public.export_label('device_settings.trigger', t.trigger) AS trigger, t.configuration_changes,
+       t.is_dark_mode AS dark_mode, t.font_scale,
        t.is_accessibility_enabled AS accessibility_enabled, t.is_dnd_active AS dnd_active,
        t.is_battery_saver AS battery_saver,
        public.export_label('device_settings.thermal_status', t.thermal_status) AS thermal_status,
@@ -284,7 +312,12 @@ SELECT s.study_id, s.participant_id,
        t.ring_volume, t.ring_volume_max, t.notification_volume, t.notification_volume_max, t.alarm_volume,
        t.alarm_volume_max,
        public.export_label('device_settings.ringer_mode', t.ringer_mode) AS ringer_mode,
-       u.received_at AS uploaded_at
+       t.screen_timeout_millis, t.is_stay_awake_while_charging AS stay_awake_while_charging,
+       t.is_auto_time AS auto_time, t.is_auto_time_zone AS auto_time_zone, t.is_screen_lock_set AS screen_lock_set,
+       t.is_chronicle_battery_optimized AS chronicle_battery_optimized,
+       t.is_data_saver_enabled AS data_saver_enabled, t.home_screen_app, t.screen_width_pixels,
+       t.screen_height_pixels, t.screen_density_dpi, t.screen_xdpi, t.screen_ydpi,
+       t.display_rotation::integer AS display_rotation, u.received_at AS uploaded_at
 FROM public.android_settings_snapshots t
 JOIN public.streams s USING (stream_id)
 JOIN public.devices d USING (study_id, participant_id, device_id)
@@ -406,7 +439,7 @@ CREATE VIEW public.export_ios_user_identification WITH (security_invoker = true)
 SELECT s.study_id, s.participant_id, d.random_device_id,
        (CASE WHEN h.record_id IS NOT NULL THEN h.client_id ELSE coalesce(c.client_id, t.record_id::text) END)::uuid AS record_id,
        t.recorded_at, z.name AS timezone, t.prompted_at, t.answered_at,
-       public.export_label('ios_user_identification.answer', t.answer) AS answer,
+       t.answer,
        public.export_label('ios_user_identification.prompt_trigger', t.prompt_trigger) AS prompt_trigger,
        t.threshold_minutes,
        CASE WHEN h.record_id IS NOT NULL THEN h.producer_version ELSE nullif(b.version, '') END AS producer_version,
@@ -420,3 +453,63 @@ LEFT JOIN public.client_record_ids c USING (stream_id, record_id)
 JOIN public.time_zones z USING (zone_id)
 JOIN public.builds b USING (build_id);
 GRANT SELECT ON public.export_ios_user_identification TO chronicle_app;
+
+-- Separated data types.
+CREATE VIEW public.export_android_system_events WITH (security_invoker = true) AS
+SELECT s.study_id, s.participant_id, d.random_device_id,
+       CASE WHEN h.record_id IS NOT NULL THEN h.client_id ELSE coalesce(c.client_id, t.record_id::text) END AS event_id,
+       t.event_type, t.interaction_type, t.app_package_name, t.recorded_at AS event_timestamp, z.name AS timezone,
+       t.is_uncertain_reread AS uncertain_reread, t.android_version, t.android_sdk, t.android_build,
+       t.security_patch, t.previous_android_version, t.clock_shift_millis, t.memory_trim_level,
+       u.received_at AS uploaded_at,
+       CASE WHEN t.zone_provenance IS NULL THEN NULL
+            ELSE public.export_label('UsageZoneProvenance', t.zone_provenance) END AS timezone_provenance
+FROM public.android_system_events t
+JOIN public.streams s USING (stream_id)
+JOIN public.devices d USING (study_id, participant_id, device_id)
+JOIN public.uploads u USING (device_id, upload_id)
+LEFT JOIN public.export_historical_ids h USING (stream_id, record_id)
+LEFT JOIN public.client_record_ids c USING (stream_id, record_id)
+JOIN public.time_zones z USING (zone_id);
+GRANT SELECT ON public.export_android_system_events TO chronicle_app;
+
+CREATE VIEW public.export_android_in_app_sections WITH (security_invoker = true) AS
+SELECT s.study_id, s.participant_id, d.random_device_id,
+       coalesce(c.client_id, t.record_id::text) AS client_event_id, t.app_package_name,
+       t.event_type::integer AS event_type, t.recorded_at AS event_timestamp, z.name AS timezone, t.activity_class,
+       u.received_at AS uploaded_at
+FROM public.android_in_app_sections t
+JOIN public.streams s USING (stream_id)
+JOIN public.devices d USING (study_id, participant_id, device_id)
+JOIN public.uploads u USING (device_id, upload_id)
+LEFT JOIN public.client_record_ids c USING (stream_id, record_id)
+JOIN public.time_zones z USING (zone_id);
+GRANT SELECT ON public.export_android_in_app_sections TO chronicle_app;
+
+CREATE VIEW public.export_android_shared_device_use WITH (security_invoker = true) AS
+SELECT s.study_id, s.participant_id, d.random_device_id,
+       coalesce(c.client_id, t.record_id::text) AS answer_id, t.prompted_at, t.recorded_at AS answered_at, t.answer,
+       t.applies_from_at AS applies_from, t.applies_until_at AS applies_until, z.name AS timezone,
+       u.received_at AS uploaded_at
+FROM public.android_shared_device_use t
+JOIN public.streams s USING (stream_id)
+JOIN public.devices d USING (study_id, participant_id, device_id)
+JOIN public.uploads u USING (device_id, upload_id)
+LEFT JOIN public.client_record_ids c USING (stream_id, record_id)
+JOIN public.time_zones z USING (zone_id);
+GRANT SELECT ON public.export_android_shared_device_use TO chronicle_app;
+
+CREATE VIEW public.export_android_notifications WITH (security_invoker = true) AS
+SELECT s.study_id, s.participant_id, d.random_device_id,
+       coalesce(c.client_id, t.record_id::text) AS client_event_id, t.app_package_name, t.application_label,
+       t.interaction_type, t.event_type::integer AS event_type, t.recorded_at AS event_timestamp,
+       z.name AS timezone, t.is_uncertain_reread AS uncertain_reread, u.received_at AS uploaded_at,
+       CASE WHEN t.zone_provenance IS NULL THEN NULL
+            ELSE public.export_label('UsageZoneProvenance', t.zone_provenance) END AS timezone_provenance
+FROM public.android_notifications t
+JOIN public.streams s USING (stream_id)
+JOIN public.devices d USING (study_id, participant_id, device_id)
+JOIN public.uploads u USING (device_id, upload_id)
+LEFT JOIN public.client_record_ids c USING (stream_id, record_id)
+JOIN public.time_zones z USING (zone_id);
+GRANT SELECT ON public.export_android_notifications TO chronicle_app;

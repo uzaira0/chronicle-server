@@ -70,6 +70,7 @@ public open class StudyLimitsStreamSerializer : TestableSelfRegisteringStreamSer
         serializeStudyDuration(out, obj.dataRetentionDuration)
         out.writeObject(obj.studyEnds)
         out.writeObject(obj.studyDataExpires)
+        out.writeObject(obj.participantLimit)
     }
 
     override fun read(input: ObjectDataInput): StudyLimits {
@@ -77,6 +78,7 @@ public open class StudyLimitsStreamSerializer : TestableSelfRegisteringStreamSer
         val dataRetention = deserializeStudyDuration(input)
         val studyEnds = input.readObject<OffsetDateTime?>()
         val studyDataExpires = input.readObject<OffsetDateTime?>()
-        return StudyLimits(studyDuration, dataRetention, studyEnds, studyDataExpires)
+        val participantLimit = input.readObject<Int?>()
+        return StudyLimits(studyDuration, dataRetention, studyEnds, studyDataExpires, participantLimit)
     }
 }

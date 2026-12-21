@@ -1,7 +1,10 @@
 package com.openlattice.chronicle
 
-import org.junit.Test
+import com.openlattice.chronicle.e2e.scenarios.ReplayConsentFixture
 import org.junit.Assume.assumeTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TestRule
 import org.slf4j.LoggerFactory
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
@@ -18,6 +21,10 @@ import java.util.concurrent.TimeUnit
  *
  * Run with:
  *   ./gradlew :chronicle-server:test --tests "*PlaywrightBackendServer*" -Dchronicle.playwright.backend=true
+ * For a fresh PG19 database and disposable consent writer, use bounded mode:
+ *   ./gradlew :chronicle-server:test -Dchronicle.playwright.backend=true -Dchronicle.android.replay=true \
+ *     -Dchronicle.playwright.backend.doneFile="$PWD/pilot.done" -Dchronicle.playwright.backend.maxWaitSeconds=900
+ * Gradle selects this test alone. Create the previously absent pilot.done after the browser run to stop the writer.
  *
  * Interactive mode still waits until the Gradle process is interrupted. Automation should pass
  * `chronicle.playwright.backend.doneFile` and `chronicle.playwright.backend.maxWaitSeconds`; the
@@ -25,11 +32,19 @@ import java.util.concurrent.TimeUnit
  */
 class PlaywrightBackendServer {
     private val logger = LoggerFactory.getLogger(PlaywrightBackendServer::class.java)
+    private val enabled = System.getProperty("chronicle.playwright.backend") == "true"
+
+    // Only the disposable PG19 replay needs a consent writer. Give it a fresh CHRONICLE_RECEIPT_SOCKET path.
+    @get:Rule
+    val consent: TestRule = if (enabled && System.getProperty("chronicle.android.replay") == "true") {
+        ReplayConsentFixture()
+    } else {
+        TestRule { test, _ -> test }
+    }
 
     @Test
     fun bootAndBlock() {
-        assumeTrue("Playwright backend harness requires explicit opt-in",
-            System.getProperty("chronicle.playwright.backend") == "true")
+        assumeTrue("Playwright backend harness requires explicit opt-in", enabled)
         logger.info("===== Chronicle test backend ready on http://localhost:{} =====", ChronicleServerTests.testHttpPort)
         logger.info("===== Test users: test_user1, test_user2, test_user3, test_admin =====")
 

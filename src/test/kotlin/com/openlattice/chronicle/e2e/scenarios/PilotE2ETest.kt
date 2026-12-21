@@ -51,8 +51,14 @@ class PilotE2ETest : ChronicleServerTests() {
     private val http = HttpClient.newHttpClient()
     private val modules = setOf(AndroidCollectionSource.USAGE_EVENTS, AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS,
         AndroidCollectionSource.DEVICE_LIFECYCLE, AndroidCollectionSource.USER_IDENTIFICATION,
-        AndroidCollectionSource.UPLOAD_DIAGNOSTICS, AndroidCollectionSource.SENSOR_AVAILABILITY, AndroidCollectionSource.BATTERY)
-    private val dataTypes = modules.mapNotNullTo(linkedSetOf()) { it.exportType }
+        AndroidCollectionSource.UPLOAD_DIAGNOSTICS, AndroidCollectionSource.SENSOR_ACCELEROMETER, AndroidCollectionSource.BATTERY)
+    // Rows each type holds after the pilot uploads. The legacy layout stores none of the separated types, and no
+    // accelerometer samples are sent; the availability report goes with the accelerometer setting.
+    private val expectedRows = mapOf(ParticipantDataType.AndroidAppUsage to 2, ParticipantDataType.AndroidBattery to 1,
+        ParticipantDataType.AndroidChronicleDiagnostics to 1, ParticipantDataType.AndroidSensorAvailability to 1,
+        ParticipantDataType.AndroidSensor to 0, ParticipantDataType.AndroidSystemEvents to 0,
+        ParticipantDataType.AndroidInAppSections to 0, ParticipantDataType.AndroidSharedDeviceUse to 0)
+    private val dataTypes = expectedRows.keys
 
     @Test
     fun pilotUploadsRetryIdempotentlyAndExportEveryModuleInBothFormats() = chronicleScenario(providers) {
@@ -65,7 +71,7 @@ class PilotE2ETest : ChronicleServerTests() {
                 val enrolled = UsageEnrollmentFixtures.enrollUsageFixture(studyId, subject.participantId, device)
                 val captured = OffsetDateTime.parse("2026-04-04T23:30:00-03:00")
                 val event = usageEvent(captured)
-                val usage = ChronicleData(listOf(event, event.copy(timestamp = captured.plusMinutes(60), user = "Other",
+                val usage = ChronicleData(listOf(event, event.copy(timestamp = captured.plusMinutes(60),
                     clientEventId = UUID.randomUUID())))
                 repeat(2) { enrolled.mobileApi.uploadAndroidUsageEventDataV4(studyId, subject.participantId, device.randomDeviceId, usage) }
                 flush()
@@ -77,7 +83,7 @@ class PilotE2ETest : ChronicleServerTests() {
                     mobilePost(enrolled, StudyApi.SENSORS_PATH + StudyApi.AVAILABILITY_PATH, AndroidDeviceSensorAvailability())
                 }
                 assertEquals(1, client.studyApi.getStudySensorAvailability(studyId).size)
-                assertExports(subject.participantId, captured, usage)
+                assertExports(subject.participantId, captured)
             }
         }
     }
@@ -96,17 +102,15 @@ class PilotE2ETest : ChronicleServerTests() {
             saved.android.sources.filter { (id, setting) -> id in modules && setting.required }.keys)
     }
 
-    private fun StudyScope.assertExports(participant: String, captured: OffsetDateTime, usage: ChronicleData) {
-        // Two app-usage rows, each labelled and with an activity class; no device-lifecycle row; one row of the rest.
+    private fun StudyScope.assertExports(participant: String, captured: OffsetDateTime) {
+        // Two app-usage rows; no device-lifecycle row; one row of the rest.
         for (type in dataTypes) {
             val start = if (type == ParticipantDataType.AndroidSensorAvailability) OffsetDateTime.now().minusDays(1) else captured.minusDays(1)
             val end = if (type == ParticipantDataType.AndroidSensorAvailability) OffsetDateTime.now().plusDays(1) else captured.plusDays(1)
             val rows = client.testStudyApi.getParticipantsData(studyId, type, setOf(participant), start, end, "json")
-            assertEquals(type.name, if (type == ParticipantDataType.AndroidUsageEvents) 2 else 1, rows.size)
+            assertEquals(type.name, expectedRows.getValue(type), rows.size)
             assertCsvRows(type, setOf(participant), start, end, rows.size)
-            if (type == ParticipantDataType.AndroidUsageEvents) {
-                assertEquals(setOf("Target Child", "Other"), rows.map { it["username"] }.toSet())
-                assertTrue(rows.all { it["activity_class"] == (usage.first() as ChronicleUsageEvent).activityClass })
+            if (type == ParticipantDataType.AndroidAppUsage) {
                 assertEquals(1, client.testStudyApi.getParticipantsData(studyId, type, setOf(participant),
                     captured, captured.plusMinutes(60), "json").size)
             }
@@ -146,16 +150,16 @@ class PilotE2ETest : ChronicleServerTests() {
                     if (index == 26) UsageEnrollmentFixtures.enrollUsageFixture(studyId, subject.participantId)
                     subject.participantId
                 }
-                // Each upload contains both app-usage and lifecycle rows.
+                // Each upload also carries lifecycle rows; they belong to System Events and App Usage discards them.
                 val usageCount = 25 * samples
-                assertEquals(2 * usageCount, client.testStudyApi.getParticipantsData(studyId, ParticipantDataType.AndroidUsageEvents,
+                assertEquals(usageCount, client.testStudyApi.getParticipantsData(studyId, ParticipantDataType.AndroidAppUsage,
                     participants, exportStart, exportEnd, "json").size)
                 // Past the retired 50,000-row JSON budget.
                 assertTrue(usageCount > 50_000)
                 // The one export streams every row of the whole study once, per data type, as CSV.
-                val expected = mapOf(ParticipantDataType.AndroidUsageEvents to 2 * usageCount,
+                val expected = mapOf(ParticipantDataType.AndroidAppUsage to usageCount,
                     ParticipantDataType.AndroidBattery to 25 * samples,
-                    ParticipantDataType.AndroidUploadDiagnostics to 25 * 31, ParticipantDataType.AndroidSensorAvailability to 25)
+                    ParticipantDataType.AndroidChronicleDiagnostics to 25 * 31, ParticipantDataType.AndroidSensorAvailability to 25)
                 for ((type, count) in expected) {
                     assertCsvRows(type, participants, exportStart, exportEnd, count, streamed = type != ParticipantDataType.AndroidSensorAvailability)
                 }
@@ -221,7 +225,7 @@ class PilotE2ETest : ChronicleServerTests() {
                     mapOf("id" to UUID.randomUUID().toString(), "issueCode" to "A_CODE_FROM_A_NEWER_APP")
                 mobilePost(enrolled, StudyApi.UPLOAD_DIAGNOSTICS_PATH, listOf(diagnostic(captured), newer))
                 assertEquals(null, lastUpload())
-                val rows = client.testStudyApi.getParticipantsData(studyId, ParticipantDataType.AndroidUploadDiagnostics,
+                val rows = client.testStudyApi.getParticipantsData(studyId, ParticipantDataType.AndroidChronicleDiagnostics,
                     setOf(subject.participantId), captured.minusDays(1), captured.plusDays(1), "json")
                 assertEquals(listOf("CONNECTION_FAILURE", "UNRECOGNIZED_ISSUE"), rows.map { it["issue_code"] }.sortedBy(Any?::toString))
                 // Last upload is the server's receipt of committed research rows, never a capture time, and only moves forward.
@@ -266,20 +270,21 @@ class PilotE2ETest : ChronicleServerTests() {
         val device = EnrollmentDevice()
         val enrolled = UsageEnrollmentFixtures.enrollUsageFixture(studyId, participantId, device)
         val usage = usageEvent(captured).copy(appPackageName = "org.example.$tag",
-            applicationLabel = "=HYPERLINK(\"x\"), $tag \"quoted\"\nsecond line", user = "Child, \"$tag\"",
-            activityClass = "org.example.$tag.Main", clientEventId = UUID.randomUUID())
+            applicationLabel = "=HYPERLINK(\"x\"), $tag \"quoted\"\nsecond line",
+            clientEventId = UUID.randomUUID())
         val lifecycle = lifecycleEvent(usage).copy(timestamp = captured.plusMinutes(1))
-        assertEquals(setOf(usage.clientEventId, lifecycle.clientEventId), enrolled.mobileApi.uploadAndroidUsageEventDataV4(
-            studyId, participantId, device.randomDeviceId, ChronicleData(listOf(usage, lifecycle))).acceptedIds)
+        // The lifecycle row belongs to System Events; the App Usage upload discards it.
+        val receipt = enrolled.mobileApi.uploadAndroidUsageEventDataV4(
+            studyId, participantId, device.randomDeviceId, ChronicleData(listOf(usage, lifecycle)))
+        assertEquals(setOf(usage.clientEventId), receipt.acceptedIds)
+        assertEquals(setOf(lifecycle.clientEventId), receipt.discardedIds)
         flush()
         val battery = batterySample(captured.plusMinutes(2)).copy(levelPercent = level)
         enrolled.mobileApi.uploadBatteryTelemetryV4(studyId, participantId, device.randomDeviceId, listOf(battery))
         val diagnostic = diagnostic(captured).copy(count = level)
         mobilePost(enrolled, StudyApi.UPLOAD_DIAGNOSTICS_PATH, listOf(diagnostic))
         val availability = AndroidDeviceSensorAvailability(availableSensors = setOf(
-            com.openlattice.chronicle.android.AndroidSensorType.light, com.openlattice.chronicle.android.AndroidSensorType.accelerometer),
-            screenWidthPixels = 1000 + level, screenHeightPixels = 2000 + level, screenDensityDpi = 400, displayRotation = 1,
-            screenXdpi = 400.5f + level, screenYdpi = 401.25f + level)
+            com.openlattice.chronicle.android.AndroidSensorType.light, com.openlattice.chronicle.android.AndroidSensorType.accelerometer))
         mobilePost(enrolled, StudyApi.SENSORS_PATH + StudyApi.AVAILABILITY_PATH, availability)
         return Seeded(participantId, usage, lifecycle, battery, diagnostic, availability,
             UsageEnrollmentFixtures.enrolledDeviceId(enrolled), UsageEnrollmentFixtures.storedReceiptTimes(studyId, participantId))
@@ -335,7 +340,7 @@ class PilotE2ETest : ChronicleServerTests() {
                                 val raw = mapper.readValue(body,
                                     object : com.fasterxml.jackson.core.type.TypeReference<List<Map<String, Any?>>>() {})
                                 // PILOT-DATA: dedicated datasets and diagnostics write a missing scalar as "", never null.
-                                if (type != ParticipantDataType.AndroidUsageEvents) {
+                                if (type != ParticipantDataType.AndroidAppUsage) {
                                     assertEquals("$label ${type.name} JSON nulls", emptyList<String>(),
                                         raw.flatMap { row -> row.filterValues { it == null }.keys })
                                 }
@@ -369,10 +374,11 @@ class PilotE2ETest : ChronicleServerTests() {
     ) {
         val selected = setOf(one.participant)
         val typedUsage = mapper.readTree(download(
-            ParticipantDataType.AndroidUsageEvents, selected, start, end, "json", 2,
+            ParticipantDataType.AndroidAppUsage, selected, start, end, "json", 2,
         ))
-        assertEquals(2, typedUsage.size())
-        val application = typedUsage.single { it.path("client_event_id").asText() == one.usage.clientEventId.toString() }
+        // The lifecycle row went to System Events; App Usage holds the one app row.
+        val application = typedUsage.single()
+        assertEquals(one.usage.clientEventId.toString(), application.path("client_event_id").asText())
         assertEquals(one.usage.applicationLabel, application.path("application_label").asText())
         assertTrue(application.path("event_type").isIntegralNumber)
         val uncertainReread = application.path("uncertain_reread")
@@ -409,24 +415,23 @@ class PilotE2ETest : ChronicleServerTests() {
 
     private fun assertExportedValues(type: ParticipantDataType, format: String, scope: List<Seeded>, rows: List<Map<String, String>>,
                                      label: String) = when (type) {
-        ParticipantDataType.AndroidUsageEvents -> assertUsageValues(format, scope, rows, label)
+        ParticipantDataType.AndroidAppUsage -> assertUsageValues(format, scope, rows, label)
         ParticipantDataType.AndroidBattery -> assertBatteryValues(scope, rows, label)
         ParticipantDataType.AndroidSensorAvailability -> assertAvailabilityValues(scope, rows, label)
-        ParticipantDataType.AndroidUploadDiagnostics -> assertDiagnosticValues(scope, rows, label)
+        ParticipantDataType.AndroidChronicleDiagnostics -> assertDiagnosticValues(scope, rows, label)
         else -> error("not a pilot dataset: $type")
     }
 
     private fun assertUsageValues(format: String, scope: List<Seeded>, rows: List<Map<String, String>>, label: String) {
         val byId = rows.associateBy { it.getValue("client_event_id") }
-        val events = scope.flatMap { seeded -> listOf(seeded to seeded.usage, seeded to seeded.lifecycle) }
+        val events = scope.map { seeded -> seeded to seeded.usage }
         assertEquals("$label usage rows", events.map { it.second.clientEventId.toString() }.toSet(), byId.keys)
         for ((seeded, event) in events) {
             val row = checkNotNull(byId[event.clientEventId.toString()]) { "$label lacks ${event.clientEventId}" }
             assertEquals(label, seeded.participant, row["participant_id"])
             val values = mapOf("app_package_name" to event.appPackageName,
-                "application_label" to exported(event.applicationLabel, format), "activity_class" to event.activityClass.orEmpty(),
-                "interaction_type" to event.interactionType, "event_type" to event.eventType.toString(), "timezone" to event.timezone,
-                "username" to exported(event.user, format))
+                "application_label" to exported(event.applicationLabel, format),
+                "interaction_type" to event.interactionType, "event_type" to event.eventType.toString(), "timezone" to event.timezone)
             assertEquals(label, values, row.filterKeys { it in values.keys })
             assertInstant("$label event_timestamp", event.timestamp, row["event_timestamp"], santiago)
             assertInstant("$label uploaded_at", seeded.receipts.getValue(event.clientEventId.toString()), row["uploaded_at"], santiago)
@@ -458,12 +463,6 @@ class PilotE2ETest : ChronicleServerTests() {
             val row = rows.single { it["participant_id"] == seeded.participant }
             assertEquals(label, sent.availableSensors.mapTo(hashSetOf()) { it.name },
                 row.getValue("available_sensors").removeSurrounding("{", "}").split(',').toSet())
-            assertEquals(label, listOf(sent.screenWidthPixels, sent.screenHeightPixels, sent.screenDensityDpi, sent.displayRotation)
-                .map { it.toString() }, listOf("screen_width_pixels", "screen_height_pixels", "screen_density_dpi", "display_rotation")
-                .map { row[it] })
-            // The exact pixels per inch export as numbers, so width / xdpi and height / ydpi give the size in inches.
-            assertEquals(label, listOf(sent.screenXdpi, sent.screenYdpi).map { it!!.toDouble() },
-                listOf("screen_xdpi", "screen_ydpi").map { row.getValue(it).toDouble() })
             assertEquals(label, "", row["interaction_pointer_capture_capability"])
             assertEquals(label, seeded.deviceId, row["random_device_id"])
             assertInstant("$label reported_at", seeded.receipts.getValue(seeded.deviceId), row["reported_at"])
@@ -517,7 +516,8 @@ class PilotE2ETest : ChronicleServerTests() {
                     phones.map { (participant, device, enrolled) ->
                         executor.submit {
                             val events = (0 until samples).map { n -> usageEvent(start.plusSeconds(n * cadence)) }
-                            (events + events.map(::lifecycleEvent)).chunked(500).forEachIndexed { index, chunk ->
+                            // The newest app sends lifecycle rows as System Events, not with App Usage.
+                            events.chunked(500).forEachIndexed { index, chunk ->
                                 val upload = { enrolled.mobileApi.uploadAndroidUsageEventDataV4(studyId, participant,
                                     device.randomDeviceId, ChronicleData(chunk)) }
                                 val receipt = upload()
@@ -540,13 +540,13 @@ class PilotE2ETest : ChronicleServerTests() {
                 }
                 flush()
                 assertEquals("nothing is left buffered", 0, rowCount("SELECT count(*) FROM upload_buffer WHERE study_id = ?"))
-                assertEquals(25 * samples * 2, accepted.size)
+                assertEquals(25 * samples, accepted.size)
                 assertEquals("each acknowledged row is stored once", accepted.map(UUID::toString).toSet(), storedClientEventIds())
                 assertEquals(accepted.size, rowCount("SELECT count(*) FROM chronicle_usage_events WHERE study_id::text = ?::text"))
                 val participants = phones.mapTo(linkedSetOf()) { it.first }
                 val exportStart = start.minusDays(1)
                 val exportEnd = OffsetDateTime.now().plusDays(1)
-                assertCsvRows(ParticipantDataType.AndroidUsageEvents, participants, exportStart, exportEnd, 50 * samples, streamed = true)
+                assertCsvRows(ParticipantDataType.AndroidAppUsage, participants, exportStart, exportEnd, 25 * samples, streamed = true)
                 assertCsvRows(ParticipantDataType.AndroidBattery, participants, exportStart, exportEnd, 25 * samples, streamed = true)
                 assertBatteryRowCap(phones.first(), start)
             }
@@ -592,15 +592,15 @@ class PilotE2ETest : ChronicleServerTests() {
         (TestDataFactory.chronicleUsageEvents(1).single() as ChronicleUsageEvent).copy(
             appPackageName = "org.example.pilot", interactionType = "Activity Resumed",
             eventType = com.openlattice.chronicle.android.ChronicleUsageEventType.ACTIVITY_RESUMED.value,
-            timestamp = time, timezone = "America/Santiago", user = "Target Child",
-            applicationLabel = "Pilot", activityClass = "org.example.pilot.Main",
+            timestamp = time, timezone = "America/Santiago",
+            applicationLabel = "Pilot",
         )
 
     /** A supplemental Device Lifecycle row as the phone sends it: the Android system package, its state, no user. */
     private fun lifecycleEvent(event: ChronicleUsageEvent): ChronicleUsageEvent = event.copy(
         appPackageName = "android", interactionType = "Battery Low", applicationLabel = "Android System",
         eventType = com.openlattice.chronicle.android.ChronicleUsageEventType.BATTERY_LOW.value,
-        activityClass = "android.intent.action.BATTERY_LOW", user = "", clientEventId = UUID.randomUUID(),
+        clientEventId = UUID.randomUUID(),
     )
 
     private fun batterySample(time: OffsetDateTime) = BatterySample(UUID.randomUUID().toString(), time, "America/Santiago", 73,

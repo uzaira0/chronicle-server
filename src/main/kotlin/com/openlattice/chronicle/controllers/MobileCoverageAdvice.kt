@@ -4,7 +4,9 @@ import com.openlattice.chronicle.i18n.Messages
 import com.openlattice.chronicle.services.upload.AndroidRowReceipt
 import com.openlattice.chronicle.storage.MobileCoverage
 import com.openlattice.chronicle.storage.SensorBurstCodec
+import jakarta.servlet.http.HttpServletRequest
 import org.springframework.core.MethodParameter
+import org.springframework.http.HttpHeaders
 import org.springframework.http.HttpStatus
 import org.springframework.http.MediaType
 import org.springframework.http.converter.HttpMessageConverter
@@ -48,20 +50,30 @@ public class MobileCoverageAdvice(mapping: RequestMappingHandlerMapping) : Respo
         if (response !is ServletServerHttpResponse || response.servletResponse.status != 200) return body
         val http = (request as? ServletServerHttpRequest)?.servletRequest ?: return body
         val mark = http.getAttribute(MobileCoverage.attribute) as? MobileCoverage
-        // Only integer list uploads negotiate row receipts. Status and Screen Time retain their wire format.
-        val result = if (body is Int && returnType.method?.parameterTypes?.contains(List::class.java) == true &&
-            http.getHeader(AndroidRowReceipt.HEADER) == "1") {
-            val rows = http.getAttribute(AndroidRowReceipt.attribute) as? AndroidRowReceipt
-            if (mark?.accepted == null || rows == null || rows.acceptedIds.size != body) {
-                throw ResponseStatusException(
-                    HttpStatus.SERVICE_UNAVAILABLE,
-                    Messages.get("error.upload.receiptUnavailable"),
-                )
-            }
-            rows
-        } else body
+        val result = rowReceiptOrBody(body, returnType, http, mark)
         if (mark == null) return body
-        response.headers.apply {
+        writeCoverageHeaders(response.headers, mark, returnType)
+        return result
+    }
+
+    /** Only integer list uploads negotiate row receipts. Status and Screen Time retain their wire format. */
+    private fun rowReceiptOrBody(body: Any?, returnType: MethodParameter, http: HttpServletRequest, mark: MobileCoverage?): Any? {
+        if (body !is Int || returnType.method?.parameterTypes?.contains(List::class.java) != true ||
+            http.getHeader(AndroidRowReceipt.HEADER) != "1") {
+            return body
+        }
+        val rows = http.getAttribute(AndroidRowReceipt.attribute) as? AndroidRowReceipt
+        if (mark?.accepted == null || rows == null || rows.acceptedIds.size != body) {
+            throw ResponseStatusException(
+                HttpStatus.SERVICE_UNAVAILABLE,
+                Messages.get("error.upload.receiptUnavailable"),
+            )
+        }
+        return rows
+    }
+
+    private fun writeCoverageHeaders(headers: HttpHeaders, mark: MobileCoverage, returnType: MethodParameter) {
+        headers.apply {
             if (mark.sensorStorage && returnType.method?.name == "getParticipationStatus" && sensorUpload) {
                 set("X-Chronicle-Sensor-Upload", "protobuf")
             }
@@ -71,6 +83,5 @@ public class MobileCoverageAdvice(mapping: RequestMappingHandlerMapping) : Respo
             mark.accepted?.let { set("X-Chronicle-Accepted-LSN", it) }
             mark.backedUpThrough?.let { set("X-Chronicle-Backed-Up-Through", it) }
         }
-        return result
     }
 }

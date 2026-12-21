@@ -6,7 +6,7 @@ import com.openlattice.chronicle.postgres.bindCollectionEvent
 import com.openlattice.chronicle.postgres.setBooleanOrNull
 import com.openlattice.chronicle.storage.ChroniclePostgresTables
 import com.openlattice.chronicle.storage.StorageResolver
-import com.openlattice.chronicle.storage.ParticipantPurgeCutoff
+import com.openlattice.chronicle.storage.PurgeCutoffBatches
 import org.slf4j.LoggerFactory
 import org.slf4j.event.Level
 import java.util.UUID
@@ -57,7 +57,7 @@ public open class ConnectivityStateEventsUploadService(
             level = Level.INFO,
             logger = logger,
         ).use {
-            ParticipantPurgeCutoff.withFullyPermittedBatch(
+            PurgeCutoffBatches.withFullyPermittedBatch(
                 storageResolver.getPlatformStorage(), studyId, participantId, data, { it.timestamp }, "connectivity_state",
             ) { connection, retained ->
                 connection.prepareStatement(INSERT_CONNECTIVITY_EVENTS_SQL).use { ps ->

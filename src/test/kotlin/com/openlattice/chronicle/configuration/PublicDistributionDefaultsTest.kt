@@ -3,7 +3,6 @@ package com.openlattice.chronicle.configuration
 import com.fasterxml.jackson.dataformat.yaml.YAMLMapper
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -81,28 +80,5 @@ class PublicDistributionDefaultsTest {
             resource.toExternalForm().replace('\\', '/').contains("/resources/test/")
         }
         return resources.first().openStream().bufferedReader().use { it.readText() }
-    }
-
-    @Test
-    fun `Twilio requires a canonical HTTPS root only when explicitly enabled`() {
-        assertEquals(TwilioConfiguration(), TwilioConfiguration().validated())
-
-        val configured = TwilioConfiguration(
-            enabled = true,
-            sid = "AC-test",
-            token = "token-test",
-            defaultFromPhone = "+15551234567",
-            callbackBaseUrl = "https://study.example.org/",
-        )
-        assertEquals("https://study.example.org", configured.validated().callbackBaseUrl)
-
-        listOf(
-            configured.copy(callbackBaseUrl = ""),
-            configured.copy(callbackBaseUrl = "http://study.example.org"),
-            configured.copy(callbackBaseUrl = "https://study.example.org/path"),
-            configured.copy(callbackBaseUrl = "https://user@study.example.org"),
-        ).forEach { invalid ->
-            assertThrows(IllegalArgumentException::class.java) { invalid.validated() }
-        }
     }
 }

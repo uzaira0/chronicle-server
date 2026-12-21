@@ -112,7 +112,7 @@ public open class TimeUseDiaryController(
     override fun submitTimeUseDiary(
         @PathVariable(STUDY_ID) studyId: UUID,
         @PathVariable(PARTICIPANT_ID) participantId: String,
-        @Valid @RequestBody @Size(max = 10_000) responses: List<TimeUseDiaryResponse>
+        @RequestBody @Size(max = 10_000) responses: List<@Valid TimeUseDiaryResponse>
     ): UUID {
         val realStudyId = studyService.requireStudyId(studyId)
         validateParticipantId(participantId)

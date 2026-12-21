@@ -16,6 +16,9 @@ DO $$
 DECLARE
     study constant uuid := '00000000-0000-4000-8000-000000000001';
     battery constant text := 'battery_telemetry';
+    prompt constant text := 'ios_user_identification';
+    prompt_id bigint;
+    choice record;
     bid bigint;
     missing bigint;
     refused integer := 0;
@@ -63,6 +66,39 @@ BEGIN
         PERFORM pg_temp.expect_record_refusal(battery, bid, 'unknown charging state');
         RAISE SQLSTATE 'Z0017';
     EXCEPTION WHEN SQLSTATE 'Z0017' THEN NULL; END;
+    -- Bind every answer to its own fresh digest and matching clock evidence. Restore the participant
+    -- seed after each probe, including both forms of answer/timestamp disagreement.
+    SELECT legacy_row_id INTO STRICT prompt_id FROM public.v17_record_evidence WHERE source = prompt;
+    FOR choice IN SELECT * FROM (VALUES
+        ('someone_else', true, true, 'Someone Else'), ('no_answer', false, true, NULL),
+        ('no_answer', true, false, NULL), ('participant', false, false, NULL),
+        ('someone_else', false, false, NULL), ('unknown', true, false, NULL), ('unknown', false, false, NULL)
+    ) AS cases(label, timed, accepted, expected_answer) LOOP
+        BEGIN
+            UPDATE chronicle_v17.ios_user_identification SET answer = choice.label,
+                answered_at = CASE WHEN choice.timed THEN answered_at END WHERE legacy_row_id = prompt_id;
+            UPDATE public.v17_record_evidence p SET source_sha256 = sha256(record_send(v)),
+                clocks = CASE WHEN choice.timed THEN p.clocks ELSE p.clocks - 'answered_at' END
+                FROM chronicle_v17.ios_user_identification v
+                WHERE p.source = prompt AND p.legacy_row_id = prompt_id AND v.legacy_row_id = prompt_id;
+            IF choice.accepted THEN
+                assigned := public.chronicle_migrate_record(prompt, prompt_id);
+                ASSERT public.chronicle_migrate_record(prompt, prompt_id) = assigned;
+                ASSERT (SELECT answer IS NOT DISTINCT FROM choice.expected_answer
+                               AND (answered_at IS NOT NULL) = choice.timed
+                        FROM public.ios_user_identifications WHERE record_id = assigned);
+                ASSERT (SELECT record_send(x) = record_send(v) FROM chronicle_v17.export_ios_user_identification x
+                        JOIN chronicle_v17.ios_user_identification v USING (legacy_row_id)
+                        WHERE x.legacy_row_id = prompt_id);
+            ELSE
+                ASSERT NOT EXISTS (SELECT FROM chronicle_v17.input_ios_user_identification
+                                   WHERE legacy_row_id = prompt_id);
+                PERFORM pg_temp.expect_record_refusal(prompt, prompt_id, choice.label);
+                ASSERT NOT EXISTS (SELECT FROM public.ios_user_identifications);
+            END IF;
+            RAISE SQLSTATE 'Z0017';
+        EXCEPTION WHEN SQLSTATE 'Z0017' THEN NULL; END;
+    END LOOP;
     ASSERT NOT EXISTS (SELECT FROM chronicle_v17.mapped_records);
 
     FOR f IN SELECT source, destination, legacy_row_id, stream_id
@@ -93,7 +129,13 @@ BEGIN
     ASSERT (SELECT count(*) = 3 AND bool_and(record_send(x) IS NOT DISTINCT FROM record_send(v))
             FROM chronicle_v17.reconciled_battery_telemetry x
             FULL JOIN chronicle_v17.battery_telemetry v USING (legacy_row_id));
-    ASSERT (SELECT offset_seconds = 20700 AND recorded_ns = 321 FROM public.android_battery_readings);
+    ASSERT (SELECT offset_seconds = 20700 AND recorded_ns = 321 AND trigger = 1 FROM public.android_battery_readings);
+    ASSERT (SELECT is_airplane_mode IS NULL FROM public.android_connectivity_events);
+    ASSERT (SELECT trigger = 1 AND num_nonnulls(screen_timeout_millis, screen_width_pixels, screen_height_pixels,
+        screen_density_dpi, screen_xdpi, screen_ydpi, display_rotation, is_stay_awake_while_charging,
+        is_auto_time, is_auto_time_zone, is_screen_lock_set, is_chronicle_battery_optimized,
+        is_data_saver_enabled, configuration_changes, home_screen_app) = 0 FROM public.android_settings_snapshots);
+    ASSERT (SELECT answer = 'Study Participant' FROM public.ios_user_identifications);
     SELECT record_id INTO STRICT assigned FROM public.v17_record_identity WHERE source = battery;
     DELETE FROM public.v17_record_evidence WHERE source = battery RETURNING * INTO STRICT saved;
     ASSERT (SELECT count(*) = 2 FROM chronicle_v17.reconciled_battery_telemetry);

@@ -45,6 +45,23 @@ private val mobileUploadPaths by lazy {
     paths.map(PathPatternParser.defaultInstance::parse)
 }
 
+// Consent acknowledgments share the upload size limit above but carry no collected data.
+private val mobileDataUploadRoutes by lazy {
+    val participant = StudyApi.V4_BASE + StudyApi.STUDY_ID_PATH + StudyApi.PARTICIPANT_PATH + StudyApi.PARTICIPANT_ID_PATH
+    mobileUploadPaths.filterNot { it.patternString.endsWith(StudyApi.COLLECTION_ACK_PATH) }
+        .map { it to it.patternString.removePrefix("$participant/") }
+}
+
+/**
+ * The route template of a device data upload, without its study and participant (`android`,
+ * `android/device-settings`, `ios/screen-time`), or null when [request] is not one.
+ */
+internal fun mobileDataUploadRoute(request: HttpServletRequest): String? {
+    if (request.method != "POST") return null
+    val path = request.parsedPath() ?: return null
+    return mobileDataUploadRoutes.firstOrNull { it.first.matches(path) }?.second
+}
+
 internal fun uploadOverflowProblem(request: HttpServletRequest): Map<String, Any>? {
     val path = request.parsedPath() ?: return null
     if (request.method != "POST" || mobileUploadPaths.none { it.matches(path) }) return null

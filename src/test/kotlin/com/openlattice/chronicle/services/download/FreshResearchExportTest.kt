@@ -1,5 +1,6 @@
 package com.openlattice.chronicle.services.download
 
+import com.openlattice.chronicle.testing.executeFixture
 import com.fasterxml.jackson.databind.node.ObjectNode
 import com.geekbeast.configuration.postgres.PostgresFlavor
 import com.geekbeast.mappers.mappers.ObjectMappers
@@ -8,6 +9,12 @@ import com.openlattice.chronicle.android.AndroidSensorSample
 import com.openlattice.chronicle.android.AndroidSensorType
 import com.openlattice.chronicle.android.ChronicleUsageEvent
 import com.openlattice.chronicle.collection.AndroidActivityRecognitionEvent
+import com.openlattice.chronicle.collection.AndroidInAppSection
+import com.openlattice.chronicle.collection.AndroidNotificationEntry
+import com.openlattice.chronicle.collection.AndroidSharedDeviceUseAnswer
+import com.openlattice.chronicle.collection.AndroidSystemEvent
+import com.openlattice.chronicle.collection.IosUploadDiagnostics
+import com.openlattice.chronicle.collection.UploadDiagnosticEvent
 import com.openlattice.chronicle.collection.AndroidAppNetworkUsageEvent
 import com.openlattice.chronicle.collection.AndroidAudioActivityEvent
 import com.openlattice.chronicle.collection.AndroidAudioContentEvent
@@ -41,7 +48,7 @@ import com.openlattice.chronicle.collection.IosScreenStateEvent
 import com.openlattice.chronicle.collection.IosScreenStateKind
 import com.openlattice.chronicle.collection.IosSoundClassificationWindow
 import com.openlattice.chronicle.collection.IosSoundLabel
-import com.openlattice.chronicle.collection.IosUserIdentificationAnswer
+import com.openlattice.chronicle.study.SharedDeviceUseAnswer
 import com.openlattice.chronicle.collection.IosUserIdentificationPrompt
 import com.openlattice.chronicle.collection.IosUserIdentificationTrigger
 import com.openlattice.chronicle.collection.NetworkTransport
@@ -66,6 +73,10 @@ import com.openlattice.chronicle.services.upload.ScreenTimeUsageEnvelope
 import com.openlattice.chronicle.services.upload.ScreenTimeUsageRecord
 import com.openlattice.chronicle.services.upload.ScreenTimeUsageRowKind
 import com.openlattice.chronicle.services.upload.StorageIngest
+import com.openlattice.chronicle.services.upload.androidInAppSection
+import com.openlattice.chronicle.services.upload.androidNotificationEntry
+import com.openlattice.chronicle.services.upload.androidSharedDeviceUse
+import com.openlattice.chronicle.services.upload.androidSystemEvent
 import com.openlattice.chronicle.services.upload.UploadDiagnosticsUploadService
 import com.openlattice.chronicle.services.upload.androidActivityRecognitionEvent
 import com.openlattice.chronicle.services.upload.androidAppNetworkUsageEvent
@@ -89,6 +100,7 @@ import com.openlattice.chronicle.services.upload.screenTime
 import com.openlattice.chronicle.services.upload.sensorSamples
 import com.openlattice.chronicle.services.upload.usageEvents
 import com.openlattice.chronicle.storage.AndroidSensorAvailabilityRepository
+import com.openlattice.chronicle.storage.ParticipantHistoryRepository
 import com.openlattice.chronicle.storage.PinnedPlatformConnection
 import com.openlattice.chronicle.storage.ResolvedStorage
 import com.openlattice.chronicle.storage.StorageResolver
@@ -108,6 +120,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption.CREATE_NEW
 import java.security.MessageDigest
+import java.sql.Connection
 import java.sql.Statement
 import java.time.OffsetDateTime
 import java.time.ZoneId
@@ -143,28 +156,33 @@ class FreshResearchExportTest {
             pool.username = "fresh_owner"
             pool.password = System.getenv("POSTGRES_PASSWORD")
             pool.maximumPoolSize = 1
-            pool.connection.use { db ->
-                db.autoCommit = false
-                try {
-                    db.createStatement().use { sql ->
-                        PinnedPlatformConnection.pinning(pool, db) {
-                            val source = PinnedPlatformConnection.resolve(pool)
-                            val resolver = mock<StorageResolver>()
-                            whenever(resolver.getPlatformStorage()).thenReturn(source)
-                            whenever(resolver.getPlatformReadStorage()).thenReturn(source)
-                            whenever(resolver.resolveAndGetFlavor(study)).thenReturn(ResolvedStorage(PostgresFlavor.VANILLA, source))
-                            upload(sql, resolver)
-                            download(resolver)
-                            nonFiniteSensorExports(sql, DataDownloadService(resolver))
-                            questionnaireV2(sql, DataDownloadService(resolver))
-                            delayedScreenTimeRead(sql, resolver)
-                            millisecondExports(sql, resolver)
-                        }
-                    }
-                } finally {
-                    db.rollback()
-                }
-            }
+            pool.connection.use { db -> rolledBack(pool, db) }
+        }
+    }
+
+    private fun rolledBack(pool: HikariDataSource, db: Connection) {
+        db.autoCommit = false
+        try {
+            db.createStatement().use { sql -> exercise(pool, db, sql) }
+        } finally {
+            db.rollback()
+        }
+    }
+
+    private fun exercise(pool: HikariDataSource, db: Connection, sql: Statement) {
+        PinnedPlatformConnection.pinning(pool, db) {
+            val source = PinnedPlatformConnection.resolve(pool)
+            val resolver = mock<StorageResolver>()
+            whenever(resolver.getPlatformStorage()).thenReturn(source)
+            whenever(resolver.getPlatformReadStorage()).thenReturn(source)
+            whenever(resolver.resolveAndGetFlavor(study)).thenReturn(ResolvedStorage(PostgresFlavor.VANILLA, source))
+            upload(sql, resolver)
+            seedStudyInputs(sql)
+            download(resolver)
+            nonFiniteSensorExports(sql, DataDownloadService(resolver))
+            questionnaireV2(sql, DataDownloadService(resolver))
+            delayedScreenTimeRead(sql, resolver)
+            millisecondExports(sql, resolver)
         }
     }
 
@@ -192,12 +210,12 @@ class FreshResearchExportTest {
         }
     }
 
-    private fun jsonBytes(rows: PostgresDownloadWrapper, expected: Int): ByteArray {
+    private fun jsonBytes(rows: PostgresDownloadWrapper, expected: Int, label: String = ""): ByteArray {
         val body = MockHttpOutputMessage()
         json.write(rows, rows.javaClass, MediaType.APPLICATION_JSON, body)
         val data = mapper.readTree(body.bodyAsBytes)
         assertTrue(data.isArray)
-        assertEquals(expected, data.size())
+        assertEquals(label, expected, data.size())
         return body.bodyAsBytes
     }
 
@@ -208,23 +226,23 @@ class FreshResearchExportTest {
     }
 
     private fun upload(sql: Statement, resolver: StorageResolver) {
-        sql.execute("""
+        sql.executeFixture("""
             WITH candidate AS (INSERT INTO candidates (candidate_id) VALUES (gen_random_uuid()) RETURNING candidate_id)
             INSERT INTO study_participants (study_id, participant_id, candidate_id, participation_status)
-            SELECT '$study', 'fixture', candidate_id, 'ENROLLED' FROM candidate;
-            INSERT INTO devices (study_id, participant_id, random_device_id, device_type, source_device)
-            VALUES ('$study', 'fixture', '$phone', 'Android', '{}'),
-                   ('$study', 'fixture', '$ios', 'Ios', '{}');
-            SELECT chronicle_sensor_partitions_prepare(study_key, now()) FROM studies WHERE study_id = '$study';
-            SELECT chronicle_sensor_partitions_prepare(study_key, '$received') FROM studies WHERE study_id = '$study';
-            SET LOCAL app.authorized_studies = '$study';
+            SELECT ?, 'fixture', candidate_id, 'ENROLLED' FROM candidate;
+            INSERT INTO devices (study_id, participant_id, random_device_id, device_type, source_device, activated_at)
+            VALUES (?, 'fixture', ?, 'Android', '{}', NULL),
+                   (?, 'fixture', ?, 'Ios', '{}', ?);
+            SELECT chronicle_sensor_partitions_prepare(study_key, now()) FROM studies WHERE study_id = ?;
+            SELECT chronicle_sensor_partitions_prepare(study_key, ?) FROM studies WHERE study_id = ?;
+            SELECT set_config('app.authorized_studies', ?, true);
             SET LOCAL app.is_admin = 'false';
             SET LOCAL ROLE chronicle_app;
-        """)
+        """, study, study, phone, study, ios, start.minusDays(1), study, received, study, study)
         fun writer(device: UUID) = StorageIngest(sql.connection,
             CollectionUploadRequest(study, "fixture", device, null, null), 300, 200)
         androidRecords(writer(phone), resolver)
-        iosRecords(writer(ios))
+        iosRecords(writer(ios), resolver)
         val app = ListedApp("org.example", "Example", emptyList())
         val answers = listOf(start, start.plusMinutes(5)).map { AppUsageAnswerRow(app, it.toInstant(), listOf("fixture")) }
         assertTrue(AppUsageSurveyStore(resolver).insert(sql.connection, study, "fixture", start.toLocalDate(),
@@ -232,19 +250,19 @@ class FreshResearchExportTest {
         seedResponses(sql)
 
         // Pin the server-generated receipt clocks without changing submitted observation times.
-        sql.execute("""
+        sql.executeFixture("""
             RESET ROLE;
             WITH clocks AS (
                 SELECT upload_id, row_number() OVER (PARTITION BY family ORDER BY upload_id) - 1 AS n
-                FROM uploads JOIN devices USING (device_id) WHERE study_id = '$study' AND participant_id = 'fixture'
+                FROM uploads JOIN devices USING (device_id) WHERE study_id = ? AND participant_id = 'fixture'
             )
-            UPDATE uploads SET received_at = timestamptz '$received' + n * interval '1 second'
+            UPDATE uploads SET received_at = ?::timestamptz + n * interval '1 second'
             FROM clocks WHERE clocks.upload_id = uploads.upload_id;
-            UPDATE android_device_capabilities SET reported_at = '$received' WHERE study_id = '$study' AND random_device_id = '$phone';
-            UPDATE android_sensor_bursts SET received_at = '$received' WHERE stream_id IN
-                (SELECT stream_id FROM streams WHERE study_id = '$study' AND participant_id = 'fixture');
+            UPDATE android_device_capabilities SET reported_at = ? WHERE study_id = ? AND random_device_id = ?;
+            UPDATE android_sensor_bursts SET received_at = ? WHERE stream_id IN
+                (SELECT stream_id FROM streams WHERE study_id = ? AND participant_id = 'fixture');
             SET LOCAL ROLE chronicle_app;
-        """)
+        """, study, received, received, study, phone, received, study)
     }
 
     private fun androidRecords(writer: StorageIngest, resolver: StorageResolver) {
@@ -269,12 +287,21 @@ class FreshResearchExportTest {
         writer.androidAppNetworkUsageEvent(listOf(AndroidAppNetworkUsageEvent(key, start, zone, app,
             NetworkUsageType.WIFI, 4123, 509, millis - 60000, millis)))
         writer.androidDeviceSettingsEvent(listOf(AndroidDeviceSettingsEvent(key, start, zone,
-            darkMode = true, fontScale = 1.125f, storageFreeBytes = 4294967296)))
+            darkMode = true, fontScale = 1.125f, storageFreeBytes = 4294967296,
+            screenWidthPixels = 1080, screenHeightPixels = 1920, screenDensityDpi = 420)))
         writer.batterySample(listOf(BatterySample("android battery / 3", start, "Asia/Kathmandu", 73,
             BatteryChargingState.CHARGING, BatteryPlugType.AC, 251, 4123, BatteryHealth.GOOD, producer)))
         UploadDiagnosticsUploadService(resolver).uploadModern(writer, listOf(AndroidUploadDiagnosticEvent(
             id(19).toString(), start.toLocalDate(), "SENSOR", "UPLOAD_FAILURE", 3, start, start,
             errorType = "Example.LegacyError")))
+        // One row of each separated Android type (19 Dec 2026).
+        writer.androidSystemEvent(listOf(AndroidSystemEvent(id(36), 15, "Screen Interactive", "android", start, zone,
+            usageIdentityVersion = 2, uncertainReread = false)))
+        writer.androidInAppSection(listOf(AndroidInAppSection(id(17), app, 1, start, zone, "org.example.MainActivity")))
+        writer.androidSharedDeviceUse(listOf(AndroidSharedDeviceUseAnswer(id(38), start, start.plusMinutes(1),
+            SharedDeviceUseAnswer.SOMEONE_ELSE, start.plusMinutes(1), start.plusMinutes(30), zone)))
+        writer.androidNotificationEntry(listOf(AndroidNotificationEntry(id(39), app, "Example", "Notification Seen", 10,
+            start, zone, usageIdentityVersion = 2, uncertainReread = false)))
         val accel = AndroidSensorType.accelerometer
         val rotation = AndroidSensorType.rotationVector
         val samples = listOf(
@@ -285,19 +312,22 @@ class FreshResearchExportTest {
         )
         assertEquals(3, writer.sensorSamples(samples, samples.size))
         AndroidSensorAvailabilityRepository(writer.db).upsert(study, "fixture", phone,
-            AndroidDeviceSensorAvailability(setOf(accel, rotation), 1080, 1920, 420))
-        val resumed = ChronicleUsageEvent(app, "Activity Resumed", 1, start, zone, "", "Example",
+            AndroidDeviceSensorAvailability(setOf(accel, rotation)))
+        val resumed = ChronicleUsageEvent(app, "Activity Resumed", 1, start, zone, "Example",
             clientEventId = id(17), usageIdentityVersion = 2, uncertainReread = false)
         for (event in listOf(resumed, resumed.copy(clientEventId = id(18)),
-            resumed.copy(clientEventId = id(16), user = "guest", eventType = 987, interactionType = "Legacy label",
+            resumed.copy(clientEventId = id(16), eventType = 987, interactionType = "Legacy label",
                 applicationLabel = "  Exact.Ö  "),
-            resumed.copy(clientEventId = id(15), user = "guest", eventType = 2, interactionType = "Activity Paused",
+            resumed.copy(clientEventId = id(15), eventType = 2, interactionType = "Activity Paused",
                 uncertainReread = true))) {
             writer.usageEvents(listOf(event), 1)
         }
     }
 
-    private fun iosRecords(writer: StorageIngest) {
+    private fun iosRecords(writer: StorageIngest, resolver: StorageResolver) {
+        val diagnostic = UploadDiagnosticEvent(UUID.fromString("019b7711-9680-7000-8000-000000000040"), start.toLocalDate(),
+            "LOCAL_STORE", "LOCAL_WRITE_FAILED", 1, start, start)
+        UploadDiagnosticsUploadService(resolver).uploadIos(writer, IosUploadDiagnostics(listOf(diagnostic), emptyList()))
         val screen = ScreenTimeUsageRecord(id(21), ScreenTimeUsageRowKind.application, received, start, received, zone,
             appName = "  Exact.Ö  ", bundleIdentifier = "org.example.ios", durationSeconds = 137,
             notificationCount = 2, pickupCount = 4, deviceModel = "FixturePhone")
@@ -315,7 +345,7 @@ class FreshResearchExportTest {
         writer.iosSoundClassificationWindow(listOf(IosSoundClassificationWindow(id(27), start.plusSeconds(3), zone,
             producer, start, 3, listOf(IosSoundLabel("speech", 0.91)))))
         writer.iosUserIdentificationPrompt(listOf(IosUserIdentificationPrompt(id(28), start.plusSeconds(20), zone,
-            producer, start, start.plusSeconds(20), IosUserIdentificationAnswer.participant,
+            producer, start, start.plusSeconds(20), SharedDeviceUseAnswer.STUDY_PARTICIPANT,
             IosUserIdentificationTrigger.device_activity_threshold, 30)))
     }
 
@@ -368,18 +398,32 @@ class FreshResearchExportTest {
         assertEquals("Pacific/Honolulu", saved.required("timezone").asText())
         assertEquals("reported_at_read", saved.required("timezone_provenance").asText())
         assertEquals(start.toInstant(), OffsetDateTime.parse(saved.required("observation_start").asText()).toInstant())
+
+        // A selection row is the instant the participant's choice of apps, categories and websites changed.
+        val changedAt = start.plusMinutes(7)
+        val selection = ScreenTimeUsageRecord(id(30), ScreenTimeUsageRowKind.SELECTION, read, changedAt, changedAt,
+            "Pacific/Honolulu", durationSeconds = 0, selectedAppCount = 3, selectedCategoryCount = 1,
+            selectedWebDomainCount = 0, selectionChangedAt = changedAt)
+        assertEquals(1, writer.screenTime(ScreenTimeUsageEnvelope(2, read, listOf(selection))))
+        val chosen = mapper.readTree(jsonBytes(download(DataDownloadService(resolver), ParticipantDataType.IosScreenTime,
+            setOf("fixture"), typed = true), 3)).single { it["row_kind"].asText() == "selection" }
+        assertEquals(listOf(3, 1, 0, 0), listOf("selected_app_count", "selected_category_count",
+            "selected_web_domain_count", "duration_seconds").map { chosen.required(it).asInt() })
+        assertEquals(changedAt.toInstant(), OffsetDateTime.parse(chosen.required("selection_changed_at").asText()).toInstant())
+        assertEquals(changedAt.toInstant(), OffsetDateTime.parse(chosen.required("observation_end").asText()).toInstant())
+        assertTrue(saved.required("selected_app_count").isNull)
     }
 
     private fun questionnaireV2(sql: Statement, downloads: DataDownloadService) {
         // Same participant, question and completion time as the frozen submission, inserted out of order.
-        sql.execute("""
+        sql.executeFixture("""
             INSERT INTO questionnaire_submissions (submission_id, study_id, participant_id, questionnaire_id,
                 completed_at, question_title, response) VALUES
-                ('${id(45)}', '$study', 'fixture', '${id(41)}', '$received', 'Activity, location', NULL),
-                ('${id(44)}', '$study', 'fixture', '${id(41)}', '$received', 'Activity, location', ARRAY[]::text[]),
-                ('${id(43)}', '$study', 'fixture', '${id(41)}', '$received', 'Activity, location',
+                (?, ?, 'fixture', ?, ?, 'Activity, location', NULL),
+                (?, ?, 'fixture', ?, ?, 'Activity, location', ARRAY[]::text[]),
+                (?, ?, 'fixture', ?, ?, 'Activity, location',
                     ARRAY['a,b', 'x"y', '', NULL, 'a,b', '=1', E'line\nnext']);
-        """.trimIndent())
+        """.trimIndent(), id(45), study, id(41), received, id(44), study, id(41), received, id(43), study, id(41), received)
         fun rows(type: FileType) = downloads.getQuestionnaireResponses(study, id(41), type) as PostgresDownloadWrapper
         val answers = listOf<List<String?>?>(
             listOf("Reading", "Home"), listOf("a,b", "x\"y", "", null, "a,b", "=1", "line\nnext"),
@@ -423,56 +467,93 @@ class FreshResearchExportTest {
         """)
     }
 
+    private fun seedStudyInputs(sql: Statement) {
+        val key = id(105)
+        sql.execute("""
+            RESET ROLE;
+            INSERT INTO study_limits (study_id, data_retention, study_ends_at)
+            VALUES ('$study', '{}', '${start.plusDays(1)}');
+            INSERT INTO api_keys (key_id, study_id, key_hash, key_prefix, scope, created_by, expires_at, participant_id, random_device_id)
+            VALUES ('$key', '$study', repeat('e', 64), 'test', 'WRITE', 'fixture', now() + interval '1 day', 'fixture', '$phone');
+            INSERT INTO participant_collection_acknowledgment
+                (id, study_id, participant_id, source_random_device_id, acknowledged_modules, acknowledged_at, settings_version,
+                 received_at, evidence_access_code_id, evidence_api_key_id, decision_seq, platform, build, receipt_provenance,
+                 collection_trigger)
+            VALUES (gen_random_uuid(), '$study', 'fixture', '$phone', '["android_usage_events"]', '$start', 1, '$start',
+                    gen_random_uuid(), '$key', 1, 'android', 'open', 1, 'ENROLLMENT');
+            SET LOCAL ROLE chronicle_app;
+        """)
+        ParticipantHistoryRepository(sql.connection).recordSharedDevice(study, "fixture", phone, null, true, start)
+    }
+
     private fun download(resolver: StorageResolver) {
         val downloads = DataDownloadService(resolver)
         val result = linkedMapOf<String, ByteArray>()
-        for (type in ParticipantDataType.entries) {
+        // The server-made files use ServerMadeExports rather than the stored record reader.
+        val serverMade = setOf(ParticipantDataType.AndroidCombinedUsage, ParticipantDataType.AndroidOriginalChronicleUsage,
+            ParticipantDataType.StudyDates, ParticipantDataType.EnrolledDevices, ParticipantDataType.DeviceSharing,
+            ParticipantDataType.ParticipantHistory, ParticipantDataType.StudyTeamNotes, ParticipantDataType.ServerAvailability)
+        for (type in ParticipantDataType.entries - serverMade) {
             val expected = when (type) {
-                ParticipantDataType.AndroidUsageEvents -> 4
+                ParticipantDataType.AndroidAppUsage -> 4
                 ParticipantDataType.AndroidSensor -> 3
                 ParticipantDataType.AppUsageSurvey -> 2
                 else -> 1
             }
             val rows = download(downloads, type, setOf("fixture"))
-            result["$type.json"] = jsonBytes(rows, expected)
+            result["$type.json"] = jsonBytes(rows, expected, type.name)
             result["$type.csv"] = csvBytes(rows)
-            result["$type.v2.json"] = jsonBytes(download(downloads, type, setOf("fixture"), typed = true), expected)
+            result["$type.v2.json"] = jsonBytes(download(downloads, type, setOf("fixture"), typed = true), expected, type.name)
             assertTrue(type.name, download(downloads, type, setOf("other")).none())
         }
+        val scope = ServerMadeExports.Scope(study, setOf("fixture"), first, last, ZoneOffset.UTC)
+        val exports = ServerMadeExports(resolver)
+        val combined = exports.combinedUsage(scope, typed = false) as PostgresDownloadWrapper
+        assertEquals(listOf(1, 1, 2, 10, 15, 987, 65568), combined.map { it["event_type"].toString().toInt() }.sorted())
+        assertEquals(id(17).toString(), combined.single { it["activity_class"] == "org.example.MainActivity" }
+            .getValue("client_event_id").toString())
+        result["AndroidCombinedUsage.separated.csv"] = csvBytes(combined)
         questionnaireAndDiaries(resolver, downloads, result)
-        System.getenv("STORAGE_PUBLISHED_DIR")?.let { comparePublished(Path.of(it), result) }
-        System.getenv("STORAGE_EXPORT_DIR")?.let {
-            val root = Path.of(it)
+        System.getenv("STORAGE_EXPORT_DIR")?.let { directory ->
+            val root = Path.of(directory)
             require(root.isAbsolute)
             Files.createDirectory(root)
             val pg = Files.createDirectory(root.resolve("pg19"))
             result.forEach { (file, bytes) -> Files.write(pg.resolve(file), bytes, CREATE_NEW) }
+            val support = Files.createDirectory(root.resolve("support"))
+            for ((name, rows) in listOf(
+                "StudyDates" to exports.studyDates(scope),
+                "EnrolledDevices" to exports.enrolledDevices(scope, typed = false),
+                "DeviceSharing" to exports.deviceSharing(scope, typed = false),
+            )) {
+                Files.write(support.resolve("$name.csv"), csvBytes(rows as PostgresDownloadWrapper), CREATE_NEW)
+            }
+            System.getenv("STORAGE_PUBLISHED_DIR")?.let {
+                writeReference(Path.of(it), Files.createDirectory(root.resolve("reference")), result)
+            }
         }
     }
 
-    // The platform pins the published bytes. FreshStorageExportTest covers the separate usage session.
-    private fun comparePublished(directory: Path, result: Map<String, ByteArray>) {
+    // Retain the entire pre-split, pinned PG19 reference. The platform compares the changed columns
+    // and all newly separated outputs, including the independent session, on disk in every format.
+    private fun writeReference(directory: Path, reference: Path, result: Map<String, ByteArray>) {
         val hashes = Files.readAllLines(Path.of("../tests/deployment/storage-preprocessing.expected.jsonl"))
             .map { mapper.readTree(it) }.filter { it.has("publishedSha256") }
             .associate { it.required("file").asText() to it.required("publishedSha256").asText() }
         assertEquals(78, hashes.size)
-        assertEquals(hashes.keys - "AndroidUsageEvents.session.csv" + "QuestionnaireResponses.yaml", result.keys)
-        // The published YAML contained only column advice. The corrected download includes the JSON answers.
         val yaml = "QuestionnaireResponses.yaml"
         val publishedYaml = "ec77cdcee26555d7db53141083a445eee5ca578a14b8fa6f1ff65074f25069a6"
         val digest = MessageDigest.getInstance("SHA-256")
-        var identical = 0
-        for ((file, bytes) in result) {
+        val changed = setOf("AndroidUsageEvents", "AndroidBattery", "AndroidDeviceSettings", "AndroidConnectivity",
+            "AndroidUploadDiagnostics", "AndroidSensorAvailability", "IosUserIdentification", "IosScreenTime")
+        for ((file, hash) in hashes + (yaml to publishedYaml)) {
             val published = Files.readAllBytes(directory.resolve(file))
-            val hash = if (file == yaml) publishedYaml else hashes.getValue(file)
             assertEquals("Published $file", hash, HexFormat.of().formatHex(digest.digest(published)))
-            if (published.contentEquals(bytes)) identical++
             val expected = if (file == yaml) Files.readAllBytes(directory.resolve("QuestionnaireResponses.json"))
                 else currentInputs(file, published.decodeToString()).encodeToByteArray()
-            assertArrayEquals(file, expected, bytes)
+            Files.write(reference.resolve(file), expected, CREATE_NEW)
+            if (file.substringBefore('.') !in changed) assertArrayEquals(file, expected, result.getValue(file))
         }
-        println("Compared ${result.size} research downloads, $identical byte-identical, " +
-            "${result.size - identical - 1} matching after explicit fixture differences, 1 corrected questionnaire YAML")
     }
 
     // Account for changed synthetic inputs and the typed Screen Time provenance column.
@@ -490,31 +571,36 @@ class FreshResearchExportTest {
             "AndroidUploadDiagnostics" -> published.replace("legacy diagnostic / 1", id(19).toString())
                 .replace("2026-01-01T01:07:00Z", "2026-01-01T01:00:00Z")
             // Only one published battery belongs to this Android device. All four measurements are required.
-            "AndroidBattery" -> if (csvFile) {
-                val lines = published.lines()
-                val row = lines.single { it.contains(",android battery / 3,") }
-                lines.first() + "\n" + row.replace("CHARGING,,,,,", "CHARGING,AC,GOOD,251,4123,") + "\n"
-            } else {
-                val row = mapper.readTree(published).single { it["sample_id"].asText() == "android battery / 3" } as ObjectNode
-                row.put("plug_type", "AC").put("health", "GOOD").put("temperature_deci_c", 251).put("voltage_millivolts", 4123)
-                "[$row]"
-            }
+            "AndroidBattery" -> currentBatteryInputs(csvFile, published)
             // Version 2 requires a UUID and a reread flag, and the phone reports its zone when reading.
             "AndroidUsageEvents" -> if (csvFile) {
                 published.replace("legacy usage / 3,$phone,", "${id(16)},$phone,false")
                     .replace("02:00:00Z,,$phone,", "02:00:00Z,${id(17)},$phone,false")
                     .replace("02:00:01Z,,$phone,", "02:00:01Z,${id(18)},$phone,false")
-            } else {
-                val rows = mapper.readTree(published)
-                for (i in 1..3) {
-                    val row = rows[i] as ObjectNode
-                    row.put("client_event_id", id(15 + i).toString()).put("uncertain_reread", false)
-                    if (file.endsWith(".v2.json")) row.put("timezone_provenance", "reported_at_read")
-                }
-                rows.toString()
-            }
+            } else currentUsageEventJson(file, published)
             else -> published
         }
+    }
+
+    private fun currentBatteryInputs(csvFile: Boolean, published: String): String {
+        if (csvFile) {
+            val lines = published.lines()
+            val row = lines.single { it.contains(",android battery / 3,") }
+            return lines.first() + "\n" + row.replace("CHARGING,,,,,", "CHARGING,AC,GOOD,251,4123,") + "\n"
+        }
+        val row = mapper.readTree(published).single { it["sample_id"].asText() == "android battery / 3" } as ObjectNode
+        row.put("plug_type", "AC").put("health", "GOOD").put("temperature_deci_c", 251).put("voltage_millivolts", 4123)
+        return "[$row]"
+    }
+
+    private fun currentUsageEventJson(file: String, published: String): String {
+        val rows = mapper.readTree(published)
+        for (i in 1..3) {
+            val row = rows[i] as ObjectNode
+            row.put("client_event_id", id(15 + i).toString()).put("uncertain_reread", false)
+            if (file.endsWith(".v2.json")) row.put("timezone_provenance", "reported_at_read")
+        }
+        return rows.toString()
     }
 
     private fun questionnaireAndDiaries(
@@ -548,8 +634,9 @@ class FreshResearchExportTest {
         service: DataDownloadService, type: ParticipantDataType, people: Set<String>, typed: Boolean = false,
     ): PostgresDownloadWrapper {
         return when (type) {
-            ParticipantDataType.AndroidUsageEvents -> service.getParticipantsUsageEventsData(study, people, first, last, typed = typed)
-            ParticipantDataType.AndroidUploadDiagnostics -> service.getParticipantsUploadDiagnosticsData(study, people, first, last, ZoneOffset.UTC, typed)
+            ParticipantDataType.AndroidAppUsage -> service.getParticipantsUsageEventsData(study, people, first, last, typed = typed)
+            ParticipantDataType.AndroidChronicleDiagnostics ->
+                service.getParticipantsUploadDiagnosticsData(study, people, first, last, ZoneOffset.UTC, typed)
             ParticipantDataType.AndroidSensor -> service.getParticipantsAndroidSensorData(study, people, first, last, typed = typed)
             ParticipantDataType.AppUsageSurvey -> service.getParticipantsAppUsageSurveyData(study, people, first, last, ZoneOffset.UTC, typed)
             else -> service.getParticipantsCollectionData(study, people, type, first, last, typed)

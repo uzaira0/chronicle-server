@@ -248,13 +248,16 @@ class ParticipantFormCollectionGateTest {
     }
 
     /**
-     * The dashboard greys out the participant policy and withdrawal settings once anyone has enrolled, through either
-     * an enrolled participant row or a registered phone; before that the researcher may still edit them.
+     * The dashboard greys out the settings that lock at first enrollment (StudySettingType.locked: the diary's time
+     * zone, participant policy, withdrawal, App Usage Survey and Collection Mode) once anyone has enrolled, through
+     * either an enrolled participant row or a registered phone; before that the researcher may still edit them.
      */
     @Test fun policyAndWithdrawalSettingsLockOnceAParticipantOrPhoneIsEnrolled() {
         val forms = participantFormAccessServiceForTest(storageResolver)
         val study = db.newStudy(required = false, settingsVersion = 1)
-        val locked = listOf(StudySettingType.ParticipantPolicy, StudySettingType.Withdrawal)
+        val locked = listOf(StudySettingType.TimeUseDiary, StudySettingType.ParticipantPolicy, StudySettingType.Withdrawal,
+            StudySettingType.AppUsageSurvey, StudySettingType.CollectionMode)
+        assertEquals(StudySettingType.entries.filter { it.lockedAfterEnrollment }, locked)
         assertEquals(locked, forms.getSettingLocks(study))
         postgres.createConnection("").use { connection ->
             connection.prepareStatement(

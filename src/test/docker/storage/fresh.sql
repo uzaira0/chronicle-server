@@ -1,8 +1,11 @@
 SET LOCAL plpgsql.check_asserts = on;
 DELETE FROM proposal WHERE expected_finding NOT IN ('control fixture','outside fixture');
+-- A fresh install replaces the single participant_notes field with dated study_team_notes (19 Dec 2026); the V17
+-- transition still carries the field.
+DELETE FROM proposal WHERE (proposed_table, proposed_column) = ('study_participants', 'participant_notes');
 DO $$
 BEGIN
-    ASSERT (SELECT count(*) = 447 AND count(DISTINCT proposed_table) = 49 FROM proposal);
+    ASSERT (SELECT count(*) = 446 AND count(DISTINCT proposed_table) = 49 FROM proposal);
     ASSERT NOT EXISTS (
         SELECT FROM proposal p WHERE NOT EXISTS (
             SELECT FROM pg_attribute a WHERE a.attrelid = to_regclass('public.' || p.proposed_table)

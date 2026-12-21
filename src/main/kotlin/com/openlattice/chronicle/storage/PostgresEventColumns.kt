@@ -48,6 +48,9 @@ public class PostgresEventColumns private constructor() {
         @JvmField val USAGE_RANDOM_DEVICE_ID = PostgresColumnDefinition("random_device_id", PostgresDatatype.UUID)
         @JvmField val USAGE_IDENTITY_VERSION = PostgresColumnDefinition("usage_identity_version", PostgresDatatype.SMALLINT)
         @JvmField val UNCERTAIN_REREAD = PostgresColumnDefinition("uncertain_reread", PostgresDatatype.BOOLEAN)
+        // App Usage: the foreground service class (types 19, 20) and the standby bucket (type 11).
+        @JvmField val SERVICE_CLASS = PostgresColumnDefinition("service_class", PostgresDatatype.TEXT)
+        @JvmField val STANDBY_BUCKET = PostgresColumnDefinition("standby_bucket", PostgresDatatype.INTEGER)
         @JvmField val START_DATE_TIME = PostgresColumnDefinition(EdmConstants.START_DATE_TIME_FQN.name, PostgresDatatype.TIMESTAMPTZ)
         @JvmField val STATUS = PostgresColumnDefinition(EdmConstants.STATUS_FQN.name, PostgresDatatype.TEXT)
 

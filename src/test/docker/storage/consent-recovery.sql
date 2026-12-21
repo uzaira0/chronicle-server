@@ -196,8 +196,8 @@ BEGIN
         VALUES (now(),device,2,2,0,0,100,90,23,1) RETURNING upload_id INTO receipt;
     INSERT INTO public.client_record_ids VALUES (sid,'old',old_id),(sid,'kept',kept_id);
     INSERT INTO public.android_usage_events
-        SELECT uuid_extract_timestamp(id),receipt,id,sid,cutoff+interval '1 day',0,0,1,build,0,0,2,2,false,
-               'fixture','Activity','Fixture','user','UTC','Resumed' FROM unnest(ARRAY[old_id,kept_id]) id;
+        SELECT uuid_extract_timestamp(id),receipt,id,sid,cutoff+interval '1 day',0,0,1,build,0,0,2,2,NULL,false,
+               'fixture',NULL,'Fixture','UTC','Resumed' FROM unnest(ARRAY[old_id,kept_id]) id;
     -- The SQL worker checks the alias bitmap. SensorPurgeTest exercises both compressed frame codecs.
     INSERT INTO public.time_zones(name) VALUES ('Etc/Purge') RETURNING zone_id INTO zone;
     PERFORM public.chronicle_sensor_partitions_prepare(study_key,now()) FROM public.studies WHERE study_id=study;

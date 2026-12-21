@@ -147,6 +147,17 @@ public open class UploadDiagnosticsUploadService(
                 fields["error_type"] = e.errorType?.takeIf { ERROR_TYPE.matches(it) }
                 fields["capture_hold_reason"] = ingest.code("V17DiagnosticHold",
                     e.captureHoldReason?.takeUnless { it == AndroidCaptureHoldReason.CAPTURE_CLOCK_DISPUTED }?.name)
+                // Each detail field is set exactly on its issue code (the model checks it).
+                fields["exit_reason"] = e.exitReason
+                fields["version_before"] = e.appVersionBefore
+                fields["version_after"] = e.appVersionAfter
+                clock("read_window_start", e.readWindowStart, offset = false)
+                clock("read_window_end", e.readWindowEnd, offset = false)
+                fields["rows_returned"] = e.rowsReturned
+                fields["standby_bucket"] = e.standbyBucket
+                fields["is_background_restricted"] = e.backgroundRestricted
+                fields["prompt_id"] = e.promptId
+                fields["prompt_outcome"] = ingest.code("upload_diagnostics.prompt_outcome", e.promptOutcome?.name)
             }
         }, data.size)
         return UploadReceipt(submitted - erased, erased, 0)

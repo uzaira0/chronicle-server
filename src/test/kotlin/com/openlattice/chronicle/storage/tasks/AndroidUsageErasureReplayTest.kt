@@ -198,7 +198,7 @@ class AndroidUsageErasureReplayTest {
             val participantId = "usage-erasure-replay"
             val original = ChronicleUsageEvent(
                 appPackageName = "com.example.replay", interactionType = "Move to Foreground",
-                timestamp = recorded, timezone = "UTC", user = "", applicationLabel = "Replay",
+                timestamp = recorded, timezone = "UTC", applicationLabel = "Replay",
                 clientEventId = UUID.randomUUID(), usageIdentityVersion = 2, uncertainReread = false)
             val device = UUID.randomUUID()
             upload.uploadAndroidUsageEvents(studyId, participantId, device, listOf(original))

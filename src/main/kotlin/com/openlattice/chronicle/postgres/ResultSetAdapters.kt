@@ -39,13 +39,10 @@ import com.openlattice.chronicle.candidates.Candidate
 import com.openlattice.chronicle.data.ParticipationStatus
 import com.openlattice.chronicle.mapstores.ids.Range
 import com.openlattice.chronicle.mapstores.stats.ParticipantKey
-import com.openlattice.chronicle.notifications.DeliveryType
-import com.openlattice.chronicle.notifications.NotificationType
 import com.openlattice.chronicle.organizations.Organization
 import com.openlattice.chronicle.participants.Participant
 import com.openlattice.chronicle.participants.ParticipantStats
 import com.openlattice.chronicle.services.jobs.ChronicleJob
-import com.openlattice.chronicle.services.notifications.Notification
 import com.openlattice.chronicle.services.upload.UsageEventColumn
 import com.openlattice.chronicle.services.upload.UsageEventQueueEntry
 import com.openlattice.chronicle.storage.ChroniclePostgresTables
@@ -57,7 +54,6 @@ import com.openlattice.chronicle.storage.PostgresColumns.Companion.ANDROID_FIRST
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.ANDROID_LAST_DATE
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.ANDROID_LAST_PING
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.ANDROID_UNIQUE_DATES
-import com.openlattice.chronicle.storage.PostgresColumns.Companion.BODY
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.CANDIDATE_ID
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.CATEGORY
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.COMPLETED_AT
@@ -66,13 +62,10 @@ import com.openlattice.chronicle.storage.PostgresColumns.Companion.CREATED_AT
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.DATA_EXPIRES
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.DATA_RETENTION
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.DELETED_ROWS
-import com.openlattice.chronicle.storage.PostgresColumns.Companion.DELIVERY_TYPE
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.DESCRIPTION
-import com.openlattice.chronicle.storage.PostgresColumns.Companion.DESTINATION
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.DEVICE_TYPE
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.ENDED_AT
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.EXPIRATION_DATE
-import com.openlattice.chronicle.storage.PostgresColumns.Companion.HTML
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.IOS_FIRST_DATE
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.IOS_LAST_DATE
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.IOS_LAST_PING
@@ -83,16 +76,13 @@ import com.openlattice.chronicle.storage.PostgresColumns.Companion.LAT
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.LON
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.LSB
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.MESSAGE
-import com.openlattice.chronicle.storage.PostgresColumns.Companion.MESSAGE_ID
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.MODULES
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.MSB
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.NAME
-import com.openlattice.chronicle.storage.PostgresColumns.Companion.NOTIFICATION_ID
-import com.openlattice.chronicle.storage.PostgresColumns.Companion.NOTIFICATION_TYPE
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.ORGANIZATION_ID
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.ORGANIZATION_IDS
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.PARTICIPANT_ID
-import com.openlattice.chronicle.storage.PostgresColumns.Companion.PARTICIPANT_NOTES
+import com.openlattice.chronicle.storage.PostgresColumns.Companion.PARTICIPANT_LIMIT
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.PARTICIPANT_TAGS
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.PARTICIPATION_STATUS
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.PARTITION_INDEX
@@ -118,7 +108,6 @@ import com.openlattice.chronicle.storage.PostgresColumns.Companion.STUDY_GROUP
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.STUDY_ID
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.STUDY_PHONE_NUMBER
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.STUDY_VERSION
-import com.openlattice.chronicle.storage.PostgresColumns.Companion.SUBJECT
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.SUBMISSION_DATE
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.SUBMISSION_ID
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.TITLE
@@ -352,6 +341,7 @@ public class ResultSetAdapters private constructor() {
                 mapper.readValue(rs.getString(DATA_RETENTION.name)),
                 rs.getObject(STUDY_ENDS.name, OffsetDateTime::class.java),
                 rs.getObject(DATA_EXPIRES.name, OffsetDateTime::class.java),
+                (rs.getObject(PARTICIPANT_LIMIT.name) as? Number)?.toInt(),
             )
         }
 
@@ -435,32 +425,12 @@ public class ResultSetAdapters private constructor() {
                 rs.getString(PARTICIPANT_ID.name),
                 Candidate(id = rs.getObject(CANDIDATE_ID.name, UUID::class.java)),
                 participantStatus(rs),
-                rs.getString(PARTICIPANT_NOTES.name),
                 tags,
                 rs.getObject("withdrawn_at", OffsetDateTime::class.java),
                 rs.getObject("processing_blocked_at", OffsetDateTime::class.java),
                 rs.getString("processing_block_reason"),
                 rs.getString("processing_blocked_by"),
                 rs.getLong("status_revision"),
-            )
-        }
-
-        @Throws(SQLException::class)
-        public fun notification(rs: ResultSet): Notification {
-            return Notification(
-                rs.getObject(NOTIFICATION_ID.name, UUID::class.java),
-                rs.getObject(STUDY_ID.name, UUID::class.java),
-                rs.getString(PARTICIPANT_ID.name),
-                rs.getObject(CREATED_AT.name, OffsetDateTime::class.java),
-                rs.getObject(UPDATED_AT.name, OffsetDateTime::class.java),
-                rs.getString(STATUS.name),
-                rs.getString(MESSAGE_ID.name),
-                NotificationType.valueOf(rs.getString(NOTIFICATION_TYPE.name)),
-                DeliveryType.valueOf(rs.getString(DELIVERY_TYPE.name)),
-                rs.getString(SUBJECT.name),
-                rs.getString(BODY.name),
-                rs.getString(DESTINATION.name),
-                rs.getBoolean(HTML.name)
             )
         }
 

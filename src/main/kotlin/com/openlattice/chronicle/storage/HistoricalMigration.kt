@@ -4,6 +4,7 @@ import com.openlattice.chronicle.storage.storageSql as resource
 import com.openlattice.chronicle.upgrades.FlywayMigrationService
 import com.zaxxer.hikari.HikariDataSource
 import java.sql.Connection
+import java.sql.ResultSet
 import java.sql.Statement
 
 /**
@@ -128,15 +129,65 @@ public class HistoricalMigration(
     """).use {
         it.setString(1, cursor.source)
         it.setLong(2, cursor.id)
-        it.executeQuery().use { rows ->
-            var last: Key? = null
-            while (rows.next()) {
-                last = Key(rows.getString(1), rows.getLong(2))
-                if (last.source == "android_sensor_data") importer.convert(last.id)
-                else check(rows.getObject(3) != null)
-            }
-            last
+        it.executeQuery().use { rows -> convertRows(rows, importer) }
+    }
+
+    private fun convertRows(rows: ResultSet, importer: HistoricalSensorImport): Key? {
+        var last: Key? = null
+        while (rows.next()) {
+            last = Key(rows.getString(1), rows.getLong(2))
+            if (last.source == "android_sensor_data") importer.convert(last.id)
+            else check(rows.getObject(3) != null)
         }
+        return last
+    }
+
+    /** The last sensor evidence row rechecked in this pass, from [verified] up to the saved [resume] position. */
+    private fun recheckCommittedPayloads(verified: Long, resume: Key, importer: HistoricalSensorImport): Long =
+        db.prepareStatement("""
+            SELECT first_row_id FROM public.v17_sensor_evidence WHERE original_position = 0
+            AND first_row_id > ? AND ('android_sensor_data' COLLATE "C", first_row_id) <= (?, ?)
+            ORDER BY first_row_id LIMIT 256
+        """).use {
+            it.setLong(1, verified)
+            it.setString(2, resume.source)
+            it.setLong(3, resume.id)
+            it.executeQuery().use { rows ->
+                var last = verified
+                while (rows.next()) {
+                    last = rows.getLong(1)
+                    importer.convert(last)
+                }
+                last
+            }
+        }
+
+    private fun saveCursor(last: Key?) {
+        db.prepareStatement("UPDATE chronicle_v17.conversion SET last_source = ?, last_key = ?").use {
+            it.setString(1, last?.source ?: "")
+            it.setLong(2, last?.id ?: 0L)
+            check(it.executeUpdate() == 1)
+        }
+    }
+
+    /** At the end of the work list: the unmapped row count; with none, the exports are built and the pass recorded. */
+    private fun Statement.finishScan(): Long {
+        val missing = executeQuery("""
+            SELECT jsonb_object_agg(source, total_rows) = (SELECT inventory FROM chronicle_v17.conversion),
+                   sum(abs(unmapped_rows)) FROM chronicle_v17.unresolved
+        """).use {
+            check(it.next() && it.getBoolean(1)) { "Historical source inventory changed" }
+            it.getLong(2)
+        }
+        if (missing == 0L) {
+            execute(resource("storage-transition/client-ids.sql"))
+            execute(resource("storage-transition/exports.sql"))
+            executeUpdate("""
+                INSERT INTO public.chronicle_storage_history (baseline)
+                VALUES ('v17-converted') ON CONFLICT DO NOTHING
+            """)
+        }
+        return missing
     }
 
     /** A completed scan rewinds so late evidence and retries are rechecked. */
@@ -150,53 +201,15 @@ public class HistoricalMigration(
         // The inventory validates relational bindings. Recheck payload bytes committed before interruption.
         var verified = 0L
         while (resume.source.isNotEmpty()) {
-            val next = offline {
-                db.prepareStatement("""
-                    SELECT first_row_id FROM public.v17_sensor_evidence WHERE original_position = 0
-                    AND first_row_id > ? AND ('android_sensor_data' COLLATE "C", first_row_id) <= (?, ?)
-                    ORDER BY first_row_id LIMIT 256
-                """).use {
-                    it.setLong(1, verified)
-                    it.setString(2, resume.source)
-                    it.setLong(3, resume.id)
-                    it.executeQuery().use { rows ->
-                        var last = verified
-                        while (rows.next()) {
-                            last = rows.getLong(1)
-                            importer.convert(last)
-                        }
-                        last
-                    }
-                }
-            }
+            val next = offline { recheckCommittedPayloads(verified, resume, importer) }
             if (next == verified) break
             verified = next
         }
         while (true) {
             val unresolved = offline {
                 val last = batch(cursor(), importer)
-                db.prepareStatement("UPDATE chronicle_v17.conversion SET last_source = ?, last_key = ?").use {
-                    it.setString(1, last?.source ?: "")
-                    it.setLong(2, last?.id ?: 0L)
-                    check(it.executeUpdate() == 1)
-                }
-                if (last != null) return@offline null
-                val missing = executeQuery("""
-                    SELECT jsonb_object_agg(source, total_rows) = (SELECT inventory FROM chronicle_v17.conversion),
-                           sum(abs(unmapped_rows)) FROM chronicle_v17.unresolved
-                """).use {
-                    check(it.next() && it.getBoolean(1)) { "Historical source inventory changed" }
-                    it.getLong(2)
-                }
-                if (missing == 0L) {
-                    execute(resource("storage-transition/client-ids.sql"))
-                    execute(resource("storage-transition/exports.sql"))
-                    executeUpdate("""
-                        INSERT INTO public.chronicle_storage_history (baseline)
-                        VALUES ('v17-converted') ON CONFLICT DO NOTHING
-                    """)
-                }
-                missing
+                saveCursor(last)
+                if (last != null) null else finishScan()
             } ?: continue
             check(unresolved == 0L) { "$unresolved unresolved historical rows" }
             return

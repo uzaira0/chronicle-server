@@ -14,8 +14,6 @@ internal class DatabaseErrorResponses(
     fun handleSqlException(req: HttpServletRequest, e: SQLException): ResponseEntity<ApiError> {
         val errorId = ApiError.generateErrorId()
 
-        logging.logDatabaseException(errorId, e)
-
         val failures = generateSequence(e) { it.nextException }.take(32).toList()
         val status = failures.mapNotNull { failure ->
             when {
@@ -27,6 +25,7 @@ internal class DatabaseErrorResponses(
                 else -> null
             }
         }.firstOrNull() ?: HttpStatus.INTERNAL_SERVER_ERROR
+        logging.logDatabaseException(errorId, e, status.value())
         val error = ApiError(status.value(), status.reasonPhrase, status.reasonPhrase)
         if (status != HttpStatus.SERVICE_UNAVAILABLE) return errors.response(req, errorId, error)
 

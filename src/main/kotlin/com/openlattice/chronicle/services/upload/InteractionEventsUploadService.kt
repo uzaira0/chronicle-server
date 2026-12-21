@@ -13,7 +13,7 @@ import com.openlattice.chronicle.postgres.setIntOrNull
 import com.openlattice.chronicle.postgres.setLongOrNull
 import com.openlattice.chronicle.storage.ChroniclePostgresTables
 import com.openlattice.chronicle.storage.StorageResolver
-import com.openlattice.chronicle.storage.ParticipantPurgeCutoff
+import com.openlattice.chronicle.storage.PurgeCutoffBatches
 import org.slf4j.LoggerFactory
 import org.slf4j.event.Level
 import java.sql.PreparedStatement
@@ -83,7 +83,7 @@ public open class InteractionEventsUploadService(
             level = Level.INFO,
             logger = logger,
         ).use {
-            ParticipantPurgeCutoff.withFullyPermittedBatch(
+            PurgeCutoffBatches.withFullyPermittedBatch(
                 storageResolver.getPlatformStorage(), studyId, participantId, data, { it.timestamp }, "interaction_events",
             ) { connection, retained ->
                 val permitted = permittedEvents(connection, studyId, retained)

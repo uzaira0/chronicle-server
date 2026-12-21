@@ -7,7 +7,6 @@ import com.openlattice.chronicle.collection.AndroidSourceSetting
 import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.hazelcast.core.HazelcastInstance
 import com.hazelcast.map.IMap
-import com.hazelcast.query.Predicate
 import com.openlattice.chronicle.audit.AuditService
 import com.openlattice.chronicle.audit.RecordingAuditingManager
 import com.openlattice.chronicle.auditing.AuditingManager
@@ -18,7 +17,6 @@ import com.openlattice.chronicle.controllers.StudyComplianceController
 import com.openlattice.chronicle.controllers.TestSecurityUtils
 import com.openlattice.chronicle.hazelcast.HazelcastMap
 import com.openlattice.chronicle.participants.ParticipantIds
-import com.openlattice.chronicle.services.studies.tasks.StudyComplianceHazelcastTask
 import com.openlattice.chronicle.storage.StorageResolver
 import com.openlattice.chronicle.storage.rls.RLSConnectionContext
 import com.openlattice.chronicle.storage.rls.RLSDataSources
@@ -187,7 +185,7 @@ class StudyCompliancePaginationCollationTest {
                     assertRuntimeScope(scoped)
                     assertEveryParticipantIsReturnedOnce(service, study.id)
                     postgres.createConnection("").use { seedRecentReceipts(it, study.id) }
-                    assertSparseHeaders(service, storage, study.id)
+                    assertSparseHeaders(service, study.id)
                 }
             }
         }
@@ -250,7 +248,7 @@ class StudyCompliancePaginationCollationTest {
         val hazelcast = mock<HazelcastInstance>()
         val studies = mock<IMap<UUID, Study>>()
         whenever(hazelcast.getMap<UUID, Study>(HazelcastMap.STUDIES.name)).thenReturn(studies)
-        whenever(studies.values(any<Predicate<UUID, Study>>())).thenReturn(listOf(study))
+        whenever(studies.getAll(any<Set<UUID>>())).thenReturn(mapOf(study.id to study))
         return StudyComplianceService(storage, mock<AuditingManager>(), hazelcast)
     }
 
@@ -295,13 +293,13 @@ class StudyCompliancePaginationCollationTest {
         }
     }
 
-    private fun assertSparseHeaders(service: StudyComplianceService, storage: StorageResolver, studyId: UUID) {
+    private fun assertSparseHeaders(service: StudyComplianceService, studyId: UUID) {
         val authorization = mock<AuthorizationManager>()
         whenever(authorization.checkIfHasPermissions(any(), any(), any())).thenReturn(true)
         val studyService = mock<StudyService>()
         whenever(studyService.getStudyId(studyId)).thenReturn(studyId)
         val controller = StudyComplianceController(mock<StudyLimitsManager>(), studyService, service,
-            mock<StudyComplianceHazelcastTask>(), storage, mock<AuditingManager>(), authorization,
+            mock<AuditingManager>(), authorization,
             AuditService(RecordingAuditingManager()))
         TestSecurityUtils.setupSecurityContext("compliance-pagination-researcher", admin = false)
         try {

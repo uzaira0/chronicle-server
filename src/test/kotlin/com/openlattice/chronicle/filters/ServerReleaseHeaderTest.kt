@@ -13,6 +13,7 @@ import com.openlattice.chronicle.UsageEnrollmentFixtures.prepareUsageFixture
 import com.openlattice.chronicle.data.ParticipationStatus
 import com.openlattice.chronicle.generated.ChronicleHeaders
 import com.openlattice.chronicle.generated.UploadLimits
+import com.openlattice.chronicle.observability.ChronicleMetrics
 import com.openlattice.chronicle.study.Study
 import com.openlattice.chronicle.study.StudyApi
 import com.openlattice.chronicle.study.StudySettingType
@@ -54,12 +55,14 @@ class ServerReleaseHeaderTest : ChronicleServerTests() {
         path: String,
         body: String? = null,
         apiKey: String = enrollment.replay.proposedApiKey,
+        headers: Map<String, String> = emptyMap(),
     ): HttpResponse<String> {
         val request = HttpRequest.newBuilder(URI("http://localhost:$testHttpPort${StudyApi.V4_BASE}/${enrollment.replay.studyId}" +
             "${StudyApi.PARTICIPANT_PATH}/${enrollment.replay.participantId}$path"))
             .header(API_KEY_HEADER, apiKey)
             .header(ChronicleHeaders.RANDOM_DEVICE_ID_HEADER, enrollment.replay.device.randomDeviceId)
             .header("Accept", "application/json")
+        headers.forEach { (name, value) -> request.header(name, value) }
         if (body != null) {
             request.header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body))
         }
@@ -93,5 +96,50 @@ class ServerReleaseHeaderTest : ChronicleServerTests() {
 
         // Refused before any controller runs: an unknown device key.
         assertNamesTheRelease(phone(enrollment, StudyApi.STATUS_PATH, apiKey = "ck_unknown0_" + "0".repeat(32)), 401)
+    }
+
+    /**
+     * An app names the oldest server release it works with. A server older than that answers every request of the
+     * app the same way, before reading a body, so the phone keeps its rows until the server is updated.
+     */
+    @Test
+    fun anAppThatNeedsANewerReleaseIsAnsweredBeforeItsUploadIsRead() {
+        val enrollment = enrolledPhone()
+        // TEST_SERVER_RELEASE is a prerelease name, so the release it leads up to is newer than this server.
+        val newer = TEST_SERVER_RELEASE.substringBefore('-')
+        check(newer != TEST_SERVER_RELEASE)
+        val refusedBefore = ChronicleMetrics.uploadRequestsRefused.labels(UploadLimits.SERVER_UPDATE_REQUIRED_CODE).get()
+        fun floor(release: String) = mapOf(ChronicleHeaders.MIN_SERVER_RELEASE_HEADER to release,
+            ChronicleHeaders.APP_BUILD_HEADER to "android/107")
+
+        val refused = phone(enrollment, StudyApi.ANDROID_PATH + StudyApi.BATTERY_PATH, "not a JSON body",
+            headers = floor(newer) + ("Accept-Language" to "es"))
+        assertNamesTheRelease(refused, 400)
+        val error = mapper.readTree(refused.body())
+        assertEquals(UploadLimits.SERVER_UPDATE_REQUIRED_CODE, error.path("code").asText())
+        assertEquals(UploadLimits.SERVER_UPDATE_REQUIRED_TYPE, error.path("type").asText())
+        assertEquals("Este servidor debe actualizarse antes de poder aceptar datos de esta versión de la aplicación Chronicle.",
+            error.path("message").asText())
+        assertEquals(refused.body(), false, error.path("errorId").asText().isBlank())
+        // Not an upload: the poll that tells the app what to collect is answered the same way.
+        val poll = phone(enrollment, StudyApi.STATUS_PATH, headers = floor("v$newer"))
+        assertNamesTheRelease(poll, 400)
+        assertEquals(UploadLimits.SERVER_UPDATE_REQUIRED_CODE, mapper.readTree(poll.body()).path("code").asText())
+        assertEquals(refusedBefore + 2,
+            ChronicleMetrics.uploadRequestsRefused.labels(UploadLimits.SERVER_UPDATE_REQUIRED_CODE).get(), 0.0)
+
+        // The same body from an app this server can serve is read, and refused for what it is.
+        val unreadable = phone(enrollment, StudyApi.ANDROID_PATH + StudyApi.BATTERY_PATH, "not a JSON body",
+            headers = floor(TEST_SERVER_RELEASE))
+        assertNamesTheRelease(unreadable, 400)
+        assertEquals(unreadable.body(), false,
+            mapper.readTree(unreadable.body()).path("code").asText() == UploadLimits.SERVER_UPDATE_REQUIRED_CODE)
+        // A name that has no place in the release order refuses nothing; neither does an older floor.
+        for (name in listOf("development", "2026.12", "2026.12.4.1", "2026.11.30")) {
+            assertNamesTheRelease(phone(enrollment, StudyApi.STATUS_PATH, headers = floor(name)), 200)
+        }
+        // A request without a valid key is refused for its key, as before.
+        assertNamesTheRelease(phone(enrollment, StudyApi.STATUS_PATH, apiKey = "ck_unknown0_" + "0".repeat(32),
+            headers = floor(newer)), 401)
     }
 }

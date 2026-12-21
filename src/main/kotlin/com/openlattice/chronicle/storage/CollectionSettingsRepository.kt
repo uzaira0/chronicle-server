@@ -15,7 +15,14 @@ import java.sql.ResultSet
 import java.util.UUID
 
 /** Public collection configuration and its exact study settings revision, read from one row. */
-internal data class DeviceCollectionSettingsSnapshot(val setting: CollectionSettings, val revision: Long)
+internal data class DeviceCollectionSettingsSnapshot(
+    val setting: CollectionSettings,
+    val revision: Long,
+    /** The study's SilenceForm length, sent to phones with their platform's projection. */
+    val silentAfterHours: Int? = null,
+    /** The study's Original Chronicle switch (CollectionMode), sent to phones with their platform's projection. */
+    val originalChronicle: Boolean = false,
+)
 
 /**
  * Revision evidence retains choices and features; every policy consumer receives the same read projection. The ledger
@@ -63,7 +70,7 @@ internal class CollectionSettingsRepository(private val connection: Connection) 
             ).collection()
             val revision = rows.getLong("settings_revision")
             val setting = if (storedCollection == null) effective else consentProjection(studyId, effective)
-            DeviceCollectionSettingsSnapshot(setting, revision)
+            DeviceCollectionSettingsSnapshot(setting, revision, settings.silenceForm().silentAfterHours, settings.originalChronicle())
         }
     }
 

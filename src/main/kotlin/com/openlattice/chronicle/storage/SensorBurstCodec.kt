@@ -67,14 +67,7 @@ internal object SensorBurstCodec {
         if (positions == null) {
             require(originalCount == n)
         } else {
-            require(originalCount in n + 1..32_000 && positions.size == n)
-            val bitmap = ByteArray((originalCount + 7) / 8)
-            positions.forEachIndexed { index, pos ->
-                require(pos in 0 until originalCount && (index == 0 || positions[index - 1] < pos))
-                bitmap[pos / 8] = (bitmap[pos / 8].toInt() or (1 shl (pos % 8))).toByte()
-            }
-            out.write(ByteBuffer.allocate(6).order(LITTLE_ENDIAN).putInt(0).putShort(originalCount.toShort()).array())
-            out.write(bitmap)
+            writePositions(out, positions, n, originalCount)
         }
         fun frame(raw: ByteBuffer, width: Int) {
             val bytes = compressor(raw.array(), width) ?: throw CompressionFailed()
@@ -90,6 +83,25 @@ internal object SensorBurstCodec {
         val offsets = body ?: ByteBuffer.allocate(n * 8).order(LITTLE_ENDIAN)
         offsetsUs.forEach { offsets.putLong(it) }
         frame(offsets, if (body == null) 8 else 0)
+        writeAccuracyRuns(out, accuracy)
+        return out.toByteArray()
+    }
+
+    /** A trimmed capture keeps its original count and a bitmap of the retained positions, ahead of the frames. */
+    private fun writePositions(out: ByteArrayOutputStream, positions: IntArray, n: Int, originalCount: Int) {
+        require(originalCount in n + 1..32_000 && positions.size == n)
+        val bitmap = ByteArray((originalCount + 7) / 8)
+        positions.forEachIndexed { index, pos ->
+            require(pos in 0 until originalCount && (index == 0 || positions[index - 1] < pos))
+            bitmap[pos / 8] = (bitmap[pos / 8].toInt() or (1 shl (pos % 8))).toByte()
+        }
+        out.write(ByteBuffer.allocate(6).order(LITTLE_ENDIAN).putInt(0).putShort(originalCount.toShort()).array())
+        out.write(bitmap)
+    }
+
+    /** Accuracy as run lengths (7-bit groups, high bit continues) each followed by its value. */
+    private fun writeAccuracyRuns(out: ByteArrayOutputStream, accuracy: IntArray) {
+        val n = accuracy.size
         var start = 0
         while (start < n) {
             var end = start + 1
@@ -103,7 +115,6 @@ internal object SensorBurstCodec {
             out.write(accuracy[start])
             start = end
         }
-        return out.toByteArray()
     }
 
     fun decode(payload: ByteArray, readingCount: Int, valueCount: Int, codec: Int = PCO): Decoded {

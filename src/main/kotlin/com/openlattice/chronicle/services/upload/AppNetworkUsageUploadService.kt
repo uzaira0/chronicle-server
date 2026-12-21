@@ -4,7 +4,7 @@ import com.geekbeast.util.StopWatch
 import com.openlattice.chronicle.collection.AndroidAppNetworkUsageEvent
 import com.openlattice.chronicle.storage.ChroniclePostgresTables
 import com.openlattice.chronicle.storage.StorageResolver
-import com.openlattice.chronicle.storage.ParticipantPurgeCutoff
+import com.openlattice.chronicle.storage.PurgeCutoffBatches
 import org.slf4j.LoggerFactory
 import org.slf4j.event.Level
 import java.time.Instant
@@ -67,7 +67,7 @@ public open class AppNetworkUsageUploadService(
         participantId: String,
         data: List<AndroidAppNetworkUsageEvent>,
     ) {
-        ParticipantPurgeCutoff.withFullyPermittedBatch(
+        PurgeCutoffBatches.withFullyPermittedBatch(
             storageResolver.getPlatformStorage(), studyId, participantId, data,
             { Instant.ofEpochMilli(it.bucketStartMillis).atOffset(ZoneOffset.UTC) }, "app_network_usage",
         ) { connection, retained ->

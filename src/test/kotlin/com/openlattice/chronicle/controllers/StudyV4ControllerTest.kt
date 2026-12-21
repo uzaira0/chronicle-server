@@ -298,6 +298,7 @@ class StudyV4ControllerTest {
             manifestDigest,
             attemptId,
             proposedApiKey,
+            MockHttpServletRequest(),
         )
 
         assertSame("enrollV4 must return the delegate's response unchanged", expected, result)

@@ -287,6 +287,86 @@ class AppUsageSurveyDaysDbTest : ServerSweepTestFixture() {
         }
     }
 
+    /** Each stored answer row of [study]: app, block start and `users`, in block order. */
+    private fun storedAnswers(pool: HikariDataSource, study: UUID): List<Triple<String, Instant, List<String>>> =
+        pool.connection.use { connection ->
+            connection.prepareStatement("""
+                SELECT app_package_name, event_timestamp, users FROM app_usage_survey
+                WHERE study_id::text = ? ORDER BY event_timestamp, app_package_name
+            """.trimIndent()).use { statement ->
+                statement.setString(1, study.toString())
+                statement.executeQuery().use { rows ->
+                    generateSequence { if (rows.next()) rows else null }.map {
+                        Triple(it.getString(1), it.getObject(2, java.time.OffsetDateTime::class.java).toInstant(),
+                            (it.getArray(3).array as Array<*>).map(Any?::toString))
+                    }.toList()
+                }
+            }
+        }
+
+    /**
+     * The submissions the web forms send (chronicle-web participant-hourly-survey-form.tsx and
+     * participant-survey-form.tsx) store one row per app and hour, or per app and day, with the generic answers as the
+     * canonical strings. Hourly: an app only the Study Participant used, a shared app whose 10:00 hour was theirs, and
+     * an app someone else used; every asked hour is answered, so the day is answered and its reminders stop.
+     */
+    @Test fun webSubmissionsStoreTheGenericAnswersPerBlock() {
+        val hourly = AppUsageDayRules(zone, 60, AppUsageFrequency.HOURLY)
+        val study = UUID.randomUUID()
+        val participant = "survey-generic-hourly"
+        seed(study, participant)
+        pool("survey-generic-hourly").use { pool ->
+            enrollOnASharedDevice(pool, study, participant)
+            session(pool, study, participant, "a.maps", at(2026, 4, 6, 10, 10), at(2026, 4, 6, 11, 30))
+            session(pool, study, participant, "b.video", at(2026, 4, 6, 10, 0), at(2026, 4, 6, 10, 30))
+            session(pool, study, participant, "b.video", at(2026, 4, 6, 14, 0), at(2026, 4, 6, 14, 30))
+            session(pool, study, participant, "c.chat", at(2026, 4, 6, 12, 0), at(2026, 4, 6, 12, 20))
+            val surveys = surveys(storage(study, pool))
+            val asked = surveys.getAppUsageDay(study, participant, day(6), hourly)
+            fun hour(h: Int) = at(2026, 4, 6, h, 0).toOffsetDateTime()
+            assertEquals(mapOf("a.maps" to listOf(hour(10), hour(11)), "b.video" to listOf(hour(10), hour(14)),
+                "c.chat" to listOf(hour(12))), asked.apps.associate { app -> app.appPackageName to app.blocks.map { it.start } })
+
+            val participantAnswer = "Study Participant"
+            val someoneElse = "Someone Else"
+            val answers = listOf(
+                AppUsageAnswer("a.maps", hour(10), listOf(participantAnswer)),
+                AppUsageAnswer("a.maps", hour(11), listOf(participantAnswer)),
+                AppUsageAnswer("b.video", hour(10), listOf(participantAnswer)),
+                AppUsageAnswer("b.video", hour(14), listOf(someoneElse)),
+                AppUsageAnswer("c.chat", hour(12), listOf(someoneElse)),
+            )
+            surveys.submitAppUsageDay(study, participant, day(6), answers, hourly)
+
+            assertEquals(AppUsageDayState.ANSWERED, checkNotNull(surveys.getAppUsageDays(study, participant, hourly))
+                .days.single { it.date == day(6) }.state)
+            assertEquals(answers.map { Triple(it.appPackageName, it.blockStart.toInstant(), it.users) }
+                .sortedWith(compareBy({ it.second }, { it.first })), storedAnswers(pool, study))
+            assertEquals(answers.associate { (it.appPackageName to it.blockStart) to it.users },
+                surveys.getAppUsageDay(study, participant, day(6), hourly).apps
+                    .flatMap { app -> app.blocks.map { (app.appPackageName to it.start) to it.users } }.toMap())
+        }
+
+        val daily = UUID.randomUUID()
+        val dailyParticipant = "survey-generic-daily"
+        seed(daily, dailyParticipant)
+        pool("survey-generic-daily").use { pool ->
+            enrollOnASharedDevice(pool, daily, dailyParticipant)
+            for (app in listOf("a.maps", "b.video", "c.chat", "d.games"))
+                session(pool, daily, dailyParticipant, app, at(2026, 4, 6, 9, 0), at(2026, 4, 6, 9, 30))
+            val surveys = surveys(storage(daily, pool))
+            val answers = listOf(
+                answer("a.maps", day(6), listOf("Study Participant")),
+                answer("b.video", day(6), listOf("Someone Else")),
+                answer("c.chat", day(6), listOf("Study Participant With Someone Else")),
+                answer("d.games", day(6), listOf("I Don't Know")),
+            )
+            surveys.submitAppUsageDay(daily, dailyParticipant, day(6), answers, rules)
+            assertEquals(answers.map { Triple(it.appPackageName, it.blockStart.toInstant(), it.users) },
+                storedAnswers(pool, daily))
+        }
+    }
+
     /**
      * Each branch of the five transition queries (a carried-in session, the foreground-last tie, the last
      * restart before the day, restarts and legacy rows inside it, the first close and the first restart after it), the

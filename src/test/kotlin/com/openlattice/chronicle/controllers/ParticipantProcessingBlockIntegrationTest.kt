@@ -120,7 +120,7 @@ class ParticipantProcessingBlockIntegrationTest : ChronicleServerTests() {
 
     private fun visibleRows(study: UUID, participant: String): Int =
         clientUser1.testStudyApi.getParticipantsData(
-            study, ParticipantDataType.AndroidUsageEvents, setOf(participant),
+            study, ParticipantDataType.AndroidAppUsage, setOf(participant),
             OffsetDateTime.now().minusDays(1), OffsetDateTime.now().plusDays(1), "json",
         ).size
 }

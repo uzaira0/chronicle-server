@@ -36,16 +36,13 @@ import com.openlattice.chronicle.ids.HazelcastIdGenerationService
 import com.openlattice.chronicle.ids.IdConstants
 import com.openlattice.chronicle.mapstores.stats.ParticipantStatsCache
 import com.openlattice.chronicle.mapstores.stats.ParticipantStatsMapstore.Companion.RECEIPT_GUARDED_STATS_COLUMNS
-import com.openlattice.chronicle.notifications.DeliveryType
-import com.openlattice.chronicle.notifications.NotificationType
-import com.openlattice.chronicle.notifications.ParticipantNotification
 import com.openlattice.chronicle.notifications.StudyNotificationSettings
 import com.openlattice.chronicle.participants.Participant
 import com.openlattice.chronicle.participants.ParticipantStats
 import com.openlattice.chronicle.postgres.ResultSetAdapters
 import com.openlattice.chronicle.services.candidates.CandidateManager
 import com.openlattice.chronicle.services.enrollment.EnrollmentManager
-import com.openlattice.chronicle.services.notifications.NotificationService
+import com.openlattice.chronicle.services.enrollment.EnrollmentService
 import com.openlattice.chronicle.services.participantaccess.EnrollmentAccessCodeRepository
 import com.openlattice.chronicle.services.surveys.SurveysManager
 import com.openlattice.chronicle.services.webhooks.ParticipantRef
@@ -95,11 +92,13 @@ import com.openlattice.chronicle.util.ensureVanilla
 import com.openlattice.chronicle.util.validateParticipantId
 import com.openlattice.chronicle.validation.validateParticipantIdNotPii
 import com.openlattice.chronicle.webhooks.WebhookEventType
-import jakarta.inject.Inject
 import org.slf4j.LoggerFactory
 import org.springframework.http.HttpStatus
 import org.springframework.stereotype.Service
 import org.springframework.web.server.ResponseStatusException
+import com.openlattice.chronicle.collection.CollectionSource
+import com.openlattice.chronicle.collection.IosCollectionSource
+import com.openlattice.chronicle.study.CollectionPreset
 import java.sql.Connection
 import java.time.OffsetDateTime
 import java.util.*
@@ -115,6 +114,7 @@ internal fun stampDataCollectionSettingsVersion(
     val requested = (requestedSettings[StudySettingType.DataCollection] as? CollectionSettings
         ?: return requestedUpdate).withoutConsentEpochs()
     validateClientSupportedCollectionPolicy(requested)
+    requireOriginalChronicleTypesOff(StudySettings(requestedSettings), requested)
     val normalizedSettings = StudySettings(requestedSettings + (StudySettingType.DataCollection to requested))
     val prior = priorSettings?.get(StudySettingType.DataCollection) as? CollectionSettings
     // Compare effective choices: the settings read answers the complete map, storage keeps it sparse.
@@ -310,6 +310,21 @@ internal fun applyLockedSettingsMutation(
     return lockedUpdate.copy(settingsRevision = studyService.getStudySettingsRevision(transaction, studyId))
 }
 
+/**
+ * The server never sends texts, calls or emails and stores no contact data. A
+ * stored Notifications setting keeps only its compliance thresholds, never researcher phone numbers or a request to
+ * message anyone.
+ */
+internal fun withoutContactData(settings: Map<StudySettingType, StudySetting>): StudySettings {
+    val stored = settings as? StudySettings ?: StudySettings(settings)
+    val notifications = stored[StudySettingType.Notifications] as? StudyNotificationSettings ?: return stored
+    if (!notifications.notifyResearchers && !notifications.notifyOnEnrollment && notifications.researcherPhoneNumbers.isEmpty()) {
+        return stored
+    }
+    return StudySettings(stored + (StudySettingType.Notifications to
+        notifications.copy(notifyResearchers = false, notifyOnEnrollment = false, researcherPhoneNumbers = "")))
+}
+
 /** Applies a single-setting endpoint delta to the authoritative row-locked settings map. */
 internal fun mergeStudySetting(
     priorSettings: StudySettings,
@@ -324,13 +339,6 @@ internal fun mergeStudySetting(
  */
 internal fun validateClientSupportedCollectionPolicy(setting: CollectionSettings) {
     setting.requireWritable()
-    // The Play and Amazon clients refuse to enroll (requireSupportedCollectionPolicies) when
-    // upload diagnostics are not disclosed; the participant only sees a generic enrollment
-    // failure. Reject the setting here, where the researcher can read the reason.
-    require(setting.effectiveSettings(AndroidCollectionSource.UPLOAD_DIAGNOSTICS).enabled) {
-        "${AndroidCollectionSource.UPLOAD_DIAGNOSTICS.id} cannot be disabled: Play and Amazon builds refuse to enroll " +
-            "a study that does not disclose upload diagnostics"
-    }
     (setting.android.sources + setting.ios.sources).forEach { (source, sourceSetting) ->
         require(!sourceSetting.required || source.consentGated) {
             "${source.id} cannot be required: this source has no per-source consent decision"
@@ -347,6 +355,29 @@ internal fun validateClientSupportedCollectionPolicy(setting: CollectionSettings
     }
 }
 
+/**
+ * The Original Chronicle switch collects exactly as previous Chronicle: every data type it did not have is off, Chronicle
+ * Diagnostics included. Shared Device Use (both presets) and In-App Sections (the activity class column of the Original
+ * Chronicle file) stay available.
+ */
+internal fun requireOriginalChronicleTypesOff(settings: StudySettings, collection: CollectionSettings) {
+    if (!settings.originalChronicle()) return
+    val enabled: Set<CollectionSource> = collection.android.effectiveEnabledSources() + collection.ios.effectiveEnabledSources()
+    val refused = enabled.filter(::newSinceOriginalChronicle)
+    require(refused.isEmpty()) {
+        "Original Chronicle collects only what previous Chronicle did; turn off ${refused.joinToString { it.id }}"
+    }
+}
+
+internal fun newSinceOriginalChronicle(source: CollectionSource): Boolean {
+    val presets = when (source) {
+        is AndroidCollectionSource -> source.presets
+        is IosCollectionSource -> source.presets
+    }
+    return source != AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS && CollectionPreset.ORIGINAL_CHRONICLE !in presets &&
+        (CollectionPreset.EIGHT_TYPES in presets || source == AndroidCollectionSource.NOTIFICATIONS)
+}
+
 /** Prevents changing the legal disclosure after a participant or device has entered the study. */
 internal fun ensureParticipantPolicyMutable(
     connection: Connection,
@@ -355,9 +386,10 @@ internal fun ensureParticipantPolicyMutable(
     requestedSettings: StudySettings,
 ) {
     rejectDataCollectionRemoval(priorSettings, requestedSettings)
-    val policyChanged = StudySettingType.entries.any { type ->
-        type.lockedAfterEnrollment && priorSettings?.get(type) != requestedSettings[type]
+    val lockedChanges = StudySettingType.entries.filter { type ->
+        lockedPartChanged(type, priorSettings?.get(type), requestedSettings[type])
     }
+    val policyChanged = lockedChanges.isNotEmpty()
     val collectionChanged = priorSettings?.get(StudySettingType.DataCollection) !=
         requestedSettings[StudySettingType.DataCollection]
     if (!policyChanged && !collectionChanged) return
@@ -365,8 +397,26 @@ internal fun ensureParticipantPolicyMutable(
     val activity = EnrollmentAccessCodeRepository(connection).lockActivity(studyId)
     if (activity.pendingParticipantIds.isNotEmpty()) throw EnrollmentDisclosurePendingException(activity.pendingParticipantIds)
     if (policyChanged && activity.hasActiveEnrollment) {
-        throw ResponseStatusException(HttpStatus.CONFLICT, Messages.get("error.study.participantPolicyLocked"))
+        // Name what is fixed: the participant policy, or the other settings fixed at the first enrollment.
+        throw ResponseStatusException(HttpStatus.CONFLICT,
+            if (StudySettingType.ParticipantPolicy in lockedChanges) Messages.get("error.study.participantPolicyLocked")
+            else Messages.format("error.study.settingLocked", lockedChanges.joinToString(", ") { it.name }))
     }
+}
+
+private val lockedFieldMapper = ObjectMappers.newJsonMapper()
+
+/**
+ * Whether a change touches what the first enrollment fixed: the whole setting, or only its [StudySettingType.lockedFields]
+ * (the Time Use Diary's time zone). A setting first added after enrollment has nothing fixed yet.
+ */
+internal fun lockedPartChanged(type: StudySettingType, prior: StudySetting?, requested: StudySetting?): Boolean {
+    if (!type.lockedAfterEnrollment) return false
+    if (type.lockedFields.isEmpty()) return prior != requested
+    if (prior == null) return false
+    val before = lockedFieldMapper.valueToTree<com.fasterxml.jackson.databind.JsonNode>(prior)
+    val after = requested?.let { lockedFieldMapper.valueToTree<com.fasterxml.jackson.databind.JsonNode>(it) }
+    return type.lockedFields.any { field -> before.get(field) != after?.get(field) }
 }
 
 private fun rejectDataCollectionRemoval(
@@ -403,10 +453,6 @@ public open class StudyService(
     private val participantStatsCache: ParticipantStatsCache,
     private val webhookService: WebhookService,
 ) : StudyQueries(storageResolver, studyLimitsMgr, hazelcast, participantStatsCache), AuditingComponent {
-
-    @Inject
-    @org.springframework.context.annotation.Lazy
-    private lateinit var notificationService: NotificationService
 
     internal companion object {
         private val logger = LoggerFactory.getLogger(StudyService::class.java)
@@ -637,9 +683,10 @@ public open class StudyService(
 
         /** The record_capture_cutoff trigger advances status_revision on every status change, whoever writes it. */
         private val LOCK_PARTICIPATION_STATUS_SQL = """
-            SELECT ${PARTICIPATION_STATUS.name}, status_revision FROM ${STUDY_PARTICIPANTS.name}
-            WHERE ${STUDY_ID.name} = ? AND ${PARTICIPANT_ID.name} = ?
-            FOR UPDATE
+            SELECT participant.${PARTICIPATION_STATUS.name}, participant.status_revision
+            FROM ${STUDIES.name} study JOIN ${STUDY_PARTICIPANTS.name} participant USING (${STUDY_ID.name})
+            WHERE study.${STUDY_ID.name} = ? AND participant.${PARTICIPANT_ID.name} = ?
+            FOR SHARE OF study FOR UPDATE OF participant
         """.trimIndent()
 
         private val PAUSE_ENROLLED_PARTICIPANTS_SQL = """
@@ -775,9 +822,9 @@ public open class StudyService(
             ps.setObject(7, study.version)
             ps.setObject(8, study.contact)
             ps.setObject(9, study.storage)
-            ps.setString(10, mapper.writeValueAsString(study.settings))
+            ps.setString(10, mapper.writeValueAsString(withoutContactData(study.settings)))
             ps.setString(11, mapper.writeValueAsString(study.modules))
-            ps.setString(12, study.phoneNumber)
+            ps.setString(12, "") // The server stores no phone numbers.
             return ps.executeUpdate()
         }
     }
@@ -810,7 +857,7 @@ public open class StudyService(
             ps.setString(7, study.version)
             ps.setString(8, study.contact)
             ps.setString(9, study.storage)
-            ps.setObject(10, if (study.settings == null) null else mapper.writeValueAsString(study.settings))
+            ps.setObject(10, study.settings?.let { mapper.writeValueAsString(withoutContactData(it)) })
             ps.setString(11, if (study.modules == null) null else mapper.writeValueAsString(study.modules))
             ps.setObject(12, studyId)
             ps.setObject(13, studyId)
@@ -824,25 +871,6 @@ public open class StudyService(
 
     override fun getStudySettingsRevision(connection: Connection, studyId: UUID): Long =
         StudySnapshotRepository(connection).settingsRevision(studyId)
-    override fun getStudyPhoneNumber(studyId: UUID): String? {
-        val realStudyId = requireStudyId(studyId)
-        return getStudy(realStudyId).phoneNumber
-    }
-
-    /** Job runners already own a connection; bypass cold Hazelcast mapstore borrowing. */
-    internal fun getStudyPhoneNumber(connection: Connection, studyId: UUID): String? =
-        PinnedPlatformConnection.pinning(storageResolver.getPlatformStorage(), connection) {
-            val resolvedStudyId = requireStudyId(studyId)
-            connection.prepareStatement("SELECT ${STUDY_PHONE_NUMBER.name} FROM ${STUDIES.name} WHERE ${STUDY_ID.name} = ?")
-                .use { statement ->
-                    statement.setObject(1, resolvedStudyId)
-                    statement.executeQuery().use { rows ->
-                        if (!rows.next()) throw StudyNotFoundException(studyId)
-                        rows.getString(1)
-                    }
-                }
-        }
-
     override fun pauseEnrolledParticipants(studyId: UUID): Int =
         storageResolver.getPlatformStorage().connection.use { connection ->
             AuditedTransactionBuilder<Int>(connection, auditingManager)
@@ -911,6 +939,9 @@ public open class StudyService(
                         }
                     }
                     if (!change) return@transaction null
+                    if (current == ParticipationStatus.NOT_ENROLLED.name) {
+                        EnrollmentService.requireParticipantLimit(conn, studyId, participantId, restoring = true)
+                    }
                     val event = updateParticipationStatus(conn, studyId, participantId, participationStatus, current)
                     // Mark not enrolled is the researcher's withdrawal. Every other change is a status update.
                     if (participationStatus == ParticipationStatus.NOT_ENROLLED) {
@@ -1018,51 +1049,6 @@ public open class StudyService(
             candidateId,
             participant.participationStatus
         )
-        val deliveryTypes = EnumSet.noneOf(DeliveryType::class.java)
-
-        try {
-            val studySettings =
-                getStudy(studyId).settings.getValue(StudySettingType.Notifications) as StudyNotificationSettings
-
-            if (studySettings.notifyOnEnrollment) {
-                notificationService.sendNotifications(
-                    connection,
-                    studyId,
-                    listOf(
-                        ParticipantNotification(
-                            participant.participantId,
-                            NotificationType.ENROLLMENT,
-                            deliveryTypes,
-                            message = studySettings.getEnrollmentMessage()
-                        )
-                    )
-                )
-            }
-        } catch (ex: NoSuchElementException) {
-            //Notification settings not configured for this study — safe to continue enrollment.
-            logger.error(
-                "Unable to send enrollment notification for studyId={}, participantRef={}",
-                studyId,
-                LogSanitizer.stableFingerprint(participant.participantId, "participant"),
-                ex,
-            )
-        } catch (ex: IllegalStateException) {
-            //Notification precondition not met (e.g., missing phone/email) — safe to continue enrollment.
-            logger.error(
-                "Unable to send enrollment notification for studyId={}, participantRef={}",
-                studyId,
-                LogSanitizer.stableFingerprint(participant.participantId, "participant"),
-                ex,
-            )
-        } catch (ex: IllegalArgumentException) {
-            //Invalid notification parameters — safe to continue enrollment.
-            logger.error(
-                "Unable to send enrollment notification for studyId={}, participantRef={}",
-                studyId,
-                LogSanitizer.stableFingerprint(participant.participantId, "participant"),
-                ex,
-            )
-        }
         if (participant.participationStatus == ParticipationStatus.ENROLLED) {
             webhookService.enqueueEvent(
                 connection,

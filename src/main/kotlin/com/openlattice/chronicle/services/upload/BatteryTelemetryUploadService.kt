@@ -9,6 +9,7 @@ import com.openlattice.chronicle.sources.SourceDeviceType
 import com.openlattice.chronicle.storage.ChroniclePostgresTables
 import com.openlattice.chronicle.storage.StorageResolver
 import com.openlattice.chronicle.storage.ParticipantPurgeCutoff
+import com.openlattice.chronicle.storage.PurgeCutoffBatches
 import java.sql.Connection
 import java.sql.ResultSet
 import java.time.OffsetDateTime
@@ -59,7 +60,7 @@ public open class BatteryTelemetryUploadService(
     public fun upload(studyId: UUID, participantId: String, randomDeviceId: UUID, data: List<BatterySample>): Int {
         if (data.isEmpty()) return 0
         requireUploadBatchSize(data.size)
-        return ParticipantPurgeCutoff.withPermittedBatch(
+        return PurgeCutoffBatches.withPermittedBatch(
             storageResolver.getPlatformStorage(), studyId, participantId, data, BatterySample::timestamp,
         ) { connection, retained ->
             persistAndroidBatch(connection, studyId, participantId, randomDeviceId, retained, requireExactReceipt = false)
@@ -69,7 +70,7 @@ public open class BatteryTelemetryUploadService(
     internal fun uploadWithExactReceipt(studyId: UUID, participantId: String, randomDeviceId: UUID, data: List<BatterySample>): Int {
         if (data.isEmpty()) return 0
         requireUploadBatchSize(data.size)
-        return ParticipantPurgeCutoff.withPermittedBatch(
+        return PurgeCutoffBatches.withPermittedBatch(
             storageResolver.getPlatformStorage(), studyId, participantId, data, BatterySample::timestamp,
         ) { connection, retained ->
             ParticipantPurgeCutoff.requireResolvedCutoff(data, retained, "android_battery", BatterySample::id)

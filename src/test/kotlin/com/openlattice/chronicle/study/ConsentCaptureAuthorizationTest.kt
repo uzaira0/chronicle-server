@@ -118,14 +118,14 @@ class ConsentCaptureAuthorizationTest : ChronicleServerTests() {
                 acknowledgment)
         }
 
-        fun usage(activityClass: String?): ChronicleUsageEvent =
+        fun usage(): ChronicleUsageEvent =
             (TestDataFactory.chronicleUsageEvents(count = 1).single() as ChronicleUsageEvent)
-                .copy(timestamp = now(), activityClass = activityClass, clientEventId = UUID.randomUUID())
+                .copy(timestamp = now(), clientEventId = UUID.randomUUID())
 
         /** One device lifecycle row per Android lifecycle broadcast, each with its state in the activity class. */
-        fun lifecycle(): List<ChronicleUsageEvent> = lifecycleStates.map { (interaction, state) ->
-            usage(state).copy(appPackageName = "android", interactionType = interaction, eventType = fromInteractionType(interaction),
-                user = "", applicationLabel = "Android System")
+        fun lifecycle(): List<ChronicleUsageEvent> = lifecycleStates.map { (interaction, _) ->
+            usage().copy(appPackageName = "android", interactionType = interaction, eventType = fromInteractionType(interaction),
+                applicationLabel = "Android System")
         }
 
         fun uploadUsage(events: List<ChronicleUsageEvent>, version: Int, decisionSeq: Long) = enrollment.mobileApi
@@ -137,23 +137,6 @@ class ConsentCaptureAuthorizationTest : ChronicleServerTests() {
 
         fun uploadBattery(samples: List<BatterySample>, version: Int, decisionSeq: Long) = enrollment.mobileApi
             .uploadBatteryTelemetryV4(studyId, participant.participantId, device.randomDeviceId, samples, version, decisionSeq)
-
-        fun storedActivityClasses(): Map<String, String?> = hds.connection.use { connection ->
-            connection.createStatement().use { it.execute("SET max_parallel_workers_per_gather=0") }
-            connection.prepareStatement("""
-                SELECT app_package_name, activity_class FROM chronicle_usage_events WHERE study_id::text = ? AND participant_id = ?
-                UNION ALL
-                SELECT sample -> 'app_package_name' ->> 'value', sample -> 'activity_class' ->> 'value'
-                FROM upload_buffer, jsonb_array_elements(data) sample
-                WHERE study_id::text = ? AND participant_id = ? AND upload_type = 'Android'
-            """.trimIndent()).use { statement ->
-                for (offset in listOf(0, 2)) {
-                    statement.setString(offset + 1, studyId.toString())
-                    statement.setString(offset + 2, participant.participantId)
-                }
-                statement.executeQuery().use { rows -> buildMap { while (rows.next()) put(rows.getString(1), rows.getString(2)) } }
-            }
-        }
 
         /** Every usage row stored for the participant after the buffer drains; a row stored twice appears twice. */
         fun storedUsage(): List<StoredUsage> {
@@ -171,22 +154,6 @@ class ConsentCaptureAuthorizationTest : ChronicleServerTests() {
                             rows.getString(3).orEmpty()))
                     } }
                 }
-            }
-        }
-
-        /** The usernames each buffered (not yet drained) usage row carries, by client event ID. */
-        fun bufferedUsers(): Map<UUID, Set<String>> = hds.connection.use { connection ->
-            connection.createStatement().use { it.execute("SET max_parallel_workers_per_gather=0") }
-            connection.prepareStatement("""
-                SELECT sample -> 'client_event_id' ->> 'value', sample -> 'username' ->> 'value'
-                FROM upload_buffer, jsonb_array_elements(data) sample
-                WHERE study_id::text = ? AND participant_id = ? AND upload_type = 'Android'
-            """.trimIndent()).use { statement ->
-                statement.setString(1, studyId.toString())
-                statement.setString(2, participant.participantId)
-                statement.executeQuery().use { rows ->
-                    buildList { while (rows.next()) add(UUID.fromString(rows.getString(1)) to rows.getString(2).orEmpty()) }
-                }.groupBy({ it.first }, { it.second }).mapValues { it.value.toSet() }
             }
         }
 
@@ -224,26 +191,6 @@ class ConsentCaptureAuthorizationTest : ChronicleServerTests() {
         try { case(Phone(skew)) } catch (failure: AssertionError) {
             throw AssertionError("phone clock skewed by $skew: ${failure.message}", failure)
         }
-    }
-
-    /** An optional field is stripped from an event it was not authorized for; the event itself is stored. */
-    @Test
-    fun aFieldAcceptedAfterEnrollmentIsStrippedFromEarlierEventsAndKeptOnLaterOnes() = eachClock { phone ->
-        phone.enroll(declined = setOf(AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS))
-        val version = phone.version()
-        val beforeUpload = phone.usage("BeforeActivity")
-        val first = phone.uploadUsage(listOf(beforeUpload), version, phone.seq)
-        assertEquals(setOf(beforeUpload.clientEventId), first.acceptedIds)
-        val queuedBeforeAcceptance = phone.usage("QueuedActivity")
-        val enrollmentSeq = phone.seq
-        phone.decide(accepted = setOf(AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS))
-        val afterAcceptance = phone.usage("AcceptedActivity")
-        val queued = phone.uploadUsage(listOf(queuedBeforeAcceptance), version, enrollmentSeq)
-        val after = phone.uploadUsage(listOf(afterAcceptance), version, phone.seq)
-        assertEquals(setOf(queuedBeforeAcceptance.clientEventId), queued.acceptedIds)
-        assertEquals(setOf(afterAcceptance.clientEventId), after.acceptedIds)
-        assertEquals(mapOf(beforeUpload.appPackageName to null, queuedBeforeAcceptance.appPackageName to null,
-            afterAcceptance.appPackageName to "AcceptedActivity"), phone.storedActivityClasses())
     }
 
     /** Decline and re-accept under one settings version; each row is judged by the decision it was captured under. */
@@ -305,7 +252,7 @@ class ConsentCaptureAuthorizationTest : ChronicleServerTests() {
     }
 
     /**
-     * A researcher disables modules while the phone is offline. Rows and fields captured before the phone applied the
+     * A researcher disables modules while the phone is offline. Rows captured before the phone applied the
      * disable are stored; nothing is held. Disable then re-enable needs a new acceptance.
      */
     @Test
@@ -313,14 +260,12 @@ class ConsentCaptureAuthorizationTest : ChronicleServerTests() {
         phone.enroll()
         val enrolled = phone.version()
         val battery = phone.battery()
-        val usage = phone.usage("OfflineActivity")
+        val usage = phone.usage()
         phone.setModule(AndroidCollectionSource.BATTERY) { it.copy(enabled = false) }
-        phone.setModule(AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS) { it.copy(enabled = false) }
         val disabled = phone.version()
         assertEquals(setOf(UUID.fromString(battery.id)), phone.uploadBattery(listOf(battery), enrolled, phone.seq).acceptedIds)
         val receipt = phone.uploadUsage(listOf(usage), enrolled, phone.seq)
         assertEquals(setOf(usage.clientEventId), receipt.acceptedIds)
-        assertEquals("OfflineActivity", phone.storedActivityClasses()[usage.appPackageName])
         val afterDisable = phone.battery()
         assertEquals(setOf(UUID.fromString(afterDisable.id)),
             phone.uploadBattery(listOf(afterDisable), disabled, phone.seq).discardedIds)
@@ -411,77 +356,36 @@ class ConsentCaptureAuthorizationTest : ChronicleServerTests() {
     }
 
     /**
-     * Lifecycle rows ride the usage batch but answer to their own optional module. A row captured while
-     * lifecycle was declined is discarded and never stored; one captured after acceptance is stored with its state in
-     * the activity class, although the in-app activity class stays declined and is still stripped from ordinary rows.
+     * System Events have their own upload. Lifecycle rows that arrive in the App Usage batch are discarded and never
+     * stored there, whether the participant declined or accepted System Events; the App Usage rows beside them are kept.
      */
     @Test
-    fun lifecycleRowsInAMixedBatchFollowTheirOwnConsentAndKeepTheirState() {
+    fun lifecycleRowsInAnAppUsageBatchAreNeverStoredThere() {
         val lifecycle = AndroidCollectionSource.DEVICE_LIFECYCLE
         val phone = Phone(Duration.ZERO)
         phone.enroll(declined = setOf(lifecycle, AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS),
             extra = setOf(AndroidCollectionSource.BATTERY, lifecycle))
         val version = phone.version()
         val declinedSeq = phone.seq
-        val usageWhileDeclined = phone.usage("org.example.Main")
+        val usageWhileDeclined = phone.usage()
         val lifecycleWhileDeclined = phone.lifecycle()
         phone.decide(accepted = setOf(lifecycle))
-        val usageWhileAccepted = phone.usage("org.example.Second")
+        val usageWhileAccepted = phone.usage()
         val lifecycleWhileAccepted = phone.lifecycle()
         val batches = listOf(listOf(usageWhileDeclined) + lifecycleWhileDeclined to declinedSeq,
             listOf(usageWhileAccepted) + lifecycleWhileAccepted to phone.seq)
         val receipts = batches.map { (events, seq) -> phone.uploadUsage(events, version, seq) }
         assertEquals(setOf(usageWhileDeclined.clientEventId), receipts[0].acceptedIds)
         assertEquals(lifecycleWhileDeclined.mapTo(hashSetOf()) { it.clientEventId }, receipts[0].discardedIds)
-        assertEquals((listOf(usageWhileAccepted) + lifecycleWhileAccepted).mapTo(hashSetOf()) { it.clientEventId },
-            receipts[1].acceptedIds)
-        assertEquals(emptySet<UUID>(), receipts[1].discardedIds)
+        assertEquals(setOf(usageWhileAccepted.clientEventId), receipts[1].acceptedIds)
+        assertEquals(lifecycleWhileAccepted.mapTo(hashSetOf()) { it.clientEventId }, receipts[1].discardedIds)
         assertEquals("a retried batch gets the same receipt", receipts,
             batches.map { (events, seq) -> phone.uploadUsage(events, version, seq) })
         val expected = listOf(
-            StoredUsage(checkNotNull(usageWhileDeclined.clientEventId), null, usageWhileDeclined.user),
-            StoredUsage(checkNotNull(usageWhileAccepted.clientEventId), null, usageWhileAccepted.user),
-        ) + lifecycleWhileAccepted.map { StoredUsage(checkNotNull(it.clientEventId), it.activityClass, "") }
+            StoredUsage(checkNotNull(usageWhileDeclined.clientEventId), null, ""),
+            StoredUsage(checkNotNull(usageWhileAccepted.clientEventId), null, ""),
+        )
         assertEquals(expected.sortedBy { it.clientEventId }, phone.storedUsage().sortedBy { it.clientEventId })
-    }
-
-    /**
-     * The identifying label follows its own module, decision by decision, while base usage stays accepted.
-     * Rows captured under each decision upload out of order and twice; only rows captured under acceptance keep the
-     * label, in the buffer, in storage and in the export.
-     */
-    @Test
-    fun identificationLabelsAreKeptOnlyOnRowsCapturedUnderItsAcceptance() {
-        val identification = AndroidCollectionSource.USER_IDENTIFICATION
-        val phone = Phone(Duration.ZERO)
-        phone.enroll()
-        val version = phone.version()
-        val acceptedSeq = phone.seq
-        val before = phone.usage(null)
-        phone.decide(declined = setOf(identification))
-        val declinedSeq = phone.seq
-        val during = phone.usage(null)
-        phone.decide(accepted = setOf(identification))
-        val after = phone.usage(null)
-        val uploads = listOf(after to phone.seq, before to acceptedSeq, during to declinedSeq)
-        repeat(2) {
-            uploads.forEach { (event, seq) ->
-                assertEquals(setOf(event.clientEventId), phone.uploadUsage(listOf(event), version, seq).acceptedIds)
-            }
-        }
-        val expectedUsers = mapOf(checkNotNull(before.clientEventId) to before.user, checkNotNull(during.clientEventId) to "",
-            checkNotNull(after.clientEventId) to after.user)
-        assertTrue("labels are non-empty before upload", listOf(before, during, after).all { it.user.isNotEmpty() })
-        assertEquals(expectedUsers.mapValues { setOf(it.value) }, phone.bufferedUsers())
-        val stored = phone.storedUsage()
-        assertEquals("each row is stored once", expectedUsers.keys, stored.mapTo(hashSetOf()) { it.clientEventId })
-        assertEquals(expectedUsers.size, stored.size)
-        assertEquals(expectedUsers, stored.associate { it.clientEventId to it.username })
-        val usage = chronicleClient.testStudyApi.getParticipantsData(phone.studyId, ParticipantDataType.AndroidUsageEvents,
-            setOf(phone.participant.participantId), OffsetDateTime.now().minusDays(1), OffsetDateTime.now().plusDays(1), "json")
-        assertEquals(expectedUsers, usage.associate {
-            UUID.fromString(it.getValue("client_event_id").toString()) to it.getValue("username").toString()
-        })
     }
 
     /**
@@ -500,14 +404,14 @@ class ConsentCaptureAuthorizationTest : ChronicleServerTests() {
 
         fun upload(phone: Phone, accepted: Boolean) {
             val sample = phone.battery()
-            val event = phone.usage(null)
+            val event = phone.usage()
             val batteryReceipt = phone.uploadBattery(listOf(sample), version, phone.seq)
             val usageReceipt = phone.uploadUsage(listOf(event), version, phone.seq)
             assertEquals(if (accepted) setOf(UUID.fromString(sample.id)) else emptySet(), batteryReceipt.acceptedIds)
             assertEquals(if (accepted) emptySet() else setOf(UUID.fromString(sample.id)), batteryReceipt.discardedIds)
             assertEquals(setOf(event.clientEventId), usageReceipt.acceptedIds)
             if (accepted) stored += sample.id
-            expectedUsers[checkNotNull(event.clientEventId)] = if (accepted) event.user else ""
+            expectedUsers[checkNotNull(event.clientEventId)] = ""
             assertEquals(stored.sorted(), first.storedBatteryIds().sorted())
             assertEquals(expectedUsers, first.storedUsage().associate { it.clientEventId to it.username })
         }

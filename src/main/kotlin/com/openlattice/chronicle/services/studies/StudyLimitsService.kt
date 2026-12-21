@@ -16,6 +16,9 @@ import com.openlattice.chronicle.storage.StorageResolver
 import com.openlattice.chronicle.storage.PinnedPlatformConnection
 import com.openlattice.chronicle.study.StudyLifecycleStatus
 import com.openlattice.chronicle.study.StudyLimits
+import com.openlattice.chronicle.i18n.Messages
+import org.springframework.http.HttpStatus
+import org.springframework.web.server.ResponseStatusException
 import java.sql.Connection
 import java.time.OffsetDateTime
 import java.util.*
@@ -38,9 +41,10 @@ public open class StudyLimitsService(
          * 3. DATA_RETENTION
          * 4. STUDY_ENDS
          * 5. STUDY_DATA_EXPIRES
+         * 6. PARTICIPANT_LIMIT
          */
         private val INSERT_STUDY_LIMITS = """
-            INSERT INTO ${STUDY_LIMITS.name}($STUDY_LIMITS_COLS) VALUES(?,?::jsonb,?::jsonb,?,?)
+            INSERT INTO ${STUDY_LIMITS.name}($STUDY_LIMITS_COLS) VALUES(?,?::jsonb,?::jsonb,?,?,?)
         """.trimIndent()
         private val UPSERT_STUDY_LIMITS = INSERT_STUDY_LIMITS + " ON CONFLICT (${STUDY_ID.name}) DO UPDATE SET " +
             STUDY_LIMITS.columns.drop(1).joinToString(",") { "${it.name} = EXCLUDED.${it.name}" }
@@ -55,12 +59,27 @@ public open class StudyLimitsService(
         // A NULL end (no end set by the researcher) never compares <= now(), so open-ended studies run on.
         private val STUDIES_EXCEEDING_DURATION_LIMIT = """
             SELECT ${STUDY_ID.name} FROM ${STUDIES.name} INNER JOIN ${STUDY_LIMITS.name} USING (${STUDY_ID.name})
-            WHERE ${STUDY_ENDS.name} <= now()
+            WHERE least(${STUDY_ENDS.name}, ${DATA_EXPIRES.name}) <= now()
         """.trimIndent()
         private val STUDIES_EXCEEDING_RETENTION_LIMIT = """
             SELECT ${STUDY_ID.name} FROM ${STUDIES.name} INNER JOIN ${STUDY_LIMITS.name} USING (${STUDY_ID.name})
             WHERE ${DATA_EXPIRES.name} <= now()
         """.trimIndent()
+        /** Participants holding a device enrollment: what the participant limit counts (EnrollmentService). */
+        private val ENROLLED_PARTICIPANTS_SQL = """
+            SELECT count(DISTINCT device.participant_id)
+            FROM devices device JOIN study_participants participant USING (study_id, participant_id)
+            WHERE device.study_id = ? AND participant.participation_status IN ('ENROLLED', 'PAUSED', 'COLLECTION_COMPLETED')
+              AND device.participant_id IS DISTINCT FROM ?
+        """.trimIndent()
+
+        internal fun enrolledParticipants(connection: Connection, studyId: UUID, excluding: String? = null): Long =
+            connection.prepareStatement(ENROLLED_PARTICIPANTS_SQL).use { ps ->
+                ps.setObject(1, studyId)
+                ps.setString(2, excluding)
+                ps.executeQuery().use { rows -> rows.next(); rows.getLong(1) }
+            }
+
         private val COUNT_STUDY_PARTICIPANTS_SQL = """
             SELECT ${STUDY_ID.name}, count(*) FROM ${ChroniclePostgresTables.STUDY_PARTICIPANTS.name} WHERE ${STUDY_ID.name} = ANY(?)
             GROUP BY ${STUDY_ID.name}
@@ -79,11 +98,20 @@ public open class StudyLimitsService(
             ps.setString(3, mapper.writeValueAsString(studyLimits.dataRetentionDuration))
             ps.setObject(4, studyLimits.studyEnds)
             ps.setObject(5, studyLimits.studyDataExpires)
+            ps.setObject(6, studyLimits.participantLimit)
             ps.executeUpdate()
         }
     }
 
     override fun setStudyLimits(connection: Connection, studyId: UUID, studyLimits: StudyLimits) {
+        // Lock the study before its limits, even when clearing a cap without If-Match. Enrollment and
+        // reactivation hold a shared study lock while waiting for the limits row.
+        loadLockedStudySettings(connection, studyId)
+        studyLimits.participantLimit?.let { limit ->
+            if (limit < enrolledParticipants(connection, studyId)) {
+                throw ResponseStatusException(HttpStatus.CONFLICT, Messages.get("error.study.participantLimitBelowEnrolled"))
+            }
+        }
         // A newly chosen past end stops collection now. Previously authorized queue history stays in force.
         val end = studyLimits.studyEnds?.let { requested ->
             endForActiveStudyEdit(connection, studyId, requested)
@@ -149,9 +177,13 @@ public open class StudyLimitsService(
 
 internal fun studyHasExpired(connection: Connection, studyId: UUID): Boolean = elapsedStudyEnd(connection, studyId) != null
 
-/** Call after locking the study row, so a concurrent settings edit cannot change the deadline. */
+/**
+ * The study end or the data retention end, whichever passed first; collection stops at either. Call after locking the
+ * study row, so a concurrent settings edit cannot change the deadline.
+ */
 internal fun elapsedStudyEnd(connection: Connection, studyId: UUID): OffsetDateTime? = connection.prepareStudyStatement(
-    "SELECT ${STUDY_ENDS.name} FROM ${STUDY_LIMITS.name} WHERE ${STUDY_ID.name} = ? AND ${STUDY_ENDS.name} <= now()",
+    "SELECT least(${STUDY_ENDS.name}, ${DATA_EXPIRES.name}) FROM ${STUDY_LIMITS.name} " +
+        "WHERE ${STUDY_ID.name} = ? AND least(${STUDY_ENDS.name}, ${DATA_EXPIRES.name}) <= now()",
 ).use { statement ->
     statement.setObject(1, studyId)
     statement.executeQuery().use { rows -> if (rows.next()) rows.getObject(1, OffsetDateTime::class.java) else null }

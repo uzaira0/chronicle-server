@@ -2,6 +2,7 @@ package com.openlattice.chronicle.controllers
 
 import com.fasterxml.jackson.databind.JsonMappingException
 import com.openlattice.chronicle.services.studies.ParticipantWithdrawnException
+import com.openlattice.chronicle.study.SilenceFormSetting
 import com.openlattice.chronicle.services.upload.BatteryRequestRejected
 import com.openlattice.chronicle.auditing.AuditingManager
 import com.openlattice.chronicle.configuration.ErrorSanitizationConfig
@@ -15,11 +16,13 @@ import jakarta.servlet.http.HttpServletRequest
 import java.sql.SQLException
 import java.sql.SQLTransientConnectionException
 import java.util.*
+import com.openlattice.chronicle.storage.CollectionHistoryIncomplete
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -39,6 +42,19 @@ import org.springframework.web.bind.annotation.RestController
 import org.springframework.web.server.ResponseStatusException
 
 class ChronicleServerExceptionHandlerTest : ChronicleServerExceptionHandlerTestSupport() {
+
+    @Test
+    fun onlyADisabledSilenceFormTellsThePhoneToClearItsAnswer() {
+        requireSilenceFormEnabled(SilenceFormSetting(24))
+        for (disabled in listOf(null, SilenceFormSetting())) {
+            val error = assertThrows(SilenceFormDisabledException::class.java) { requireSilenceFormEnabled(disabled) }
+            val response = handler.handleResponseStatusException(mockRequest(), error)
+            assertEquals(HttpStatus.CONFLICT, response.statusCode)
+            assertEquals("SILENCE_FORM_DISABLED", response.body?.code)
+            val generic = ResponseStatusException(HttpStatus.CONFLICT, error.reason)
+            assertNull(handler.handleResponseStatusException(mockRequest(), generic).body?.code)
+        }
+    }
 
     @Test
     fun phoneWithdrawalHasAStableConflictCode() {
@@ -111,7 +127,7 @@ class ChronicleServerExceptionHandlerTest : ChronicleServerExceptionHandlerTestS
         fun acknowledge(): Unit = throw com.openlattice.chronicle.services.studies.ReceiptAuthorityUnavailable()
 
         @PostMapping("/incomplete-history")
-        fun gap(): Unit = throw com.openlattice.chronicle.services.studies.CollectionHistoryIncomplete()
+        fun gap(): Unit = throw CollectionHistoryIncomplete()
 
         @PostMapping("/missing-decision")
         fun upload(): Unit = throw com.openlattice.chronicle.services.studies.CollectionDecisionPendingException()

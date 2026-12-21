@@ -39,13 +39,16 @@ CREATE TABLE public.android_usage_events (
     recorded_ns smallint NOT NULL CHECK (recorded_ns BETWEEN 0 AND 999),
     zone_provenance smallint NOT NULL CHECK (zone_provenance IN (1, 2, 3)),
     usage_identity_version smallint DEFAULT 2,
+    -- Standby Bucket Changed (type 11) keeps the bucket; every other type leaves it empty.
+    standby_bucket integer CHECK (standby_bucket IS NULL OR event_type = 11),
     is_uncertain_reread boolean,
     CHECK ((usage_identity_version IS NULL AND is_uncertain_reread IS NULL AND zone_provenance = 3)
         OR (usage_identity_version IS NOT NULL AND usage_identity_version = 2 AND is_uncertain_reread IS NOT NULL)),
     app_package_name text NOT NULL,
-    activity_class text,
+    -- App Usage alone: the activity class is In-App Sections and the user label Shared Device Use, each in its
+    -- own table. Foreground service rows (19, 20) keep their service class.
+    service_class text CHECK (service_class IS NULL OR event_type IN (19, 20)),
     application_label text NOT NULL,
-    username text NOT NULL,
     timezone text NOT NULL,
     interaction_type text NOT NULL,
     PRIMARY KEY (stream_id, record_id),
@@ -56,9 +59,8 @@ CREATE TABLE public.android_usage_events (
     toast.autovacuum_vacuum_insert_scale_factor=0.02, autovacuum_vacuum_scale_factor=0.05);
 ALTER TABLE public.android_usage_events
     ALTER COLUMN app_package_name SET STATISTICS 0,
-    ALTER COLUMN activity_class SET STATISTICS 0,
+    ALTER COLUMN service_class SET STATISTICS 0,
     ALTER COLUMN application_label SET STATISTICS 0,
-    ALTER COLUMN username SET STATISTICS 0,
     ALTER COLUMN timezone SET STATISTICS 0;
 ALTER TABLE public.android_usage_events ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.android_usage_events FORCE ROW LEVEL SECURITY;

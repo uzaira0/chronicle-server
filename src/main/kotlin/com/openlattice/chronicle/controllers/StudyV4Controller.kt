@@ -10,7 +10,6 @@ import com.openlattice.chronicle.configuration.MobileApiRequestFilter.Companion.
 import jakarta.servlet.http.HttpServletRequest
 import com.openlattice.chronicle.services.upload.ScreenTimeUsageEnvelope
 import com.codahale.metrics.annotation.Timed
-import com.openlattice.chronicle.base.OK
 import com.openlattice.chronicle.study.EnrollmentPreviewResponse
 import com.openlattice.chronicle.study.EnrollmentResponse
 import com.openlattice.chronicle.android.AndroidDeviceSensorAvailability
@@ -49,7 +48,10 @@ import com.openlattice.chronicle.configuration.MobileApiRequestFilter.Companion.
 import com.openlattice.chronicle.configuration.RateLimit
 import com.openlattice.chronicle.configuration.RateLimitKeyStrategy
 import com.openlattice.chronicle.configuration.RateLimitType
+import com.openlattice.chronicle.i18n.Messages
+import com.openlattice.chronicle.sources.AndroidDevice
 import com.openlattice.chronicle.sources.SourceDevice
+import org.springframework.web.server.ResponseStatusException
 import com.openlattice.chronicle.study.StudyApi.Companion.AUDIO_ACTIVITY_PATH
 import com.openlattice.chronicle.study.StudyApi.Companion.AUDIO_CONTENT_PATH
 import com.openlattice.chronicle.study.StudyApi.Companion.NOTIFICATION_ACTIVITY_PATH
@@ -68,6 +70,20 @@ import com.openlattice.chronicle.study.StudyApi.Companion.PEDOMETER_PATH
 import com.openlattice.chronicle.study.StudyApi.Companion.NETWORK_PATH_PATH
 import com.openlattice.chronicle.study.StudyApi.Companion.SOUND_CLASSIFICATION_PATH
 import com.openlattice.chronicle.study.StudyApi.Companion.USER_IDENTIFICATION_PATH
+import com.openlattice.chronicle.study.StudyApi.Companion.SYSTEM_EVENTS_PATH
+import com.openlattice.chronicle.study.StudyApi.Companion.IN_APP_SECTIONS_PATH
+import com.openlattice.chronicle.study.StudyApi.Companion.SHARED_DEVICE_USE_PATH
+import com.openlattice.chronicle.study.StudyApi.Companion.NOTIFICATIONS_PATH
+import com.openlattice.chronicle.study.StudyApi.Companion.DEVICE_SHARING_PATH
+import com.openlattice.chronicle.study.StudyApi.Companion.SILENCE_FORM_PATH
+import com.openlattice.chronicle.collection.AndroidSystemEvent
+import com.openlattice.chronicle.collection.AndroidInAppSection
+import com.openlattice.chronicle.collection.AndroidSharedDeviceUseAnswer
+import com.openlattice.chronicle.collection.AndroidNotificationEntry
+import com.openlattice.chronicle.study.DeviceSharingAnswer
+import com.openlattice.chronicle.study.SilenceFormAnswer
+import org.springframework.http.HttpStatus
+import org.springframework.web.bind.annotation.ResponseStatus
 import com.openlattice.chronicle.study.StudyApi.Companion.PLATFORM
 import com.openlattice.chronicle.study.StudyApi.Companion.ANDROID_PATH
 import com.openlattice.chronicle.study.StudyApi.Companion.ENROLL_PATH
@@ -103,6 +119,17 @@ import org.springframework.web.bind.annotation.RequestMapping
 import org.springframework.web.bind.annotation.RequestParam
 import org.springframework.web.bind.annotation.RestController
 import java.util.*
+
+private const val MIN_ANDROID_ENROLLMENT_BUILD = 106
+private val androidBuildHeader = Regex("android/([1-9][0-9]{0,9})")
+
+private fun requireSupportedAndroidBuild(request: HttpServletRequest) {
+    val header = request.getHeaders(ChronicleHeaders.APP_BUILD_HEADER).toList().singleOrNull()
+    val build = header?.let { androidBuildHeader.matchEntire(it)?.groupValues?.get(1)?.toIntOrNull() }
+    if (build == null || build < MIN_ANDROID_ENROLLMENT_BUILD) {
+        throw ResponseStatusException(HttpStatus.BAD_REQUEST, Messages.get("error.enrollment.androidUpdateRequired", request))
+    }
+}
 
 // This class intentionally maps the complete versioned REST surface one endpoint per function.
 @Suppress("DEPRECATION", "TooManyFunctions")
@@ -146,7 +173,11 @@ public open class StudyV4Controller @Inject constructor() {
         @RequestHeader(HEADER_MANIFEST_DIGEST, required = false) manifestDigest: String?,
         @RequestHeader(HEADER_ENROLLMENT_ATTEMPT_ID, required = false) enrollmentAttemptId: String?,
         @RequestHeader(HEADER_PROPOSED_API_KEY, required = false) proposedApiKey: String?,
+        request: HttpServletRequest,
     ): EnrollmentResponse {
+        // Web invitation previews also ask for Android settings. Only the final device body identifies
+        // an Android enrollment. Check it before binding an invitation, including on a direct retry.
+        if (sourceDevice is AndroidDevice) requireSupportedAndroidBuild(request)
         return studyController.enrollV4(
             studyId,
             participantId,
@@ -169,7 +200,7 @@ public open class StudyV4Controller @Inject constructor() {
         @PathVariable(STUDY_ID) studyId: UUID,
         @ValidParticipantId @PathVariable(PARTICIPANT_ID) participantId: String,
         @RequestHeader(RANDOM_DEVICE_ID_HEADER) sourceRandomDeviceId: String,
-        @Valid @RequestBody data: ChronicleData,
+        @RequestBody data: ChronicleData,
         @RequestHeader(CollectionUploadEvidence.SETTINGS_VERSION_HEADER, required = false) settingsVersion: Int?,
         @RequestHeader(CollectionUploadEvidence.DECISION_SEQ_HEADER, required = false) decisionSeq: Long?,
     ): UploadReceipt =
@@ -185,7 +216,7 @@ public open class StudyV4Controller @Inject constructor() {
         @PathVariable(STUDY_ID) studyId: UUID,
         @ValidParticipantId @PathVariable(PARTICIPANT_ID) participantId: String,
         @RequestHeader(RANDOM_DEVICE_ID_HEADER) sourceRandomDeviceId: String,
-        @Valid @RequestBody @Size(max = MAX_UPLOAD_ROWS) data: List<AndroidSensorSample>,
+        @RequestBody @Size(max = MAX_UPLOAD_ROWS) data: List<@Valid AndroidSensorSample>,
         @RequestHeader(CollectionUploadEvidence.SETTINGS_VERSION_HEADER, required = false) settingsVersion: Int?,
         @RequestHeader(CollectionUploadEvidence.DECISION_SEQ_HEADER, required = false) decisionSeq: Long?,
     ): UploadReceipt =
@@ -220,7 +251,7 @@ public open class StudyV4Controller @Inject constructor() {
         @PathVariable(STUDY_ID) studyId: UUID,
         @ValidParticipantId @PathVariable(PARTICIPANT_ID) participantId: String,
         @RequestHeader(RANDOM_DEVICE_ID_HEADER) sourceRandomDeviceId: String,
-        @Valid @RequestBody @Size(max = MAX_UPLOAD_ROWS) data: List<BatterySample>,
+        @RequestBody @Size(max = MAX_UPLOAD_ROWS) data: List<@Valid BatterySample>,
         @RequestHeader(CollectionUploadEvidence.SETTINGS_VERSION_HEADER, required = false) settingsVersion: Int?,
         @RequestHeader(CollectionUploadEvidence.DECISION_SEQ_HEADER, required = false) decisionSeq: Long?,
     ): UploadReceipt =
@@ -236,7 +267,7 @@ public open class StudyV4Controller @Inject constructor() {
         @PathVariable(STUDY_ID) studyId: UUID,
         @ValidParticipantId @PathVariable(PARTICIPANT_ID) participantId: String,
         @RequestHeader(RANDOM_DEVICE_ID_HEADER) sourceRandomDeviceId: String,
-        @Valid @RequestBody @Size(max = MAX_UPLOAD_ROWS) data: List<AndroidInteractionEvent>,
+        @RequestBody @Size(max = MAX_UPLOAD_ROWS) data: List<@Valid AndroidInteractionEvent>,
     ): Int {
         return studyController.uploadInteractionEventsV4(studyId, participantId, sourceRandomDeviceId, data)
     }
@@ -251,7 +282,7 @@ public open class StudyV4Controller @Inject constructor() {
         @PathVariable(STUDY_ID) studyId: UUID,
         @ValidParticipantId @PathVariable(PARTICIPANT_ID) participantId: String,
         @RequestHeader(RANDOM_DEVICE_ID_HEADER) sourceRandomDeviceId: String,
-        @Valid @RequestBody @Size(max = MAX_UPLOAD_ROWS) data: List<AndroidAudioActivityEvent>,
+        @RequestBody @Size(max = MAX_UPLOAD_ROWS) data: List<@Valid AndroidAudioActivityEvent>,
     ): Int {
         return studyController.uploadAudioActivity(studyId, participantId, sourceRandomDeviceId, data)
     }
@@ -266,7 +297,7 @@ public open class StudyV4Controller @Inject constructor() {
         @PathVariable(STUDY_ID) studyId: UUID,
         @ValidParticipantId @PathVariable(PARTICIPANT_ID) participantId: String,
         @RequestHeader(RANDOM_DEVICE_ID_HEADER) sourceRandomDeviceId: String,
-        @Valid @RequestBody @Size(max = MAX_UPLOAD_ROWS) data: List<AndroidAudioContentEvent>,
+        @RequestBody @Size(max = MAX_UPLOAD_ROWS) data: List<@Valid AndroidAudioContentEvent>,
     ): Int {
         return studyController.uploadAudioContent(studyId, participantId, sourceRandomDeviceId, data)
     }
@@ -281,7 +312,7 @@ public open class StudyV4Controller @Inject constructor() {
         @PathVariable(STUDY_ID) studyId: UUID,
         @ValidParticipantId @PathVariable(PARTICIPANT_ID) participantId: String,
         @RequestHeader(RANDOM_DEVICE_ID_HEADER) sourceRandomDeviceId: String,
-        @Valid @RequestBody @Size(max = MAX_UPLOAD_ROWS) data: List<AndroidNotificationActivityEvent>,
+        @RequestBody @Size(max = MAX_UPLOAD_ROWS) data: List<@Valid AndroidNotificationActivityEvent>,
     ): Int {
         return studyController.uploadNotificationActivity(studyId, participantId, sourceRandomDeviceId, data)
     }
@@ -296,7 +327,7 @@ public open class StudyV4Controller @Inject constructor() {
         @PathVariable(STUDY_ID) studyId: UUID,
         @ValidParticipantId @PathVariable(PARTICIPANT_ID) participantId: String,
         @RequestHeader(RANDOM_DEVICE_ID_HEADER) sourceRandomDeviceId: String,
-        @Valid @RequestBody @Size(max = MAX_UPLOAD_ROWS) data: List<AndroidSleepEvent>,
+        @RequestBody @Size(max = MAX_UPLOAD_ROWS) data: List<@Valid AndroidSleepEvent>,
     ): Int {
         return studyController.uploadSleepEvents(studyId, participantId, sourceRandomDeviceId, data)
     }
@@ -311,7 +342,7 @@ public open class StudyV4Controller @Inject constructor() {
         @PathVariable(STUDY_ID) studyId: UUID,
         @ValidParticipantId @PathVariable(PARTICIPANT_ID) participantId: String,
         @RequestHeader(RANDOM_DEVICE_ID_HEADER) sourceRandomDeviceId: String,
-        @Valid @RequestBody @Size(max = MAX_UPLOAD_ROWS) data: List<AndroidActivityRecognitionEvent>,
+        @RequestBody @Size(max = MAX_UPLOAD_ROWS) data: List<@Valid AndroidActivityRecognitionEvent>,
     ): Int {
         return studyController.uploadActivityRecognitionEvents(studyId, participantId, sourceRandomDeviceId, data)
     }
@@ -326,7 +357,7 @@ public open class StudyV4Controller @Inject constructor() {
         @PathVariable(STUDY_ID) studyId: UUID,
         @ValidParticipantId @PathVariable(PARTICIPANT_ID) participantId: String,
         @RequestHeader(RANDOM_DEVICE_ID_HEADER) sourceRandomDeviceId: String,
-        @Valid @RequestBody @Size(max = MAX_UPLOAD_ROWS) data: List<AndroidHealthMetricEvent>,
+        @RequestBody @Size(max = MAX_UPLOAD_ROWS) data: List<@Valid AndroidHealthMetricEvent>,
     ): Int {
         return studyController.uploadHealthMetrics(studyId, participantId, sourceRandomDeviceId, data)
     }
@@ -341,7 +372,7 @@ public open class StudyV4Controller @Inject constructor() {
         @PathVariable(STUDY_ID) studyId: UUID,
         @ValidParticipantId @PathVariable(PARTICIPANT_ID) participantId: String,
         @RequestHeader(RANDOM_DEVICE_ID_HEADER) sourceRandomDeviceId: String,
-        @Valid @RequestBody @Size(max = MAX_UPLOAD_ROWS) data: List<AndroidConnectivityStateEvent>,
+        @RequestBody @Size(max = MAX_UPLOAD_ROWS) data: List<@Valid AndroidConnectivityStateEvent>,
     ): Int {
         return studyController.uploadConnectivityStateEvents(studyId, participantId, sourceRandomDeviceId, data)
     }
@@ -356,7 +387,7 @@ public open class StudyV4Controller @Inject constructor() {
         @PathVariable(STUDY_ID) studyId: UUID,
         @ValidParticipantId @PathVariable(PARTICIPANT_ID) participantId: String,
         @RequestHeader(RANDOM_DEVICE_ID_HEADER) sourceRandomDeviceId: String,
-        @Valid @RequestBody @Size(max = MAX_UPLOAD_ROWS) data: List<AndroidAppNetworkUsageEvent>,
+        @RequestBody @Size(max = MAX_UPLOAD_ROWS) data: List<@Valid AndroidAppNetworkUsageEvent>,
     ): Int {
         return studyController.uploadAppNetworkUsage(studyId, participantId, sourceRandomDeviceId, data)
     }
@@ -371,9 +402,93 @@ public open class StudyV4Controller @Inject constructor() {
         @PathVariable(STUDY_ID) studyId: UUID,
         @ValidParticipantId @PathVariable(PARTICIPANT_ID) participantId: String,
         @RequestHeader(RANDOM_DEVICE_ID_HEADER) sourceRandomDeviceId: String,
-        @Valid @RequestBody @Size(max = MAX_UPLOAD_ROWS) data: List<AndroidDeviceSettingsEvent>,
+        @RequestBody @Size(max = MAX_UPLOAD_ROWS) data: List<@Valid AndroidDeviceSettingsEvent>,
     ): Int {
         return studyController.uploadDeviceSettings(studyId, participantId, sourceRandomDeviceId, data)
+    }
+
+    @Timed
+    @PostMapping(
+        path = [STUDY_ID_PATH + PARTICIPANT_PATH + PARTICIPANT_ID_PATH + ANDROID_PATH + SYSTEM_EVENTS_PATH],
+        consumes = [MediaType.APPLICATION_JSON_VALUE],
+        produces = [MediaType.APPLICATION_JSON_VALUE],
+    )
+    public fun uploadAndroidSystemEvents(
+        @PathVariable(STUDY_ID) studyId: UUID,
+        @ValidParticipantId @PathVariable(PARTICIPANT_ID) participantId: String,
+        @RequestHeader(RANDOM_DEVICE_ID_HEADER) sourceRandomDeviceId: String,
+        @RequestBody @Size(max = MAX_UPLOAD_ROWS) data: List<@Valid AndroidSystemEvent>,
+    ): Int = studyController.uploadSystemEvents(studyId, participantId, sourceRandomDeviceId, data)
+
+    @Timed
+    @PostMapping(
+        path = [STUDY_ID_PATH + PARTICIPANT_PATH + PARTICIPANT_ID_PATH + ANDROID_PATH + IN_APP_SECTIONS_PATH],
+        consumes = [MediaType.APPLICATION_JSON_VALUE],
+        produces = [MediaType.APPLICATION_JSON_VALUE],
+    )
+    public fun uploadAndroidInAppSections(
+        @PathVariable(STUDY_ID) studyId: UUID,
+        @ValidParticipantId @PathVariable(PARTICIPANT_ID) participantId: String,
+        @RequestHeader(RANDOM_DEVICE_ID_HEADER) sourceRandomDeviceId: String,
+        @RequestBody @Size(max = MAX_UPLOAD_ROWS) data: List<@Valid AndroidInAppSection>,
+    ): Int = studyController.uploadInAppSections(studyId, participantId, sourceRandomDeviceId, data)
+
+    @Timed
+    @PostMapping(
+        path = [STUDY_ID_PATH + PARTICIPANT_PATH + PARTICIPANT_ID_PATH + ANDROID_PATH + SHARED_DEVICE_USE_PATH],
+        consumes = [MediaType.APPLICATION_JSON_VALUE],
+        produces = [MediaType.APPLICATION_JSON_VALUE],
+    )
+    public fun uploadAndroidSharedDeviceUse(
+        @PathVariable(STUDY_ID) studyId: UUID,
+        @ValidParticipantId @PathVariable(PARTICIPANT_ID) participantId: String,
+        @RequestHeader(RANDOM_DEVICE_ID_HEADER) sourceRandomDeviceId: String,
+        @RequestBody @Size(max = MAX_UPLOAD_ROWS) data: List<@Valid AndroidSharedDeviceUseAnswer>,
+    ): Int = studyController.uploadSharedDeviceUse(studyId, participantId, sourceRandomDeviceId, data)
+
+    @Timed
+    @PostMapping(
+        path = [STUDY_ID_PATH + PARTICIPANT_PATH + PARTICIPANT_ID_PATH + ANDROID_PATH + NOTIFICATIONS_PATH],
+        consumes = [MediaType.APPLICATION_JSON_VALUE],
+        produces = [MediaType.APPLICATION_JSON_VALUE],
+    )
+    public fun uploadAndroidNotifications(
+        @PathVariable(STUDY_ID) studyId: UUID,
+        @ValidParticipantId @PathVariable(PARTICIPANT_ID) participantId: String,
+        @RequestHeader(RANDOM_DEVICE_ID_HEADER) sourceRandomDeviceId: String,
+        @RequestBody @Size(max = MAX_UPLOAD_ROWS) data: List<@Valid AndroidNotificationEntry>,
+    ): Int = studyController.uploadNotifications(studyId, participantId, sourceRandomDeviceId, data)
+
+    /** The participant changed their answer to whether anyone else uses the phone. */
+    @Timed
+    @PostMapping(
+        path = [STUDY_ID_PATH + PARTICIPANT_PATH + PARTICIPANT_ID_PATH + DEVICE_SHARING_PATH],
+        consumes = [MediaType.APPLICATION_JSON_VALUE],
+    )
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public fun recordDeviceSharingV4(
+        @PathVariable(STUDY_ID) studyId: UUID,
+        @ValidParticipantId @PathVariable(PARTICIPANT_ID) participantId: String,
+        @RequestHeader(RANDOM_DEVICE_ID_HEADER) sourceRandomDeviceId: String,
+        @RequestBody answer: DeviceSharingAnswer,
+    ) {
+        studyController.recordDeviceSharing(studyId, participantId, sourceRandomDeviceId, answer)
+    }
+
+    /** The participant answered the optional silence form. */
+    @Timed
+    @PostMapping(
+        path = [STUDY_ID_PATH + PARTICIPANT_PATH + PARTICIPANT_ID_PATH + SILENCE_FORM_PATH],
+        consumes = [MediaType.APPLICATION_JSON_VALUE],
+    )
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public fun recordSilenceFormV4(
+        @PathVariable(STUDY_ID) studyId: UUID,
+        @ValidParticipantId @PathVariable(PARTICIPANT_ID) participantId: String,
+        @RequestHeader(RANDOM_DEVICE_ID_HEADER) sourceRandomDeviceId: String,
+        @RequestBody answer: SilenceFormAnswer,
+    ) {
+        studyController.recordSilenceForm(studyId, participantId, sourceRandomDeviceId, answer)
     }
 
     @Timed
@@ -386,7 +501,7 @@ public open class StudyV4Controller @Inject constructor() {
         @PathVariable(STUDY_ID) studyId: UUID,
         @ValidParticipantId @PathVariable(PARTICIPANT_ID) participantId: String,
         @RequestHeader(RANDOM_DEVICE_ID_HEADER) sourceRandomDeviceId: String,
-        @Valid @RequestBody @Size(max = UploadDiagnosticsUploadService.MAX_EVENTS) data: List<AndroidUploadDiagnosticEvent>,
+        @RequestBody @Size(max = UploadDiagnosticsUploadService.MAX_EVENTS) data: List<@Valid AndroidUploadDiagnosticEvent>,
     ): UploadReceipt = studyController.uploadDiagnostics(studyId, participantId, sourceRandomDeviceId, data)
 
     @Timed
@@ -526,7 +641,7 @@ public open class StudyV4Controller @Inject constructor() {
         @PathVariable(STUDY_ID) studyId: UUID,
         @ValidParticipantId @PathVariable(PARTICIPANT_ID) participantId: String,
         @RequestHeader(RANDOM_DEVICE_ID_HEADER) sourceRandomDeviceId: String,
-        @Valid @RequestBody @Size(max = MAX_UPLOAD_ROWS) data: List<IosScreenStateEvent>,
+        @RequestBody @Size(max = MAX_UPLOAD_ROWS) data: List<@Valid IosScreenStateEvent>,
         @RequestHeader(CollectionUploadEvidence.SETTINGS_VERSION_HEADER, required = false) settingsVersion: Int?,
         @RequestHeader(CollectionUploadEvidence.DECISION_SEQ_HEADER, required = false) decisionSeq: Long?,
     ): UploadReceipt =
@@ -542,7 +657,7 @@ public open class StudyV4Controller @Inject constructor() {
         @PathVariable(STUDY_ID) studyId: UUID,
         @ValidParticipantId @PathVariable(PARTICIPANT_ID) participantId: String,
         @RequestHeader(RANDOM_DEVICE_ID_HEADER) sourceRandomDeviceId: String,
-        @Valid @RequestBody @Size(max = MAX_UPLOAD_ROWS) data: List<IosMotionActivitySample>,
+        @RequestBody @Size(max = MAX_UPLOAD_ROWS) data: List<@Valid IosMotionActivitySample>,
         @RequestHeader(CollectionUploadEvidence.SETTINGS_VERSION_HEADER, required = false) settingsVersion: Int?,
         @RequestHeader(CollectionUploadEvidence.DECISION_SEQ_HEADER, required = false) decisionSeq: Long?,
     ): UploadReceipt =
@@ -558,7 +673,7 @@ public open class StudyV4Controller @Inject constructor() {
         @PathVariable(STUDY_ID) studyId: UUID,
         @ValidParticipantId @PathVariable(PARTICIPANT_ID) participantId: String,
         @RequestHeader(RANDOM_DEVICE_ID_HEADER) sourceRandomDeviceId: String,
-        @Valid @RequestBody @Size(max = MAX_UPLOAD_ROWS) data: List<IosPedometerBin>,
+        @RequestBody @Size(max = MAX_UPLOAD_ROWS) data: List<@Valid IosPedometerBin>,
         @RequestHeader(CollectionUploadEvidence.SETTINGS_VERSION_HEADER, required = false) settingsVersion: Int?,
         @RequestHeader(CollectionUploadEvidence.DECISION_SEQ_HEADER, required = false) decisionSeq: Long?,
     ): UploadReceipt =
@@ -574,7 +689,7 @@ public open class StudyV4Controller @Inject constructor() {
         @PathVariable(STUDY_ID) studyId: UUID,
         @ValidParticipantId @PathVariable(PARTICIPANT_ID) participantId: String,
         @RequestHeader(RANDOM_DEVICE_ID_HEADER) sourceRandomDeviceId: String,
-        @Valid @RequestBody @Size(max = MAX_UPLOAD_ROWS) data: List<IosBatteryEvent>,
+        @RequestBody @Size(max = MAX_UPLOAD_ROWS) data: List<@Valid IosBatteryEvent>,
         @RequestHeader(CollectionUploadEvidence.SETTINGS_VERSION_HEADER, required = false) settingsVersion: Int?,
         @RequestHeader(CollectionUploadEvidence.DECISION_SEQ_HEADER, required = false) decisionSeq: Long?,
     ): UploadReceipt =
@@ -607,7 +722,7 @@ public open class StudyV4Controller @Inject constructor() {
         @PathVariable(STUDY_ID) studyId: UUID,
         @ValidParticipantId @PathVariable(PARTICIPANT_ID) participantId: String,
         @RequestHeader(RANDOM_DEVICE_ID_HEADER) sourceRandomDeviceId: String,
-        @Valid @RequestBody @Size(max = MAX_UPLOAD_ROWS) data: List<IosNetworkPathEvent>,
+        @RequestBody @Size(max = MAX_UPLOAD_ROWS) data: List<@Valid IosNetworkPathEvent>,
         @RequestHeader(CollectionUploadEvidence.SETTINGS_VERSION_HEADER, required = false) settingsVersion: Int?,
         @RequestHeader(CollectionUploadEvidence.DECISION_SEQ_HEADER, required = false) decisionSeq: Long?,
     ): UploadReceipt =
@@ -623,7 +738,7 @@ public open class StudyV4Controller @Inject constructor() {
         @PathVariable(STUDY_ID) studyId: UUID,
         @ValidParticipantId @PathVariable(PARTICIPANT_ID) participantId: String,
         @RequestHeader(RANDOM_DEVICE_ID_HEADER) sourceRandomDeviceId: String,
-        @Valid @RequestBody @Size(max = MAX_UPLOAD_ROWS) data: List<IosSoundClassificationWindow>,
+        @RequestBody @Size(max = MAX_UPLOAD_ROWS) data: List<@Valid IosSoundClassificationWindow>,
         @RequestHeader(CollectionUploadEvidence.SETTINGS_VERSION_HEADER, required = false) settingsVersion: Int?,
         @RequestHeader(CollectionUploadEvidence.DECISION_SEQ_HEADER, required = false) decisionSeq: Long?,
     ): UploadReceipt =
@@ -639,7 +754,7 @@ public open class StudyV4Controller @Inject constructor() {
         @PathVariable(STUDY_ID) studyId: UUID,
         @ValidParticipantId @PathVariable(PARTICIPANT_ID) participantId: String,
         @RequestHeader(RANDOM_DEVICE_ID_HEADER) sourceRandomDeviceId: String,
-        @Valid @RequestBody @Size(max = MAX_UPLOAD_ROWS) data: List<IosUserIdentificationPrompt>,
+        @RequestBody @Size(max = MAX_UPLOAD_ROWS) data: List<@Valid IosUserIdentificationPrompt>,
         @RequestHeader(CollectionUploadEvidence.SETTINGS_VERSION_HEADER, required = false) settingsVersion: Int?,
         @RequestHeader(CollectionUploadEvidence.DECISION_SEQ_HEADER, required = false) decisionSeq: Long?,
     ): UploadReceipt =

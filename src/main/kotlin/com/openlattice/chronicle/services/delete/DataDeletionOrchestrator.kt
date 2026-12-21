@@ -449,13 +449,7 @@ public open class DataDeletionOrchestrator(
             storageResolver.getPlatformStorage().connection.use { connection ->
                 connection.withTransaction {
                     DeletionStudyFence.exclusive(connection, operation.studyId)
-                    try {
-                        ConsentRecovery.eraseStorage(connection, operation.operationId, claim.leaseToken)
-                    } catch (failure: SQLException) {
-                        // The claim enqueued the erasure. Its required backup can still be pending.
-                        if (failure.sqlState == "CB017") throw ConsentCopyPending()
-                        throw SqlFailures.sanitize(failure)
-                    }
+                    eraseConsentStorage(connection, claim)
                     connection.commit()
                 }
             }
@@ -481,6 +475,16 @@ public open class DataDeletionOrchestrator(
             ChronicleMetrics.dataDeletionOperationDurationSeconds
                 .labels(operation.mode.name, outcome)
                 .observe((System.nanoTime() - startedAt) / 1_000_000_000.0)
+        }
+    }
+
+    private fun eraseConsentStorage(connection: Connection, claim: ClaimedDeletion) {
+        try {
+            ConsentRecovery.eraseStorage(connection, claim.operation.operationId, claim.leaseToken)
+        } catch (failure: SQLException) {
+            // The claim enqueued the erasure. Its required backup can still be pending.
+            if (failure.sqlState == "CB017") throw ConsentCopyPending()
+            throw SqlFailures.sanitize(failure)
         }
     }
 

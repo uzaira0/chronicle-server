@@ -19,12 +19,16 @@ import java.util.UUID
 // Wire contract of POST v4 .../ios/screen-time (chronicle.yaml ScreenTimeUsageEnvelope). The iOS app's
 // generated DTOs mirror these names and enum values; change them only together with the API document.
 
-/** What one DeviceActivity record measures: an app or web domain, or (record schema 2) the phone's or a category's hour. */
+/**
+ * What one DeviceActivity record measures: an app or web domain, or (record schema 2) the phone's or a category's hour,
+ * or the participant's selection of apps, categories and websites at the instant it changed.
+ */
 public enum class ScreenTimeUsageRowKind(private val wireName: String? = null) {
     application,
     webDomain,
     DEVICE_HOUR("deviceHour"),
     CATEGORY_HOUR("categoryHour"),
+    SELECTION("selection"),
     ;
 
     /** The name in JSON and in `ios_screen_time_usage.row_kind`; schema 1 kinds are named as declared. */
@@ -42,9 +46,8 @@ public data class ScreenTimeUsageEnvelope(
     @field:NotNull(message = "Generated-at timestamp is required")
     val generatedAt: OffsetDateTime,
 
-    @field:Valid
     @field:Size(max = 10_000, message = "Screen Time upload exceeds maximum record count")
-    val records: List<ScreenTimeUsageRecord>,
+    val records: List<@Valid ScreenTimeUsageRecord>,
 ) {
     public companion object {
         public const val CAPTURE_SEQUENCE_HEADER: String = "X-Chronicle-Screen-Time-Capture-Sequence"
@@ -122,11 +125,32 @@ public data class ScreenTimeUsageRecord(
     /** Any row (schema 2): DeviceActivityData.Device.Model ("iPhone", "iPad", or another model name). */
     @field:Size(max = 100, message = "Device model exceeds maximum length")
     val deviceModel: String? = null,
+
+    /** selection rows only (schema 2): how many apps the participant selected for reading. */
+    @field:Min(value = 0, message = "Selected app count cannot be negative")
+    val selectedAppCount: Int? = null,
+
+    /** selection rows only: how many categories the participant selected. */
+    @field:Min(value = 0, message = "Selected category count cannot be negative")
+    val selectedCategoryCount: Int? = null,
+
+    /** selection rows only: how many web domains the participant selected. */
+    @field:Min(value = 0, message = "Selected web domain count cannot be negative")
+    val selectedWebDomainCount: Int? = null,
+
+    /** selection rows only: when the selection changed; observationStart and observationEnd equal it. */
+    val selectionChangedAt: OffsetDateTime? = null,
 ) {
+    /** A usage row spans its window; a selection row is the instant of the change, with no duration. */
     @get:JsonIgnore
     @get:AssertTrue(message = "Observation end must be after observation start")
     val isObservationRangeValid: Boolean
-        get() = observationEnd.isAfter(observationStart)
+        get() = if (rowKind == ScreenTimeUsageRowKind.SELECTION) {
+            observationEnd.isEqual(observationStart) && durationSeconds == 0 &&
+                selectionChangedAt?.isEqual(observationStart) == true
+        } else {
+            observationEnd.isAfter(observationStart)
+        }
 
     internal fun requireValidCaptureSequence(): Unit = requireUploadRow(
         if (captureSequenceGeneration == null) captureSequence == null else (captureSequence ?: 0) > 0,
@@ -142,10 +166,10 @@ public data class ScreenTimeUsageRecord(
                 webDomain == null && (!bundleIdentifier.isNullOrBlank() || !appName.isNullOrBlank())
             ScreenTimeUsageRowKind.webDomain ->
                 webDomain != null && appName == null && bundleIdentifier == null
-            ScreenTimeUsageRowKind.DEVICE_HOUR ->
-                webDomain == null && appName == null && bundleIdentifier == null && categoryName == null
             ScreenTimeUsageRowKind.CATEGORY_HOUR ->
                 webDomain == null && appName == null && bundleIdentifier == null && !categoryName.isNullOrBlank()
+            ScreenTimeUsageRowKind.DEVICE_HOUR, ScreenTimeUsageRowKind.SELECTION ->
+                webDomain == null && appName == null && bundleIdentifier == null && categoryName == null
         },
     ) { "Screen Time record $id has labels that contradict its row kind $rowKind" }
 
@@ -169,11 +193,22 @@ public data class ScreenTimeUsageRecord(
             (longestActivityStart == null || longestActivityEnd?.isAfter(longestActivityStart) == true),
     ) { "Screen Time record $id has device-hour values that do not fit its row kind $rowKind" }
 
-    /** Uses a record schema 2 shape: an hour total, or a field record schema 1 does not have. */
+    /** Refuses the row unless only a selection row carries the selection counts and time, and it carries all four. */
+    internal fun requireSelectionValues(): Unit = requireUploadRow(
+        selectionValues().let { values ->
+            if (rowKind == ScreenTimeUsageRowKind.SELECTION) values.all { it != null } else values.all { it == null }
+        },
+    ) { "Screen Time record $id has selection values that do not fit its row kind $rowKind" }
+
+    private fun selectionValues(): List<Any?> =
+        listOf(selectedAppCount, selectedCategoryCount, selectedWebDomainCount, selectionChangedAt)
+
+    /** Uses a record schema 2 shape: an hour total, a selection, or a field record schema 1 does not have. */
     internal fun needsSchemaTwo(): Boolean =
         rowKind == ScreenTimeUsageRowKind.DEVICE_HOUR || rowKind == ScreenTimeUsageRowKind.CATEGORY_HOUR ||
-            listOf(firstPickupAt, longestActivityStart, longestActivityEnd, pickupsWithoutAppCount, screenTimeUpdatedAt, deviceModel)
-                .any { it != null }
+            rowKind == ScreenTimeUsageRowKind.SELECTION ||
+            (listOf(firstPickupAt, longestActivityStart, longestActivityEnd, pickupsWithoutAppCount, screenTimeUpdatedAt, deviceModel) +
+                selectionValues()).any { it != null }
 
     /** Refuses a record schema 2 shape in an envelope that declares an earlier [schemaVersion]. */
     internal fun requireFitsSchema(schemaVersion: Int): Unit = requireUploadRow(schemaVersion >= 2 || !needsSchemaTwo()) {

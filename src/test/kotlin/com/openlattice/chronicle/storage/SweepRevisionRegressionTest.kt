@@ -44,6 +44,7 @@ import org.mockito.kotlin.timeout
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
+import java.sql.PreparedStatement
 import java.time.OffsetDateTime
 import java.util.UUID
 import java.util.concurrent.Executors
@@ -143,7 +144,7 @@ class SweepRevisionRegressionTest {
                 upload.uploadAndroidUsageEvents(study, participant, UUID.randomUUID(), listOf(
                     com.openlattice.chronicle.android.ChronicleUsageEvent(
                         appPackageName = "example.app", interactionType = "Move to Foreground", timestamp = fresh,
-                        timezone = "UTC", user = "", applicationLabel = "Example", clientEventId = UUID.randomUUID(),
+                        timezone = "UTC", applicationLabel = "Example", clientEventId = UUID.randomUUID(),
                         usageIdentityVersion = 2, uncertainReread = false)))
             }
             verify(studies).insertOrUpdateParticipantStats(any())
@@ -211,8 +212,17 @@ class SweepRevisionRegressionTest {
                     "chronicle_usage_events").size <= 128) }
                 finally { c.rollback() }
             }
-        } finally { postgres.createConnection("").use { c -> c.createStatement().use { s -> studies.forEach { s.execute(
-            "DELETE FROM upload_buffer WHERE study_id = '$it'") } } } }
+        } finally {
+            removeBufferedStudies(studies)
+        }
+    }
+
+    private fun removeBufferedStudies(studies: List<UUID>) {
+        postgres.createConnection("").use { c ->
+            c.createStatement().use { statement ->
+                studies.forEach { statement.execute("DELETE FROM upload_buffer WHERE study_id = '$it'") }
+            }
+        }
     }
 
     @Test fun screenTimeUploadMergesEveryCaptureDayIntoOneStatsRow() {
@@ -228,74 +238,6 @@ class SweepRevisionRegressionTest {
                 assertTrue(r.next()); assertEquals(100, r.getInt(1)); assertFalse("One stats row per participant", r.next())
             }
         } }
-    }
-
-    @Test fun notificationEnqueuePassesAQueuedFinalizerInGlobalTableOrder() {
-        val study = seed(); val executor = Executors.newFixedThreadPool(2)
-        pool("revision-notifier-$study").use { p ->
-            val storage = resolver(p)
-            val ids = mock<com.openlattice.chronicle.ids.HazelcastIdGenerationService>()
-            whenever(ids.getNextId()).thenAnswer { UUID.randomUUID() }
-            val jobs = com.openlattice.chronicle.services.jobs.JobService(ids, storage, mock())
-            val service = com.openlattice.chronicle.services.notifications.NotificationService(storage, mock(), mock(), mock(), mock(), jobs, ids,
-                mock(), mock())
-            try {
-                notifyPastQueuedFinalizer(executor, p, service, study)
-            } finally { jobs.shutdown(); executor.shutdownNow() }
-        }
-    }
-
-    private fun notifyPastQueuedFinalizer(
-        executor: java.util.concurrent.ExecutorService,
-        p: HikariDataSource,
-        service: com.openlattice.chronicle.services.notifications.NotificationService,
-        study: UUID,
-    ) {
-        postgres.createConnection("").use { blocker ->
-            blocker.autoCommit = false
-            blocker.createStatement().use { it.execute("LOCK TABLE notifications IN SHARE ROW EXCLUSIVE MODE") }
-            val notification = executor.submit { sendSmsNotification(p, service, study) }
-            try {
-                awaitBlocked("revision-notifier-$study")
-                val finalizer = executor.submit { lockInDeletionTableOrder(study) }
-                awaitBlocked("revision-finalizer-$study")
-                blocker.commit()
-                notification.get(5, TimeUnit.SECONDS); finalizer.get(5, TimeUnit.SECONDS)
-            } finally { blocker.rollback() }
-        }
-    }
-
-    private fun sendSmsNotification(
-        p: HikariDataSource,
-        service: com.openlattice.chronicle.services.notifications.NotificationService,
-        study: UUID,
-    ) {
-        p.connection.use { c ->
-            c.autoCommit = false
-            try {
-                service.sendResearcherNotifications(c, study, listOf(
-                    com.openlattice.chronicle.services.notifications.ResearcherNotification(
-                        emptySet(), setOf("+12025550101"),
-                        com.openlattice.chronicle.notifications.NotificationType.PASSIVE_DATA_COLLECTION_COMPLIANCE,
-                        java.util.EnumSet.of(com.openlattice.chronicle.notifications.DeliveryType.SMS), "Status", "Body")), false,
-                    com.openlattice.chronicle.authorization.Principal(com.openlattice.chronicle.authorization.PrincipalType.USER,
-                        "revision"))
-                c.commit()
-            } finally { c.rollback() }
-        }
-    }
-
-    private fun lockInDeletionTableOrder(study: UUID) {
-        postgres.createConnection("").use { c ->
-            c.autoCommit = false
-            c.createStatement().use { it.execute("SET application_name = 'revision-finalizer-$study'")
-                it.execute("SET statement_timeout = '3s'")
-                listOf("jobs", "notifications").sortedWith(DeletionTableLockOrder.comparator).forEach { table ->
-                    it.execute("LOCK TABLE $table IN SHARE ROW EXCLUSIVE MODE")
-                }
-            }
-            c.commit()
-        }
     }
 
     @Test fun statsInvalidationOccursOnceAfterTheOwnerCommits() {
@@ -337,8 +279,16 @@ class SweepRevisionRegressionTest {
         postgres.createConnection("").use { c -> c.prepareStatement(
             "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE application_name = ? AND wait_event_type = 'Lock')").use { s ->
             s.setString(1, name)
-            while (System.nanoTime() < deadline) { s.executeQuery().use { r -> r.next(); if (r.getBoolean(1)) return }; Thread.sleep(10) }
+            awaitLock(s, deadline)
         } }
+    }
+
+    private fun awaitLock(statement: PreparedStatement, deadline: Long) {
+        while (System.nanoTime() < deadline) {
+            val blocked = statement.executeQuery().use { it.next() && it.getBoolean(1) }
+            if (blocked) return
+            Thread.sleep(10)
+        }
         fail("Expected queued eraser")
     }
 }

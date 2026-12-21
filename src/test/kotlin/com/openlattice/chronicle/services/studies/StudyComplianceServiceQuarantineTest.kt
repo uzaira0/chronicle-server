@@ -7,7 +7,6 @@ import com.openlattice.chronicle.collection.AndroidSourceSetting
 import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.hazelcast.core.HazelcastInstance
 import com.hazelcast.map.IMap
-import com.hazelcast.query.Predicate
 import com.openlattice.chronicle.auditing.AuditingManager
 import com.openlattice.chronicle.hazelcast.HazelcastMap
 import com.openlattice.chronicle.mapstores.stats.mergeParticipantStats
@@ -378,7 +377,14 @@ class StudyComplianceServiceQuarantineTest {
         )
 
     private fun stubStudyQuery(study: Study) {
-        whenever(studies.values(any<Predicate<UUID, Study>>())).thenReturn(listOf(study))
+        whenever(studies.getAll(any<Set<UUID>>())).thenReturn(mapOf(study.id to study))
+        // The all-study scan reads every study id from the database, then the map by key.
+        val ids = mock<PreparedStatement>()
+        val idRows = mock<ResultSet>()
+        whenever(connection.prepareStatement(StudyService.LOAD_STUDY_IDS)).thenReturn(ids)
+        whenever(ids.executeQuery()).thenReturn(idRows)
+        whenever(idRows.next()).thenReturn(true, false)
+        whenever(idRows.getObject("study_id", UUID::class.java)).thenReturn(study.id)
         whenever(studies.values).thenReturn(mutableListOf(study))
     }
 

@@ -31,7 +31,6 @@ import com.openlattice.chronicle.storage.PostgresColumns.Companion.SCREEN_TIME_D
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.SCREEN_TIME_OBSERVATION_END
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.SCREEN_TIME_WEB_DOMAIN
 import com.openlattice.chronicle.storage.ScreenTimeUsageCaptures
-import com.openlattice.chronicle.storage.PostgresColumns
 import com.openlattice.chronicle.storage.ChroniclePostgresTables.Companion.FILTERED_APPS
 import com.openlattice.chronicle.storage.ChroniclePostgresTables.Companion.QUESTIONNAIRES
 import com.openlattice.chronicle.storage.ChroniclePostgresTables.Companion.QUESTIONNAIRE_SUBMISSIONS

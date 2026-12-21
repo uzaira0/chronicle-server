@@ -17,6 +17,10 @@ import com.openlattice.chronicle.services.participantaccess.EnrollmentAccessCode
 import com.openlattice.chronicle.services.participantaccess.EnrollmentAttemptBinding
 import com.openlattice.chronicle.services.participantaccess.ParticipantFormAccessService
 import com.openlattice.chronicle.services.studies.StudyService
+import com.openlattice.chronicle.collection.IosSourceSetting
+import com.openlattice.chronicle.study.CollectionModeSetting
+import com.openlattice.chronicle.study.CollectionPreset
+import com.openlattice.chronicle.study.SilenceFormSetting
 import com.openlattice.chronicle.study.EnrollmentManifest
 import com.openlattice.chronicle.study.Study
 import com.openlattice.chronicle.study.StudyParticipantPolicy
@@ -116,6 +120,38 @@ class EnrollmentManifestServiceTest {
         assertEquals(issuedAt, preview.manifest.issuedAt)
         assertEquals(expiresAt, preview.manifest.expiresAt)
         assertTrue(preview.manifestDigest.matches(Regex("^[0-9a-f]{64}$")))
+    }
+
+    @Test
+    fun enrollmentBindsOriginalChronicleAndSilenceHoursForBothPlatforms() {
+        val required = setOf(AndroidCollectionSource.USAGE_EVENTS, AndroidCollectionSource.USER_IDENTIFICATION)
+        val settings = collectionSettings.copy(
+            android = AndroidCollectionSection(AndroidCollectionSource.activeSources.associateWith {
+                AndroidSourceSetting(enabled = it in required, required = it in required)
+            }),
+            ios = IosCollectionSection(IosCollectionSource.activeSources.associateWith { IosSourceSetting(enabled = false) }),
+        )
+        val service = serviceWithStudy(settings)
+        val old = service.getPreview(studyId, participantId, accessCode, CollectionPlatform.android)
+        assertFalse(old.manifest.collectionSettings.originalChronicle)
+        assertEquals(null, old.manifest.collectionSettings.silentAfterHours)
+        val base = study(settings)
+        val original = Study(
+            studyId = studyId, title = base.title, description = base.description, contact = base.contact, modules = base.modules,
+            settings = StudySettings(base.settings + mapOf(
+                StudySettingType.CollectionMode to CollectionModeSetting(CollectionPreset.ORIGINAL_CHRONICLE),
+                StudySettingType.SilenceForm to SilenceFormSetting(silentAfterHours = 12),
+            )),
+        )
+        Mockito.`when`(studyService.getStudy(studyId)).thenReturn(original)
+        for (platform in listOf(CollectionPlatform.android, CollectionPlatform.ios)) {
+            val preview = service.getPreview(studyId, participantId, accessCode, platform)
+            val projected = preview.manifest.collectionSettings
+            assertEquals(settings.effectiveSources(platform), projected.sources)
+            assertTrue(projected.originalChronicle)
+            assertEquals(12, projected.silentAfterHours)
+        }
+        assertEquals(EnrollmentAuthorization.STUDY_CHANGED, authorize(service, old.manifestDigest))
     }
 
     // An iPhone reviews the iOS projection and its enrollment binds the iOS decisions; the Android manifest's digest
@@ -417,6 +453,26 @@ class EnrollmentManifestServiceTest {
         verify(accessService, never()).authorizeEnrollmentAttempt(
             eq(accessCode), eq(studyId), eq(participantId), any(), any(),
         )
+    }
+
+    // The phone used to learn the result only at its next five-second retry after a 503 (19 Dec: 10-15 s per enrollment).
+    @Test
+    fun `enrollment answers once the consent copy is durable instead of returning 503`() {
+        serviceWithStudy(collectionSettings)
+        var calls = 0
+        Mockito.`when`(accessService.authorizeEnrollmentAttempt(eq(accessCode), eq(studyId), eq(participantId), any(), any()))
+            .thenAnswer { invocation ->
+                if (++calls < 3) throw com.openlattice.chronicle.storage.ConsentCopyPending()
+                invocation.getArgument<(Connection, EnrollmentAccessCodeScope) -> Boolean>(4)(Mockito.mock(Connection::class.java), scope)
+            }
+        val pauses = mutableListOf<java.time.Duration>()
+        val service = EnrollmentManifestService(studyService, accessService, "https://research.example.org",
+            com.openlattice.chronicle.storage.ConsentCopyWait(pause = { pauses += it })) { _, _ -> study(collectionSettings) }
+        val digest = service.getPreview(studyId, participantId, accessCode, CollectionPlatform.android).manifestDigest
+
+        assertEquals(EnrollmentAuthorization.AUTHORIZED, authorize(service, digest))
+        assertEquals(3, calls)
+        assertEquals(listOf(java.time.Duration.ofMillis(200), java.time.Duration.ofMillis(200)), pauses)
     }
 
     private fun serviceWithStudy(settings: CollectionSettings, collectionEnabled: Boolean = true): EnrollmentManifestService {

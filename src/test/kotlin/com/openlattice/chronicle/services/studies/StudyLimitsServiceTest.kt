@@ -97,6 +97,7 @@ class StudyLimitsServiceTest {
     fun testSetStudyLimitsWritesThroughTheTransaction() {
         val studyId = UUID.randomUUID()
         val limits = StudyLimits(studyDuration = StudyDuration(days = 200))
+        `when`(mockRs.next()).thenReturn(true, false) // The study exists when locked before the limits write.
 
         com.openlattice.chronicle.storage.PinnedPlatformConnection.committing(mockHds, mockConnection) {
             service.setStudyLimits(mockConnection, studyId, limits)
@@ -113,6 +114,7 @@ class StudyLimitsServiceTest {
         val limits = StudyLimits(
             studyDuration = StudyDuration(years = 5, months = 6),
         )
+        `when`(mockRs.next()).thenReturn(true, false)
 
         com.openlattice.chronicle.storage.PinnedPlatformConnection.committing(mockHds, mockConnection) {
             service.setStudyLimits(mockConnection, studyId, limits)

@@ -24,11 +24,11 @@ internal fun productionLoggingConfiguration(document: Document): DefaultConfigur
 }
 
 class StructuredLoggingConfigurationTest {
+    private val document: Document = requireNotNull(javaClass.classLoader.getResourceAsStream("log4j2.xml"))
+        .use { DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(it) }
 
-    @Test
-    fun `self-host JSON console envelope is valid and carries only explicit context fields`() {
-        val resource = requireNotNull(javaClass.classLoader.getResourceAsStream("log4j2.xml"))
-        val document = resource.use { DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(it) }
+    /** One line as the self-host JSON console writes it. */
+    private fun render(context: Map<String, String>, thrown: Throwable?, message: String = "fixture"): String {
         val consoles = document.getElementsByTagName("Console")
         val jsonConsole = (0 until consoles.length)
             .map { consoles.item(it) }
@@ -38,22 +38,55 @@ class StructuredLoggingConfigurationTest {
             .map { layouts.item(it) }
             .first { it.nodeName == "PatternLayout" }
             .attributes.getNamedItem("pattern").nodeValue
-
-        val context = SortedArrayStringMap().apply {
-            putValue("requestId", "request-safe-1")
-            putValue("httpMethod", "POST")
-            putValue("httpPath", "/chronicle/v3/study/{id}")
-        }
         val event = Log4jLogEvent.newBuilder()
             .setLoggerName("chronicle.fixture")
             .setLevel(Level.ERROR)
-            .setMessage(SimpleMessage("quoted=\"value\"\nsecond-line"))
-            .setContextData(context)
-            .setThrown(IllegalStateException("private exception message"))
+            .setMessage(SimpleMessage(message))
+            .setContextData(SortedArrayStringMap().apply { context.forEach { (name, value) -> putValue(name, value) } })
+            .setThrown(thrown)
             .build()
         val configuration = productionLoggingConfiguration(document)
-        val rendered = PatternLayout.newBuilder().withConfiguration(configuration)
+        return PatternLayout.newBuilder().withConfiguration(configuration)
             .withPattern(configuration.strSubstitutor.replace(pattern)).build().toSerializable(event)
+    }
+
+    @Test
+    fun `a refused request line carries its status, error id and exception class as fields`() {
+        // What ExceptionLogging.withErrorFields puts in the thread context around its line.
+        val refused = ObjectMapper().readTree(render(mapOf(
+            "httpStatus" to "400",
+            "errorId" to "error-safe-1",
+            "errorClass" to "org.springframework.http.converter.HttpMessageNotReadableException",
+            "errorCause" to "com.fasterxml.jackson.databind.exc.UnrecognizedPropertyException",
+        ), thrown = null))
+        assertEquals("400", refused["status"].asText())
+        assertEquals("error-safe-1", refused["error_id"].asText())
+        assertEquals("org.springframework.http.converter.HttpMessageNotReadableException", refused["error_class"].asText())
+        assertEquals("com.fasterxml.jackson.databind.exc.UnrecognizedPropertyException", refused["error_cause"].asText())
+        assertEquals("", refused["error_stack"].asText())
+
+        // A line that only passes an exception to the logger names that exception's class, not where it was thrown.
+        val thrown = ObjectMapper().readTree(render(emptyMap(), IllegalStateException("private exception message")))
+        assertEquals("java.lang.IllegalStateException", thrown["error_class"].asText())
+        assertEquals("", thrown["status"].asText())
+        assertEquals("", thrown["error_id"].asText())
+
+        // Both: the handler's class wins and the two are never run together.
+        val both = ObjectMapper().readTree(render(mapOf("errorClass" to "java.io.IOException"), IllegalStateException("x")))
+        assertEquals("java.io.IOException", both["error_class"].asText())
+
+        val quiet = ObjectMapper().readTree(render(emptyMap(), thrown = null))
+        for (field in listOf("status", "error_id", "error_class", "error_cause", "error_stack")) {
+            assertEquals(field, "", quiet[field].asText())
+        }
+    }
+
+    @Test
+    fun `self-host JSON console envelope is valid and carries only explicit context fields`() {
+        val rendered = render(
+            mapOf("requestId" to "request-safe-1", "httpMethod" to "POST", "httpPath" to "/chronicle/v3/study/{id}"),
+            IllegalStateException("private exception message"), message = "quoted=\"value\"\nsecond-line",
+        )
         val json = ObjectMapper().readTree(rendered)
 
         assertEquals("backend", json["service"].asText())

@@ -19,7 +19,7 @@ import org.springframework.core.PriorityOrdered
  *   - Database user/password in all HikariCP Properties (postgres + datasources)
  *   - Hazelcast server/client passwords
  *
- * JWT, SMTP, Twilio, and other secrets are overlaid in [ChronicleConfigurationPod] because
+ * JWT, SMTP and other secrets are overlaid in [ChronicleConfigurationPod] because
  * those configuration beans are loaded later in the Spring lifecycle.
  */
 /**

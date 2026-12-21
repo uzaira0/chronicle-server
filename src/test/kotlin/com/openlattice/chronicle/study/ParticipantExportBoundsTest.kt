@@ -43,6 +43,21 @@ import java.util.UUID
 import org.junit.Assert
 import org.junit.Test
 
+/** Download columns of 19 Dec 2026 that only the PG19 layout stores; the V17 download names them and leaves them empty. */
+private val PG19_ONLY_COLUMNS: Map<ParticipantDataType, Set<String>> = mapOf(
+    ParticipantDataType.AndroidBattery to setOf("trigger"),
+    ParticipantDataType.AndroidChronicleDiagnostics to setOf("exit_reason", "app_version_before", "app_version_after",
+        "read_window_start", "read_window_end", "rows_returned", "standby_bucket", "background_restricted", "prompt_id",
+        "prompt_outcome"),
+    ParticipantDataType.AndroidConnectionStatus to setOf("random_device_id", "airplane_mode"),
+    ParticipantDataType.AndroidSettingsHistory to setOf("random_device_id", "trigger", "configuration_changes",
+        "screen_timeout_millis", "stay_awake_while_charging", "auto_time", "auto_time_zone", "screen_lock_set",
+        "chronicle_battery_optimized", "data_saver_enabled", "home_screen_app", "screen_width_pixels",
+        "screen_height_pixels", "screen_density_dpi", "screen_xdpi", "screen_ydpi", "display_rotation"),
+    ParticipantDataType.IosScreenTime to setOf("selected_app_count", "selected_category_count",
+        "selected_web_domain_count", "selection_changed_at"),
+)
+
 /** Participant downloads select rows by their own instant: independently optional, half-open bounds over GET and browser POST. */
 class ParticipantExportBoundsTest : ChronicleServerTests() {
     private val chronicleClient: ChronicleClient = clientUser1
@@ -59,7 +74,7 @@ class ParticipantExportBoundsTest : ChronicleServerTests() {
         prepareUsageFixture(chronicleClient, study)
         val (participant, _) = uploadedExportParticipant(study, listOf(OffsetDateTime.parse("2026-09-06T01:00:00-03:00")))
         val required = setOf("event_timestamp", "timezone", "app_package_name", "interaction_type",
-            "application_label", "study_id", "participant_id", "username",
+            "application_label", "study_id", "participant_id",
             "client_event_id", "random_device_id", "uncertain_reread")
         val identity = mutableMapOf<String, Pair<String?, String?>>()
         val missing = listOf("csv", "json").associateWith { format ->
@@ -206,10 +221,18 @@ class ParticipantExportBoundsTest : ChronicleServerTests() {
         val study = chronicleClient.studyApi.createStudy(Study(title = "Export tables", contact = "test@example.org"))
         val participant = TestDataFactory.participant()
         chronicleClient.studyApi.registerParticipant(study, participant)
-        val exports = ParticipantDataType.entries.associateWith { DataDownloadService.exportRows(it) }
+        // The V17 layout has no tables for the PG19-only types, and the combined, Original Chronicle and server-made
+        // files are built from other tables' rows rather than read from one table of their own.
+        val built = setOf(ParticipantDataType.AndroidCombinedUsage, ParticipantDataType.AndroidOriginalChronicleUsage,
+            ParticipantDataType.StudyDates, ParticipantDataType.EnrolledDevices, ParticipantDataType.DeviceSharing,
+            ParticipantDataType.ServerAvailability)
+        val exports = ParticipantDataType.entries.filterNot { it in built }.associateWith { DataDownloadService.exportRows(it) }
+            .filterValues { it.table.name !in DataDownloadService.PG19_ONLY_TABLES }
         val byTable = exports.entries.groupBy { it.value.table.name }
         Assert.assertEquals(emptyMap<String, List<ParticipantDataType>>(), byTable.filterValues { it.size != 1 }
             .mapValues { (_, entries) -> entries.map { it.key } })
+        val missing = sortedMapOf<String, Set<String>>()
+        val unexpected = sortedMapOf<String, Set<String>>()
         hds.connection.use { connection ->
             for ((type, export) in exports) {
                 val table = export.table.name
@@ -223,7 +246,11 @@ class ParticipantExportBoundsTest : ChronicleServerTests() {
                         ScreenTimeUsageCaptures.CAPTURE_SEQUENCE_GENERATION_COLUMN,
                         ScreenTimeUsageCaptures.CAPTURE_SEQUENCE_COLUMN,
                     )
-                    ParticipantDataType.AndroidUsageEvents -> setOf("usage_identity_version")
+                    // V17 usage rows still carry the user label and activity class; App Usage shows neither.
+                    ParticipantDataType.AndroidAppUsage -> setOf("usage_identity_version", "username", "activity_class")
+                    // V17 availability rows still carry the screen fields, which moved to Settings History.
+                    ParticipantDataType.AndroidSensorAvailability -> setOf("screen_width_pixels", "screen_height_pixels",
+                        "screen_density_dpi", "display_rotation", "screen_xdpi", "screen_ydpi")
                     else -> emptySet()
                 }
                 // A stored-row definition an export names lists every stored column it does not keep for storage
@@ -238,11 +265,17 @@ class ParticipantExportBoundsTest : ChronicleServerTests() {
                 val response = downloadParticipantData(study, request)
                 Assert.assertEquals(type.name, 200, response.statusCode())
                 val header = response.body().lineSequence().first().split(',').toSet()
-                Assert.assertEquals("Missing $table columns in $type", storageOnly, expected - header)
+                (expected - header - storageOnly).takeIf { it.isNotEmpty() }?.let { missing["$type"] = it }
+                // Columns a download names beyond its V17 table: calculated ones, and fields of 19 Dec 2026 that only
+                // the PG19 layout stores, which the V17 download leaves empty.
                 val calculated = if (type == ParticipantDataType.AppUsageSurvey) setOf("answer_lag_seconds") else emptySet()
-                Assert.assertEquals("Unexpected columns in $type", calculated, header - expected)
+                (header - expected - calculated - PG19_ONLY_COLUMNS[type].orEmpty()).takeIf { it.isNotEmpty() }
+                    ?.let { unexpected["$type"] = it }
+                (PG19_ONLY_COLUMNS[type].orEmpty() - header).takeIf { it.isNotEmpty() }?.let { missing["$type"] = it }
             }
         }
+        Assert.assertEquals("Stored columns missing from the downloads", emptyMap<String, Set<String>>(), missing)
+        Assert.assertEquals("Download columns that are neither stored nor PG19-only", emptyMap<String, Set<String>>(), unexpected)
     }
 
     @Test
@@ -306,7 +339,7 @@ class ParticipantExportBoundsTest : ChronicleServerTests() {
 
     private data class ExportBoundsCase(
         val scope: List<String>, val start: OffsetDateTime?, val end: OffsetDateTime?, val format: String, val method: String,
-        val dataType: ParticipantDataType = ParticipantDataType.AndroidUsageEvents,
+        val dataType: ParticipantDataType = ParticipantDataType.AndroidAppUsage,
         val schemaVersion: Int? = null,
     )
 

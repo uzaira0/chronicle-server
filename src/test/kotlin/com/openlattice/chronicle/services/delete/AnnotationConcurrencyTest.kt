@@ -58,29 +58,26 @@ class AnnotationConcurrencyTest : ServerSweepTestFixture() {
             try {
                 val service = studyService(resolver(hds))
                 service.updateParticipantAnnotations(study, "strict-patch", annotations(
-                    StudySnapshotRepository.PARTICIPANT_NOTES_KEY to "retained",
                     StudySnapshotRepository.PARTICIPANT_TAGS_KEY to listOf("retained")))
                 val mvc = MockMvcBuilders.standaloneSetup(annotationController(resolver(hds), Mockito.mock(AuditService::class.java)))
                     .setMessageConverters(MappingJackson2HttpMessageConverter(mapper)).build()
                 mvc.perform(patch("${StudyApi.BASE}/$study/participant/strict-patch/annotations").contextPath(StudyApi.SERVICE)
-                    .contentType(MediaType.APPLICATION_JSON).content("""{"participantNotes":42}"""))
+                    .contentType(MediaType.APPLICATION_JSON).content("""{"participantTags":42}"""))
                     .andExpect(status().isBadRequest)
-                assertParticipantAnnotations(hds, study, "retained", listOf("retained"))
-                for (value in listOf("42", "42.5", "true", "[]", "{}")) {
-                    assertThrows(JsonMappingException::class.java) {
-                        val patch = mapper.readValue("""{"participantNotes":$value}""",
-                            ParticipantAnnotationsUpdate::class.java)
-                        service.updateParticipantAnnotations(study, "strict-patch", patch)
-                    }
-                    assertParticipantAnnotations(hds, study, "retained", listOf("retained"))
+                assertParticipantAnnotations(hds, study, listOf("retained"))
+                // The notes field is gone: a request still sending it is refused before any write.
+                assertThrows(JsonMappingException::class.java) {
+                    val patch = mapper.readValue("""{"participantNotes":"old"}""", ParticipantAnnotationsUpdate::class.java)
+                    service.updateParticipantAnnotations(study, "strict-patch", patch)
                 }
+                assertParticipantAnnotations(hds, study, listOf("retained"))
                 for (value in listOf("42", "42.5", "true", "\"urgent\"", "{}", "[42]", "[true]", "[null]")) {
                     assertThrows(JsonMappingException::class.java) {
                         val patch = mapper.readValue("""{"participantTags":$value}""",
                             ParticipantAnnotationsUpdate::class.java)
                         service.updateParticipantAnnotations(study, "strict-patch", patch)
                     }
-                    assertParticipantAnnotations(hds, study, "retained", listOf("retained"))
+                    assertParticipantAnnotations(hds, study, listOf("retained"))
                 }
             } finally { TestSecurityUtils.clearSecurityContext() }
         }
@@ -94,8 +91,7 @@ class AnnotationConcurrencyTest : ServerSweepTestFixture() {
             try {
                 val storage = resolver(hds)
                 studyService(storage).updateParticipantAnnotations(studyId, participantId, annotations(
-                    StudySnapshotRepository.PARTICIPANT_NOTES_KEY to "<b>n\u00f6te</b>",
-                    StudySnapshotRepository.PARTICIPANT_TAGS_KEY to listOf("a", "b")))
+                    StudySnapshotRepository.PARTICIPANT_TAGS_KEY to listOf("<b>n\u00f6te</b>", "b")))
                 val snapshot = lockedAnnotations(hds, studyId, participantId)
                 val (audit, recorded) = recordingAuditService()
                 fun mvc(authorization: StudyAuthorizationService) = MockMvcBuilders
@@ -114,7 +110,7 @@ class AnnotationConcurrencyTest : ServerSweepTestFixture() {
                 assertEquals("ParticipantAnnotations", entry.description)
                 assertEquals(studyId, entry.study)
                 assertTrue(entry.success && entry.accessedPHI)
-                assertEquals(listOf("participantId", "participantNotes", "participantTags"), entry.data["phiFields"])
+                assertEquals(listOf("participantId", "participantTags"), entry.data["phiFields"])
                 assertEquals(AuditService.participantReference(participantId), entry.data["participantId"])
 
                 val revision = allowed.perform(head(path).contextPath(StudyApi.SERVICE)).andReturn().response
@@ -166,15 +162,18 @@ class AnnotationConcurrencyTest : ServerSweepTestFixture() {
             val response = MockHttpServletResponse()
             filter.doFilter(request, response, FilterChain { _, _ ->
                 controller.updateParticipantAnnotations(studyId, participantId,
-                    annotations(StudySnapshotRepository.PARTICIPANT_NOTES_KEY to "saved through filter"),
+                    annotations(StudySnapshotRepository.PARTICIPANT_TAGS_KEY to listOf("saved through filter")),
                     requireNotNull(request.getHeader(EditRevisionApi.IF_MATCH)))
             })
             assertEquals(200, response.status)
         }
         postgres.createConnection("").use { connection ->
-            connection.prepareStatement("SELECT participant_notes FROM study_participants WHERE study_id = ?").use {
+            connection.prepareStatement("SELECT participant_tags FROM study_participants WHERE study_id = ?").use {
                 it.setObject(1, studyId)
-                it.executeQuery().use { rows -> assertTrue(rows.next()); assertEquals("saved through filter", rows.getString(1)) }
+                it.executeQuery().use { rows ->
+                    assertTrue(rows.next())
+                    assertEquals(listOf("saved through filter"), (rows.getArray(1).array as Array<*>).toList())
+                }
             }
         }
     }
@@ -186,23 +185,19 @@ class AnnotationConcurrencyTest : ServerSweepTestFixture() {
             TestSecurityUtils.setupSecurityContext()
             try {
                 val service = studyService(resolver(hds))
-                val notesKey = StudySnapshotRepository.PARTICIPANT_NOTES_KEY
                 val tagsKey = StudySnapshotRepository.PARTICIPANT_TAGS_KEY
-                fun assertAnnotations(notes: String?, tags: List<String>) = assertParticipantAnnotations(hds, studyId, notes, tags)
-                service.updateParticipantAnnotations(studyId, participantId, annotations(notesKey to "original", tagsKey to listOf("tag")))
-                service.updateParticipantAnnotations(studyId, participantId, annotations(notesKey to "edited"))
-                assertAnnotations("edited", listOf("tag"))
+                fun assertAnnotations(tags: List<String>) = assertParticipantAnnotations(hds, studyId, tags)
+                service.updateParticipantAnnotations(studyId, participantId, annotations(tagsKey to listOf("tag")))
+                assertAnnotations(listOf("tag"))
                 service.updateParticipantAnnotations(studyId, participantId, annotations(tagsKey to listOf("new")))
-                assertAnnotations("edited", listOf("new"))
+                assertAnnotations(listOf("new"))
                 service.updateParticipantAnnotations(studyId, participantId, ParticipantAnnotationsUpdate())
-                assertAnnotations("edited", listOf("new"))
-                service.updateParticipantAnnotations(studyId, participantId, annotations(notesKey to null))
-                assertAnnotations(null, listOf("new"))
+                assertAnnotations(listOf("new"))
                 service.updateParticipantAnnotations(studyId, participantId, annotations(tagsKey to emptyList<String>()))
-                assertAnnotations(null, emptyList())
-                service.updateParticipantAnnotations(studyId, participantId, annotations(notesKey to "retained", tagsKey to listOf("tag")))
+                assertAnnotations(emptyList())
+                service.updateParticipantAnnotations(studyId, participantId, annotations(tagsKey to listOf("tag")))
                 service.updateParticipantAnnotations(studyId, participantId, annotations(tagsKey to null))
-                assertAnnotations("retained", emptyList())
+                assertAnnotations(emptyList())
             } finally { TestSecurityUtils.clearSecurityContext() }
         }
     }

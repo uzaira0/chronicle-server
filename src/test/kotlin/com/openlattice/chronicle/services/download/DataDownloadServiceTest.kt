@@ -93,9 +93,9 @@ class DataDownloadServiceTest {
             ParticipantDataType.AndroidSleepSegments to "sleep_events",
             ParticipantDataType.AndroidActivityRecognition to "activity_recognition_events",
             ParticipantDataType.AndroidHealthConnect to "health_metrics",
-            ParticipantDataType.AndroidConnectivity to "connectivity_state_events",
+            ParticipantDataType.AndroidConnectionStatus to "connectivity_state_events",
             ParticipantDataType.AndroidAppNetworkUsage to "app_network_usage",
-            ParticipantDataType.AndroidDeviceSettings to "device_settings",
+            ParticipantDataType.AndroidSettingsHistory to "device_settings",
         )
 
         expectedTables.forEach { (dataType, table) ->

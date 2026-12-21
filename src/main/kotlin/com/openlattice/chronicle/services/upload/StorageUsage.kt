@@ -30,10 +30,10 @@ internal fun StorageIngest.usageEvents(events: List<ChronicleUsageEvent>, sent: 
                 provenance ?: if (event.timezone.isEmpty()) "unknown" else "reported_at_read")
             fields["usage_identity_version"] = event.usageIdentityVersion
             fields["is_uncertain_reread"] = event.uncertainReread
+            fields["standby_bucket"] = event.standbyBucket
             fields["app_package_name"] = event.appPackageName.postgresText()
-            fields["activity_class"] = event.activityClass?.postgresText()
+            fields["service_class"] = event.serviceClass?.postgresText()
             fields["application_label"] = event.applicationLabel.postgresText()
-            fields["username"] = event.user.postgresText()
             fields["timezone"] = event.timezone
             fields["interaction_type"] = event.interactionType.postgresText()
         }

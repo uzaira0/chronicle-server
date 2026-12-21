@@ -3,18 +3,17 @@ package com.openlattice.chronicle.pods
 import com.hazelcast.core.HazelcastInstance
 import com.openlattice.chronicle.auditing.AuditingManager
 import com.openlattice.chronicle.authorization.AuthorizationManager
-import com.openlattice.chronicle.configuration.TwilioConfiguration
 import com.openlattice.chronicle.ids.HazelcastIdGenerationService
 import com.openlattice.chronicle.mapstores.stats.HazelcastParticipantStatsCache
 import com.openlattice.chronicle.mapstores.stats.ParticipantStatsCache
 import com.openlattice.chronicle.services.ScheduledTasksManager
+import com.openlattice.chronicle.services.ServerAvailabilityRecorder
 import com.openlattice.chronicle.services.candidates.CandidateService
 import com.openlattice.chronicle.services.delete.DataDeletionOrchestrator
 import com.openlattice.chronicle.services.studies.ParticipantProcessingService
 import com.openlattice.chronicle.services.enrollment.EnrollmentManager
 import com.openlattice.chronicle.services.enrollment.EnrollmentService
 import com.openlattice.chronicle.services.jobs.JobService
-import com.openlattice.chronicle.services.notifications.NotificationService
 import com.openlattice.chronicle.services.studies.ParticipantCollectionAcknowledgmentService
 import com.openlattice.chronicle.services.studies.StudyDeletionScheduler
 import com.openlattice.chronicle.services.studies.StudyLifecycleService
@@ -26,8 +25,6 @@ import com.openlattice.chronicle.services.studies.StudySettingsNotificationServi
 import com.openlattice.chronicle.services.surveys.SurveysManager
 import com.openlattice.chronicle.services.surveys.SurveysService
 import com.openlattice.chronicle.services.timeusediary.TimeUseDiaryService
-import com.openlattice.chronicle.services.twilio.TwilioService
-import com.openlattice.chronicle.services.twilio.TwilioWebhookSignatureVerifier
 import com.openlattice.chronicle.configuration.ChronicleConfiguration
 import com.openlattice.chronicle.services.webhooks.WebhookService
 import com.openlattice.chronicle.storage.StorageResolver
@@ -52,6 +49,9 @@ public open class StudyServicesPod(
             storageResolver
         )
     }
+
+    @Bean
+    public fun serverAvailabilityRecorder(): ServerAvailabilityRecorder = ServerAvailabilityRecorder(storageResolver)
 
     @Bean
     public fun participantStatsCache(): ParticipantStatsCache =
@@ -184,45 +184,6 @@ public open class StudyServicesPod(
             idGenerationService,
             storageResolver,
             auditingManager
-        )
-    }
-
-    @Bean
-    public fun twilioService(
-        twilioConfiguration: TwilioConfiguration,
-        studyService: StudyService,
-    ): TwilioService {
-        return TwilioService(
-            twilioConfiguration,
-            studyService,
-        )
-    }
-
-    @Bean
-    public fun twilioWebhookSignatureVerifier(
-        twilioConfiguration: TwilioConfiguration,
-    ): TwilioWebhookSignatureVerifier {
-        return TwilioWebhookSignatureVerifier(twilioConfiguration)
-    }
-
-    @Bean
-    public fun notificationService(
-        enrollmentManager: EnrollmentManager,
-        candidateService: CandidateService,
-        studyService: StudyService,
-        jobService: JobService,
-        twilioService: TwilioService,
-    ): NotificationService {
-        return NotificationService(
-            storageResolver,
-            authorizationService,
-            enrollmentManager,
-            candidateService,
-            studyService,
-            jobService,
-            idGenerationService,
-            twilioService,
-            auditingManager,
         )
     }
 

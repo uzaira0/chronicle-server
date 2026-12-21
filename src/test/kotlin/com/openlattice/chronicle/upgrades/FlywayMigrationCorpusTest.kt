@@ -33,6 +33,7 @@ import com.openlattice.chronicle.authorization.AuthorizationManager
 import com.openlattice.chronicle.authorization.Principal
 import com.openlattice.chronicle.authorization.PrincipalType
 import com.openlattice.chronicle.collection.AndroidUploadDiagnosticEvent
+import com.openlattice.chronicle.collection.SharedDevicePromptOutcome
 import com.openlattice.chronicle.collection.AndroidCaptureHoldReason
 import com.openlattice.chronicle.configuration.ChronicleStorageConfiguration
 import com.openlattice.chronicle.data.ParticipationStatus
@@ -336,6 +337,16 @@ class FlywayMigrationCorpusTest {
                         count = 1,
                         firstOccurredAt = occurredAt,
                         lastOccurredAt = occurredAt,
+                        // The detail fields each code requires, set exactly on that code.
+                        exitReason = "LOW_MEMORY".takeIf { code == "PROCESS_EXIT" },
+                        appVersionAfter = "2026.12.19".takeIf { code == "CHRONICLE_UPDATED" },
+                        readWindowStart = occurredAt.minusHours(1).takeIf { code == "USAGE_LOG_READ" },
+                        readWindowEnd = occurredAt.takeIf { code == "USAGE_LOG_READ" },
+                        rowsReturned = 0.takeIf { code == "USAGE_LOG_READ" },
+                        standbyBucket = 10.takeIf { code == "CHRONICLE_STANDBY_BUCKET" },
+                        backgroundRestricted = false.takeIf { code == "CHRONICLE_BACKGROUND_RESTRICTION" },
+                        promptId = UUID.randomUUID().toString().takeIf { code == "SHARED_DEVICE_PROMPT" },
+                        promptOutcome = SharedDevicePromptOutcome.SHOWN.takeIf { code == "SHARED_DEVICE_PROMPT" },
                     )
                 }
             }
@@ -2137,7 +2148,7 @@ class FlywayMigrationCorpusTest {
                 val participantRef = ParticipantRef.fromParticipantId(fixture.participantId)
                 fun enqueue(count: Int) = service.enqueueEvent(
                     connection, fixture.studyId, WebhookEventType.DATA_SUBMITTED,
-                    WebhookPayload.DataSubmitted(participantRef, ParticipantDataType.AndroidUsageEvents, count),
+                    WebhookPayload.DataSubmitted(participantRef, ParticipantDataType.AndroidAppUsage, count),
                 )
                 assertEquals(1, enqueue(1))
                 if (inFlight) assertEquals(1, enqueue(2))
@@ -5498,7 +5509,7 @@ class FlywayMigrationCorpusTest {
             val timestamp = OffsetDateTime.now()
             val usage = com.openlattice.chronicle.android.ChronicleUsageEvent(
                 appPackageName = "com.example\u0000.app", interactionType = "Foreground\u0000", timestamp = timestamp,
-                timezone = "UTC", user = "user\u0000", applicationLabel = "label\u0000", activityClass = "activity\u0000",
+                timezone = "UTC", applicationLabel = "label\u0000",
                 clientEventId = UUID.randomUUID(), usageIdentityVersion = 2, uncertainReread = false)
             val service = com.openlattice.chronicle.services.upload.AppDataUploadService(storageResolver, Mockito.mock(
                 com.openlattice.chronicle.services.studies.StudyManager::class.java))
