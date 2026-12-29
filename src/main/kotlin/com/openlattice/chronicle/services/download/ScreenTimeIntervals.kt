@@ -76,10 +76,13 @@ private const val RANKED_ENDPOINTS = """hours AS (
             FROM readings WHERE boundary BETWEEN 1 AND 4
         ), ranked AS (
             SELECT *,
-                   coalesce(abs(extract(epoch FROM updated_at - target)) <= 60 AND
-                            abs(extract(epoch FROM recorded_at - updated_at)) <= 60 AND
+                   coalesce((updated_at, updated_ns) BETWEEN (target - interval '1 minute', origin_ns)
+                                AND (target + interval '1 minute', origin_ns) AND
+                            (recorded_at, recorded_ns) BETWEEN (updated_at - interval '1 minute', updated_ns)
+                                AND (updated_at + interval '1 minute', updated_ns) AND
                             (boundary < 4 OR (updated_at, updated_ns) >= (target, origin_ns)), false) AS fresh
-            FROM candidates WHERE abs(extract(epoch FROM recorded_at - target)) <= 60
+            FROM candidates WHERE (recorded_at, recorded_ns) BETWEEN (target - interval '1 minute', origin_ns)
+                                AND (target + interval '1 minute', origin_ns)
         ), generations AS (
             SELECT DISTINCT ON (series, boundary, capture_sequence_generation) *
             FROM ranked ORDER BY series, boundary, capture_sequence_generation, fresh DESC,

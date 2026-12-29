@@ -192,6 +192,40 @@ class FreshResearchExportTest {
             millisecondExports(sql, resolver)
             screenTimeFreshness(sql, DataDownloadService(resolver))
             quarterHours(sql, DataDownloadService(resolver))
+            quarterHourBoundaries(sql, DataDownloadService(resolver))
+        }
+    }
+
+    private fun quarterHourBoundaries(sql: Statement, downloads: DataDownloadService) {
+        // A nonzero origin allows both signed overruns to remain in the same stored microsecond.
+        val hour = start.plusHours(15).plusNanos(500)
+        val target = hour.plusMinutes(15)
+        val rows = mutableListOf<ScreenTimeUsageRecord>()
+        val expected = mutableMapOf<String, String>()
+        fun sample(label: String, captured: OffsetDateTime, updated: OffsetDateTime, status: String) {
+            expected[label] = status
+            rows += ScreenTimeUsageRecord(id(700 + rows.size), ScreenTimeUsageRowKind.application, captured,
+                hour, hour.plusHours(1), zone, appName = label, durationSeconds = 42, screenTimeUpdatedAt = updated)
+        }
+        for (sign in listOf(-1L, 1L)) {
+            val middle = target.plusSeconds(30 * sign)
+            for (extra in listOf(0L, 119L)) {
+                val edge = target.plusSeconds(60 * sign).plusNanos(extra * sign)
+                val suffix = "$sign-$extra"
+                val freshness = if (extra == 0L) "observed" else "stale"
+                sample("capture-$suffix", edge, middle, if (extra == 0L) "observed" else "missing")
+                sample("update-$suffix", middle, edge, freshness)
+                sample("distance-$suffix", middle.plusNanos(extra * sign), target.minusSeconds(30 * sign), freshness)
+            }
+        }
+        val writer = StorageIngest(sql.connection, CollectionUploadRequest(study, "fixture", ios, null, null), 300, 200)
+        assertEquals(rows.size, writer.screenTime(ScreenTimeUsageEnvelope(2, target.plusMinutes(2), rows)))
+        val slots = downloads.getParticipantsCollectionData(
+            study, setOf("fixture"), ParticipantDataType.IosScreenTime15Min, hour, target).toList()
+        assertEquals(expected.size, slots.size)
+        assertEquals(expected, slots.associate { it["app_name"] to it["status"] })
+        for (slot in slots) {
+            assertEquals(if (slot["status"] == "observed") 42 else "", slot["observed_change_seconds"])
         }
     }
 
