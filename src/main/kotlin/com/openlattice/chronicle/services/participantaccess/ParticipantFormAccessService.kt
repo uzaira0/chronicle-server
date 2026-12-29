@@ -445,7 +445,6 @@ public class ParticipantFormAccessService(
             ParticipantFormKind.ENROLLMENT)
     }
 
-    @Suppress("TooGenericExceptionCaught")
     public fun exchangeAccessCode(rawAccessCode: String, attemptId: UUID = UUID.randomUUID()): ExchangedParticipantFormSession? {
         if (!isPlausibleToken(rawAccessCode)) return null
         val tokenHash = sha256(rawAccessCode)
@@ -585,7 +584,6 @@ public class ParticipantFormAccessService(
      * The disclosure predicate runs while both the invitation row and authoritative study row are
      * locked, so the first binding cannot cross a concurrent policy/settings update.
      */
-    @Suppress("TooGenericExceptionCaught")
     public fun authorizeEnrollmentAttempt(
         rawAccessCode: String,
         studyId: UUID,

@@ -34,6 +34,7 @@ import com.openlattice.chronicle.study.StudySettings
 import com.openlattice.chronicle.study.StudySettingType
 import com.openlattice.chronicle.services.surveys.AppUsageDayRules
 import com.openlattice.chronicle.services.surveys.appUsageDayRules
+import com.openlattice.chronicle.services.surveys.observeSurveyFailure
 import com.openlattice.chronicle.survey.AppUsageAnswer
 import com.openlattice.chronicle.survey.AppUsageDaySurvey
 import com.openlattice.chronicle.survey.AppUsageFrequencyResponse
@@ -619,14 +620,11 @@ public open class SurveyController @Inject constructor(
         getQuestionnaireResponses(studyId, questionnaireId, fileType, fileName, httpServletResponse, schemaVersion)
 
     /**
-     * Executes [block] inside a try/catch that logs a success or failure audit entry
+     * Executes [block] and logs a success or failure audit entry
      * with the common fields pre-populated.  Optional [resourceId], [onSuccess], and
      * [onFailure] lambdas allow call-sites to attach extra audit fields without
      * duplicating the boilerplate.
      */
-    // reason: generic audit-wrapper helper — each param is a distinct audit hook; the catch must log any
-    // failure type then rethrow unchanged (boundary catch). Bundling params would alter every call site.
-    @Suppress("LongParameterList", "TooGenericExceptionCaught")
     private inline fun <T> audited(
         auditAction: AuditEventType,
         resource: String,
@@ -635,29 +633,26 @@ public open class SurveyController @Inject constructor(
         noinline onSuccess: (AuditEntryBuilder.(T) -> Unit)? = null,
         noinline onFailure: (AuditEntryBuilder.() -> Unit)? = null,
         block: () -> T,
-    ): T {
-        return try {
-            val result = block()
-            auditService.logWithContext {
-                action(auditAction)
-                resourceType(resource)
-                studyId(studyId)
-                resourceId?.let { resourceId(it) }
-                success(true)
-                onSuccess?.invoke(this, result)
-            }
-            result
-        } catch (ex: Exception) {
-            auditService.logWithContext {
-                action(auditAction)
-                resourceType(resource)
-                studyId(studyId)
-                resourceId?.let { resourceId(it) }
-                success(false)
-                onFailure?.invoke(this)
-            }
-            throw ex
+    ): T = observeSurveyFailure({
+        auditService.logWithContext {
+            action(auditAction)
+            resourceType(resource)
+            studyId(studyId)
+            resourceId?.let { resourceId(it) }
+            success(false)
+            onFailure?.invoke(this)
         }
+    }) {
+        val result = block()
+        auditService.logWithContext {
+            action(auditAction)
+            resourceType(resource)
+            studyId(studyId)
+            resourceId?.let { resourceId(it) }
+            success(true)
+            onSuccess?.invoke(this, result)
+        }
+        result
     }
 }
 

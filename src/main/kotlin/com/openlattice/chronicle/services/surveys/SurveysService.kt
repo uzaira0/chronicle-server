@@ -335,16 +335,13 @@ public open class SurveysService(
      * @param startDateTime The start date time for the beginning of the window to retrieve
      * @param endDateTime This parameter is currently ignroed because it maybe missing in early stages of data collection.
      */
-    // reason: boundary catch — must log and rethrow any failure type from the DB read path
-    @Suppress("TooGenericExceptionCaught")
     private fun getIosDeviceUsageData(
         studyId: UUID,
         participantId: String,
         startDateTime: OffsetDateTime,
         endDateTime: OffsetDateTime,
-    ): DeviceUsage {
-        try {
-
+    ): DeviceUsage =
+        observeSurveyFailure({ logger.error("unable to fetch data for app usage survey") }) {
             //category = categoryByPackage[package]
             val categoryByPackage = mutableMapOf<String, String>()
 
@@ -388,12 +385,8 @@ public open class SurveysService(
                 LogSanitizer.stableFingerprint(participantId, "participant")
             )
 
-            return DeviceUsage(result.values.sum(), result, categoryByPackage)
-        } catch (ex: Exception) {
-            logger.error("unable to fetch data for app usage survey")
-            throw ex
+            DeviceUsage(result.values.sum(), result, categoryByPackage)
         }
-    }
 
     override fun getDeviceUsageData(
         realStudyId: UUID,
@@ -421,10 +414,8 @@ public open class SurveysService(
         return if (android) surveyStore.androidDeviceUsage(studyId, participantId, start, end, clock, ::excludedApps) else null
     }
 
-    // reason: boundary catch — must log and rethrow any failure type from the audited transaction
-    @Suppress("TooGenericExceptionCaught")
-    override fun createQuestionnaire(studyId: UUID, questionnaire: Questionnaire): UUID {
-        try {
+    override fun createQuestionnaire(studyId: UUID, questionnaire: Questionnaire): UUID =
+        observeSurveyFailure({ logger.error("unable to save questionnaire", it) }) {
             val questionnaireId = idGenerationService.getNextId()
 
             storageResolver.getPlatformStorage().connection.use { connection ->
@@ -449,17 +440,11 @@ public open class SurveysService(
                     .buildAndRun()
             }
 
-            return questionnaireId
-        } catch (ex: Exception) {
-            logger.error("unable to save questionnaire", ex)
-            throw ex
+            questionnaireId
         }
-    }
 
-    // reason: boundary catch — must log and rethrow any failure type from the audited transaction
-    @Suppress("TooGenericExceptionCaught")
     override fun updateQuestionnaire(studyId: UUID, questionnaireId: UUID, update: QuestionnaireUpdate) {
-        try {
+        observeSurveyFailure({ logger.error("unable to toggle questionnaire active status") }) {
             storageResolver.getPlatformStorage().connection.use { connection ->
                 AuditedTransactionBuilder<Int>(connection, auditingManager)
                     .transaction {
@@ -489,29 +474,18 @@ public open class SurveysService(
                     }
                     .buildAndRun()
             }
-        } catch (ex: Exception) {
-            logger.error("unable to toggle questionnaire active status")
-            throw ex
         }
     }
 
-    // reason: boundary catch — must log and rethrow any failure type from the DB read path
-    @Suppress("TooGenericExceptionCaught")
-    override fun getQuestionnaire(studyId: UUID, questionnaireId: UUID): Questionnaire {
-        try {
-            return storageResolver.getPlatformStorage().connection.use { connection ->
+    override fun getQuestionnaire(studyId: UUID, questionnaireId: UUID): Questionnaire =
+        observeSurveyFailure({ logger.error("unable to fetch questionnaire: id = $questionnaireId, studyId = $studyId") }) {
+            storageResolver.getPlatformStorage().connection.use { connection ->
                 QuestionnaireRepository(connection, mapper).list(studyId, questionnaireId).first()
             }
-        } catch (ex: Exception) {
-            logger.error("unable to fetch questionnaire: id = $questionnaireId, studyId = $studyId")
-            throw ex
         }
-    }
 
-    // reason: boundary catch — must log and rethrow any failure type from the audited transaction
-    @Suppress("TooGenericExceptionCaught")
     override fun deleteQuestionnaire(studyId: UUID, questionnaireId: UUID) {
-        try {
+        observeSurveyFailure({ logger.info("error deleting questionnaire $questionnaireId in study $studyId") }) {
             storageResolver.getPlatformStorage().connection.use { connection ->
                 AuditedTransactionBuilder<Unit>(connection, auditingManager)
                     .transaction {
@@ -546,35 +520,23 @@ public open class SurveysService(
                         )
                     }.buildAndRun()
             }
-
-        } catch (ex: Exception) {
-            logger.info("error deleting questionnaire $questionnaireId in study $studyId")
-            throw ex
         }
     }
 
-    // reason: boundary catch — must log and rethrow any failure type from the DB read path
-    @Suppress("TooGenericExceptionCaught")
-    override fun getStudyQuestionnaires(studyId: UUID): List<Questionnaire> {
-        try {
-            return storageResolver.getPlatformStorage().connection.use { connection ->
+    override fun getStudyQuestionnaires(studyId: UUID): List<Questionnaire> =
+        observeSurveyFailure({ logger.error("unable fetching study $studyId questionnaires") }) {
+            storageResolver.getPlatformStorage().connection.use { connection ->
                 QuestionnaireRepository(connection, mapper).list(studyId)
             }
-        } catch (ex: Exception) {
-            logger.error("unable fetching study $studyId questionnaires")
-            throw ex
         }
-    }
 
-    // reason: boundary catch — must log and rethrow any failure type from the audited submission path
-    @Suppress("TooGenericExceptionCaught")
     override fun submitQuestionnaireResponses(
         studyId: UUID,
         participantId: String,
         questionnaireId: UUID,
         responses: List<QuestionnaireResponse>,
     ) {
-        try {
+        observeSurveyFailure({ logger.error("error submitting questionnaire responses") }) {
             val isKnownParticipant = enrollmentManager.isKnownParticipant(studyId, participantId)
             if (!isKnownParticipant) {
                 logger.error(
@@ -597,10 +559,6 @@ public open class SurveysService(
                 studyId,
                 LogSanitizer.stableFingerprint(participantId, "participant")
             )
-
-        } catch (ex: Exception) {
-            logger.error("error submitting questionnaire responses")
-            throw ex
         }
     }
 
@@ -641,7 +599,8 @@ public open class SurveysService(
     internal fun getFilteredAppsSnapshot(studyId: UUID): FilteredAppsSnapshot {
         if (StudyDeletionGuard(storageResolver)
                 .blockedStudyIds(listOf(studyId)).isNotEmpty()) {
-            try { filteredApps.evict(studyId) } catch (failure: Exception) {
+            runCatching { filteredApps.evict(studyId) }.onFailure { failure ->
+                if (failure !is Exception) throw failure
                 logger.error("Study {} is erased or quarantined, but filtered-app eviction failed", studyId, failure)
             }
             throw NoSuchElementException("No study found for id $studyId")
@@ -789,3 +748,7 @@ private fun AppUsageSurveyStore.androidDeviceUsage(
     ).mapValues { (_, used) -> used.sumOf { Duration.between(it.start, it.endExclusive).seconds.toDouble() } }
     return DeviceUsage(filtered.values.sum(), filtered, mapOf())
 }
+
+/** Report only application exceptions and propagate every failure unchanged, including JVM errors. */
+internal inline fun <T> observeSurveyFailure(report: (Exception) -> Unit, operation: () -> T): T =
+    runCatching(operation).onFailure { if (it is Exception) report(it) }.getOrThrow()
