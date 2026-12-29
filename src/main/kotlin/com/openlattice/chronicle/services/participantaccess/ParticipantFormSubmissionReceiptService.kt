@@ -81,7 +81,8 @@ public class ParticipantFormSubmissionReceiptService(
                         val receiptId = receipts.reserve(receiptScope, requestHash)
                         // A committed submission replays whatever the status is now; only a new one passes the gate.
                         if (receiptId == null) receipts.replay(receiptScope, requestHash) else {
-                            if (!ParticipantCollectionGate(connection).admitsForm(formKind, scope.studyId, scope.participantId)) {
+                            if (!ParticipantCollectionGate(connection).admitsForm(formKind, scope.studyId, scope.participantId,
+                                    accessCodeId = scope.accessCodeId)) {
                                 throw CollectionUnavailableException(CollectionUnavailableException.Scope.PARTICIPANT)
                             }
                             val submissionId = action(connection)

@@ -100,18 +100,17 @@
         <!-- Audit log appender: 2190 day (6 year) retention -->
         <RollingFile name="AuditFile"
                      fileName="${auditDir}/audit.log"
-                     filePattern="${auditDir}/audit.%d{yyyy-MM-dd}.log.gz"
+                     filePattern="${auditDir}/audit.%d{yyyy-MM-dd}.%i.log.gz"
                      immediateFlush="true">
             <PatternLayout alwaysWriteExceptions="false" pattern="%m%n"/>
             <Policies>
                 <TimeBasedTriggeringPolicy interval="1" modulate="true"/>
                 <SizeBasedTriggeringPolicy size="10GB"/>
             </Policies>
-            <!-- max does not apply to a date-only pattern; delete by age at the documented 6 years,
-                 raw .log rollover leftovers included. No size cap: it could cut retention short. -->
-            <DefaultRolloverStrategy max="2190">
+            <!-- Keep every size rollover for the day. Expire dated and indexed archives by age only. -->
+            <DefaultRolloverStrategy fileIndex="nomax">
                 <Delete basePath="${auditDir}" maxDepth="1">
-                    <IfFileName regex="audit\.\d{4}-\d{2}-\d{2}\.log(\.gz)?">
+                    <IfFileName regex="audit\.\d{4}-\d{2}-\d{2}(\.\d+)?\.log(\.gz)?">
                         <IfLastModified age="2190d"/>
                     </IfFileName>
                 </Delete>

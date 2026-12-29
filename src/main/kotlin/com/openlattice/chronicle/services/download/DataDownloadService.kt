@@ -108,6 +108,7 @@ public open class DataDownloadService(
             StudyParticipantDataType.IosScreenTime to CollectionExportDefinition(
                 IOS_SCREEN_TIME_USAGE, ScreenTimeUsageCaptures::newestCapturesSql,
             ),
+            StudyParticipantDataType.IosScreenTime15Min to CollectionExportDefinition(IOS_SCREEN_TIME_USAGE),
         ) + IosSourceTables.BY_SOURCE.values.associate { table ->
             checkNotNull(table.source.exportType) to CollectionExportDefinition(table.definition)
         } + listOf(
@@ -180,6 +181,9 @@ public open class DataDownloadService(
             val definition = COLLECTION_EXPORTS[dataType]
                 ?: throw IllegalArgumentException("Participant data type $dataType is not a collection-table export")
             val projection = ResearchExportContracts.projection(dataType)
+            if (dataType == StudyParticipantDataType.IosScreenTime15Min) {
+                return screenTimeIntervals(projection, filterParticipants, modern)
+            }
             val range = projection.rangeField
             val bounds = if (modern && dataType == StudyParticipantDataType.IosScreenTime) {
                 ScreenTimeUsageCaptures.STARTS_IN_RANGE
@@ -420,7 +424,8 @@ public open class DataDownloadService(
                 collectionDataSql(dataType, filterParticipants, typed = typed),
                 FETCH_SIZE,
                 modernSql = collectionDataSql(dataType, filterParticipants, modern = true, typed = typed),
-                modernBind = if (dataType == StudyParticipantDataType.IosScreenTime) { statement ->
+                modernBind = if (dataType == StudyParticipantDataType.IosScreenTime ||
+                    dataType == StudyParticipantDataType.IosScreenTime15Min) { statement ->
                     val first = bindDownloadScope(statement, studyId, participantIds) + 1
                     ScreenTimeUsageCaptures.bindModernRange(statement, first, startDateTime, endDateTime)
                 } else null,

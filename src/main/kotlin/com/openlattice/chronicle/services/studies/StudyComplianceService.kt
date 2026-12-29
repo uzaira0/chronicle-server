@@ -24,6 +24,7 @@ import com.openlattice.chronicle.storage.PostgresColumns.Companion.PARTICIPANT_I
 import com.openlattice.chronicle.storage.PostgresColumns.Companion.STUDY_ID
 import com.openlattice.chronicle.storage.PostgresEventTables
 import com.openlattice.chronicle.storage.StorageResolver
+import com.openlattice.chronicle.storage.recordTable
 import com.openlattice.chronicle.storage.StreamingReadTransaction
 import com.openlattice.chronicle.study.ComplianceViolation
 import com.openlattice.chronicle.study.ParticipantAlertPage
@@ -136,17 +137,49 @@ public open class StudyComplianceService(
             """.trimIndent()),
         )
 
-        // PG19 has no buffer. The export views join surviving records to their original upload,
-        // so duplicate-only receipts cannot advance the window. Sensor removal rebuilds stream_status.
-        private fun ResearchStore.modernStore(): ResearchStore? = when (table) {
-            ChroniclePostgresTables.UPLOAD_BUFFER.name -> null
-            "android_sensor_data" -> ResearchStore("""
-                (SELECT s.study_id, s.participant_id, st.last_stored_at AS uploaded_at
-                 FROM public.stream_status st JOIN public.streams s USING (stream_id)
-                 JOIN public.sources src USING (source_id)
-                 WHERE src.is_sensor) AS sensor_receipts
-            """.trimIndent())
-            else -> copy(table = "public.export_$table")
+        // A receipt needs a surviving record. Bound the search by recent IDs, then verify
+        // the exact upload and time because upload IDs need not arrive in timestamp order.
+        private fun modernReceipts(stores: List<ResearchStore>, policies: String, deviceColumn: String): String {
+            val records = stores.filterNot {
+                it.table == ChroniclePostgresTables.UPLOAD_BUFFER.name || it.table == "android_sensor_data"
+            }.joinToString(" OR ") { store ->
+                """
+                EXISTS (
+                    SELECT FROM (
+                        SELECT upload_id FROM public.${recordTable(store.table)}
+                        WHERE stream_id = s.stream_id AND upload_id BETWEEN recent.lo AND recent.hi
+                          AND ${store.acceptedRows}
+                        ORDER BY record_id DESC OFFSET 0
+                    ) stored
+                    JOIN LATERAL (
+                        SELECT device_id, received_at FROM public.uploads WHERE upload_id = stored.upload_id OFFSET 0
+                    ) u ON u.device_id = d.device_id
+                    WHERE u.received_at BETWEEN now() - policy.grace AND now()
+                )
+                """.trimIndent()
+            }
+            // Sensor removal rebuilds the watermark. It need not have an upload row.
+            val sensors = if (stores.none { it.table == "android_sensor_data" }) "" else """
+                UNION
+                SELECT s.study_id::text, s.participant_id
+                FROM public.stream_status st JOIN public.streams s USING (stream_id)
+                JOIN public.sources src USING (source_id)
+                JOIN policy USING (study_id)
+                WHERE src.is_sensor AND st.last_stored_at BETWEEN now() - policy.grace AND now()
+            """
+            return """
+                WITH policy(study_id, grace) AS (VALUES $policies)
+                SELECT DISTINCT d.study_id::text AS study_id, d.participant_id$deviceColumn
+                FROM public.devices d JOIN policy USING (study_id)
+                CROSS JOIN LATERAL (
+                    SELECT min(upload_id) AS lo, max(upload_id) AS hi FROM public.uploads
+                    WHERE device_id = d.device_id AND received_at BETWEEN now() - policy.grace AND now()
+                    HAVING count(*) > 0
+                ) recent
+                JOIN public.streams s ON s.device_id = d.device_id
+                WHERE $records
+                $sensors
+            """.trimIndent()
         }
 
         /** An old capture received recently counts as an upload. iOS receipts retain their device scope. */
@@ -156,14 +189,17 @@ public open class StudyComplianceService(
             androidAppUsageOnly: Boolean = false,
             modern: Boolean = false,
         ): String {
-            val windows = settings.keys.joinToString(" OR ") { studyId ->
-                "(study_id = '$studyId' AND uploaded_at BETWEEN now() - ${receiptInterval(studyId, settings)} AND now())"
-            }
             val deviceColumn = if (platform == SourceDeviceType.Ios) ", random_device_id" else ""
             val stores = if (androidAppUsageOnly) ANDROID_APP_USAGE_STORES else RESEARCH_STORES.getValue(platform)
             // The V17 layout stores none of the separated types (their uploads are refused there).
-            val stages = if (modern) stores.mapNotNull { it.modernStore() }
-                else stores.filter { it.table !in DataDownloadService.PG19_ONLY_TABLES }
+            if (modern) {
+                val policies = settings.keys.joinToString { "('$it'::uuid, ${receiptInterval(it, settings)})" }
+                return modernReceipts(stores, policies, deviceColumn)
+            }
+            val windows = settings.keys.joinToString(" OR ") { studyId ->
+                "(study_id = '$studyId' AND uploaded_at BETWEEN now() - ${receiptInterval(studyId, settings)} AND now())"
+            }
+            val stages = stores.filter { it.table !in DataDownloadService.PG19_ONLY_TABLES }
             return stages.joinToString(" UNION ") { store ->
                 """
                 SELECT DISTINCT study_id::text AS study_id, participant_id$deviceColumn

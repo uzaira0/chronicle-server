@@ -78,8 +78,10 @@ public open class RecalculateParticipantStatsTask : HazelcastFixedRateTask<Recal
 
     /** Rebuilds the iOS then Android unique-date stats of every study in [studyIds] from the stored events. */
     internal fun recalculateParticipantStats(studyService: StudyManager, studyIds: Iterable<UUID>, hds: HikariDataSource) {
-        recalculateParticipantStats(studyService, studyIds, hds, ParticipantStat.Ios)
-        recalculateParticipantStats(studyService, studyIds, hds, ParticipantStat.Android)
+        val iosFailure = recalculateParticipantStats(studyService, studyIds, hds, ParticipantStat.Ios)
+        val androidFailure = recalculateParticipantStats(studyService, studyIds, hds, ParticipantStat.Android)
+        // Report a failed run to the scheduler after both platforms have been attempted.
+        (iosFailure ?: androidFailure)?.let { throw it }
     }
 
     private fun recalculateParticipantStats(
@@ -87,13 +89,14 @@ public open class RecalculateParticipantStatsTask : HazelcastFixedRateTask<Recal
         studyIds: Iterable<UUID>,
         hds: HikariDataSource,
         statType: ParticipantStat
-    ) {
+    ): Exception? {
         val (sql, table) = when (statType) {
             ParticipantStat.Ios -> ScreenTimeUsageCaptures.CAPTURE_DAYS_SQL to IOS_SCREEN_TIME_USAGE.name
             ParticipantStat.Android -> participantStatsAndroidPostgresSql to CHRONICLE_USAGE_EVENTS.name
         }
-        val modernSql = sql.replace("FROM $table", "FROM public.export_$table")
-        studyIds.asSequence().forEach { studyId ->
+        val modernSql = if (statType == ParticipantStat.Ios) ScreenTimeUsageCaptures.MODERN_CAPTURE_DAYS_SQL
+            else sql.replace("FROM $table", "FROM public.export_$table")
+        fun rebuildStudy(studyId: UUID) {
             logger.info("Recalculating participant stats for study $studyId")
             BasePostgresIterable(
                 StreamingReadTransaction(
@@ -128,8 +131,18 @@ public open class RecalculateParticipantStatsTask : HazelcastFixedRateTask<Recal
                         }
                     )
                 }
-
         }
+
+        var firstFailure: Exception? = null
+        for (studyId in studyIds) {
+            if (Thread.currentThread().isInterrupted) throw InterruptedException("Participant stats interrupted")
+            val failure = runCatching { rebuildStudy(studyId) }.exceptionOrNull() ?: continue
+            if (failure !is Exception || failure is InterruptedException ||
+                failure is java.util.concurrent.CancellationException) throw failure
+            logger.error("Failed to recalculate $statType participant stats for study $studyId", failure)
+            if (firstFailure == null) firstFailure = failure
+        }
+        return firstFailure
     }
 }
 

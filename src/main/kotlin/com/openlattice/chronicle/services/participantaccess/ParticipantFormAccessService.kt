@@ -275,7 +275,8 @@ public class ParticipantFormAccessService(
                     ParticipantErasureFence.requireReusable(connection, command.studyId, command.participantId)
                     // Enrollment codes precede consent; every other form follows its admission rule.
                     if (command.formKind != ParticipantFormKind.ENROLLMENT &&
-                        !ParticipantCollectionGate(connection).admitsForm(command.formKind, command.studyId, command.participantId)) {
+                        !ParticipantCollectionGate(connection).admitsForm(command.formKind, command.studyId, command.participantId,
+                            deviceIssuer = command.issuedBy.takeIf { command.issuerType == ParticipantAccessCodeIssuerType.DEVICE })) {
                         throw CollectionUnavailableException(CollectionUnavailableException.Scope.PARTICIPANT)
                     }
                     createAccessCode(connection, command, now, replacePrior)
@@ -472,7 +473,8 @@ public class ParticipantFormAccessService(
                 }
                 // Only a live, unused capability may reveal an unavailable participation scope.
                 ParticipantProcessingGate.requireAvailable(connection, studyId, accessCode.participantId)
-                if (!ParticipantCollectionGate(connection).admitsForm(accessCode.formKind, studyId, accessCode.participantId)) {
+                if (!ParticipantCollectionGate(connection).admitsForm(accessCode.formKind, studyId, accessCode.participantId,
+                        accessCodeId = accessCode.accessCodeId)) {
                     throw ResponseStatusException(HttpStatus.CONFLICT, Messages.get("error.form.accessInactive"))
                 }
                 val session = createSession(sessions, accessCode, now, rawSessionToken, replayExpiry)
@@ -713,7 +715,8 @@ internal class ParticipantSessionAdmission(private val storageResolver: StorageR
                 }
                 val activeSession = session?.takeIf {
                     ParticipantProcessingGate.requireAvailable(connection, it.scope.studyId, it.scope.participantId)
-                    ParticipantCollectionGate(connection).admitsForm(it.scope.formKind, it.scope.studyId, it.scope.participantId)
+                    ParticipantCollectionGate(connection).admitsForm(it.scope.formKind, it.scope.studyId, it.scope.participantId,
+                        accessCodeId = it.scope.accessCodeId)
                 }
                 if (touch) {
                     activeSession?.let {

@@ -31,12 +31,12 @@ import java.time.temporal.ChronoUnit
 /**
  * The capture rules of [IOS_SCREEN_TIME_USAGE]. Apple reports a cumulative total for each app, web
  * domain, category and the whole phone per observation window (an hour), and the phone re-reads the last
- * day on every run, so one window arrives once per capture with a growing total.
+ * day on every run. Later reads may include downward corrections or stale data.
  */
 internal object ScreenTimeUsageCaptures {
     /**
-     * One app/domain/category/device row of one observation window on one device; every capture of that window
-     * shares it. A device hour has no labels, so its row kind alone identifies it.
+     * Labels and clocks for matching retries of a stored row. The hourly export also recognizes
+     * a bundle across changes of its localized labels.
      */
     val WINDOW_ENTRY = listOf(
         STUDY_ID, PARTICIPANT_ID, RANDOM_DEVICE_ID, SCREEN_TIME_ROW_KIND,
@@ -128,6 +128,23 @@ internal object ScreenTimeUsageCaptures {
         GROUP BY ${STUDY_ID.name}, ${PARTICIPANT_ID.name}
     """.trimIndent()
 
+    // Retain the same V17 timestamp rounding, without reading label or receipt tables for capture days.
+    val MODERN_CAPTURE_DAYS_SQL = """
+        WITH days AS MATERIALIZED (
+            SELECT DISTINCT s.study_id, s.participant_id, t.zone_id, t.recorded_at +
+                   CASE WHEN t.recorded_ns >= 500 AND h.record_id IS NOT NULL
+                        THEN interval '1 microsecond' ELSE interval '0' END AS captured_at
+            FROM public.ios_screen_time_captures t JOIN public.streams s USING (stream_id)
+            LEFT JOIN public.export_historical_ids h USING (stream_id, record_id)
+            WHERE s.study_id = ?::uuid
+        )
+        SELECT study_id, participant_id,
+               string_agg(DISTINCT ((captured_at AT TIME ZONE z.name)::date)::text, ',') AS ${PostgresEventTables.UNIQUE_DATES}
+        FROM days JOIN public.time_zones z USING (zone_id)
+        WHERE z.name IN (SELECT name FROM pg_timezone_names)
+        GROUP BY study_id, participant_id
+    """.trimIndent()
+
     // The V17-compatible display columns can differ by a microsecond for the very same instant.
     // Compare the stored floor and remaining nanoseconds together, including at both range bounds.
     const val STARTS_IN_RANGE = """
@@ -149,39 +166,106 @@ internal object ScreenTimeUsageCaptures {
         bind(first + 2, end)
     }
 
+    // Reuse the bundled view's projection (including V17 rounding and original record IDs).
+    // Keep both lookups correlated even when the planner expects only one capture in a new study.
+    private val scopedProjection by lazy {
+        val view = storageSql("storage/V9_9_1__separated_types.sql")
+            .substringAfter("SELECT s.study_id, s.participant_id, ").substringBefore(';')
+        val source = "FROM public.ios_screen_time_captures t\nJOIN public.streams s USING (stream_id)"
+        check(source in view) { "Missing Screen Time source in V9_9_1 export projection" }
+        val upload = "JOIN public.uploads u USING (device_id, upload_id)"
+        val item = "JOIN public.screen_time_items i USING (stream_id, screen_time_item_id)"
+        check(upload in view && item in view)
+        val (columns, joins) = view.replace(upload, """
+            JOIN LATERAL (
+                SELECT device_id, received_at FROM public.uploads WHERE upload_id = t.upload_id OFFSET 0
+            ) u ON u.device_id = t.device_id
+        """.trimIndent()).replace(item, """
+            JOIN LATERAL (
+                SELECT * FROM public.screen_time_items
+                WHERE stream_id = t.stream_id AND screen_time_item_id = t.screen_time_item_id OFFSET 0
+            ) i ON true
+        """.trimIndent()).split(source)
+        """
+            SELECT t.study_id, t.participant_id, t.screen_time_updated_at AS updated_at,
+                   t.screen_time_updated_ns AS updated_ns, $columns
+            FROM filtered t
+            $joins
+        """.trimIndent()
+    }
+
+    /** [where] uses only study, participant, and exact capture/stream fields, before label and upload joins. */
+    fun scopedCapturesSql(where: String, modern: Boolean): String = if (modern) {
+        """
+            WITH filtered AS MATERIALIZED (
+                SELECT t.*, s.study_id, s.participant_id, s.device_id
+                FROM public.ios_screen_time_captures t
+                JOIN public.streams s USING (stream_id)
+                WHERE $where
+            )
+            $scopedProjection
+        """.trimIndent()
+    } else {
+        """
+            SELECT *, captured_at AS recorded_at, 0 AS recorded_ns,
+                   screen_time_updated_at AS updated_at, 0 AS updated_ns
+            FROM ${IOS_SCREEN_TIME_USAGE.name} WHERE $where
+        """.trimIndent()
+    }
+
+    // A later read can return older Apple data. Only compare sequence and phone clocks at equal
+    // source freshness, including the legacy case where neither row has a source clock.
+    private const val FRESHNESS = "updated_at DESC NULLS LAST, updated_ns DESC NULLS LAST"
+
+    // Localized labels are fallbacks only when Apple supplies no stable identifier.
+    const val ITEM = """
+        row_kind, bundle_identifier, web_domain,
+        CASE WHEN NULLIF(btrim(bundle_identifier), '') IS NULL THEN app_name END,
+        CASE WHEN NULLIF(btrim(bundle_identifier), '') IS NULL
+              AND NULLIF(btrim(web_domain), '') IS NULL THEN category_name END
+    """
+
+    // Totals-only backfills and split uploads cannot establish that an omitted app disappeared.
+    fun newestSurveyCapturesSql(modern: Boolean): String {
+        val bounds = if (modern) STARTS_IN_RANGE else "observation_start >= ? AND observation_start < ?"
+        val device = if (modern) "device_id IN (SELECT device_id FROM public.devices WHERE random_device_id = ?)"
+            else "random_device_id = ?"
+        val aligned = if (modern) "AND observation_start_ns = 0 AND observation_end_ns = 0" else ""
+        val items = newestCapturesSql(
+            "study_id = ? AND participant_id = ? AND $device AND $bounds $aligned",
+            """row_kind, recorded_at AS captured_at, observation_start, observation_end,
+               updated_at AS screen_time_updated_at, app_name, bundle_identifier, duration_seconds""",
+            modern,
+        )
+        return """
+            SELECT * FROM ($items) newest WHERE row_kind IN ('application', 'deviceHour')
+            ORDER BY observation_start, observation_end, row_kind, bundle_identifier
+        """.trimIndent()
+    }
+
     /**
-     * Newest capture of each window entry among rows matching [where]. Sequence orders revisions inside one
-     * generation. Cross-generation and legacy chronology is unknown, so their candidates use capture time.
+     * Freshest Apple value of each window entry among rows matching [where]. Break ties by sequence
+     * inside one generation and by exact capture time across generations and legacy rows.
      */
     fun newestCapturesSql(
         where: String, columns: String = IOS_SCREEN_TIME_USAGE.columns.joinToString(", ") { it.name },
         modern: Boolean = false,
     ): String {
-        val source = if (modern) "public.export_ios_screen_time_usage" else IOS_SCREEN_TIME_USAGE.name
-        val window = if (modern) WINDOW_ENTRY.joinToString(", ") {
-            when (it) {
-                SCREEN_TIME_OBSERVATION_START -> "observation_start_at, observation_start_ns"
-                SCREEN_TIME_OBSERVATION_END -> "observation_end_at, observation_end_ns"
-                else -> windowEntryValue(it)
-            }
-        } else WINDOW_ENTRY_SQL
-        val clock = if (modern) "recorded_at DESC, recorded_ns DESC" else "${SCREEN_TIME_CAPTURED_AT.name} DESC"
-        val legacyOrder = "$clock, $CAPTURE_ORDER_COLUMN DESC"
-        val candidates = if (modern) {
-            "$columns, recorded_at, recorded_ns, observation_start_at, observation_start_ns, observation_end_at, observation_end_ns"
-        } else columns
+        val bounds = if (modern) "observation_start_at, observation_start_ns, observation_end_at, observation_end_ns"
+            else "observation_start, observation_end"
+        val window = "study_id, participant_id, random_device_id, device_model, $bounds, $ITEM"
+        val clock = "recorded_at DESC, recorded_ns DESC, $CAPTURE_ORDER_COLUMN DESC"
         return """
             WITH generation_candidates AS (
-                SELECT $candidates, $CAPTURE_ORDER_COLUMN, row_number() OVER (
+                SELECT *, row_number() OVER (
                     PARTITION BY $window, $CAPTURE_SEQUENCE_GENERATION_COLUMN
-                    ORDER BY $CAPTURE_SEQUENCE_COLUMN DESC NULLS LAST, $legacyOrder
+                    ORDER BY $FRESHNESS, $CAPTURE_SEQUENCE_COLUMN DESC NULLS LAST, $clock
                 ) AS generation_rank
-                FROM $source
-                WHERE $where
+                FROM (${scopedCapturesSql(where, modern)}) scoped
             )
             SELECT $columns FROM (
-                SELECT $columns, row_number() OVER (
-                    PARTITION BY $window ORDER BY $legacyOrder
+                SELECT *, row_number() OVER (
+                    PARTITION BY $window ORDER BY $FRESHNESS, $clock
                 ) AS capture_rank
                 FROM generation_candidates
                 WHERE generation_rank = 1

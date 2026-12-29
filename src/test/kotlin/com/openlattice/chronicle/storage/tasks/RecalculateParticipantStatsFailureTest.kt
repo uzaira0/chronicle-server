@@ -3,10 +3,15 @@ package com.openlattice.chronicle.storage.tasks
 import com.openlattice.chronicle.observability.ChronicleMetrics
 import com.openlattice.chronicle.services.studies.StudyManager
 import com.openlattice.chronicle.storage.StorageResolver
+import com.zaxxer.hikari.HikariDataSource
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertThrows
 import org.junit.Test
 import org.mockito.Mockito
 import java.sql.SQLTransientConnectionException
+import java.util.UUID
+import java.util.concurrent.CancellationException
 
 class RecalculateParticipantStatsFailureTest {
     /**
@@ -30,5 +35,20 @@ class RecalculateParticipantStatsFailureTest {
 
         assertEquals(before + 1, failures.get(), 0.0)
         Mockito.verify(storageResolver).getDefaultEventStorage()
+    }
+
+    @Test
+    fun cancellationStopsTheRebuildBeforeTheNextStudy() {
+        val manager = Mockito.mock(StudyManager::class.java)
+        val studies = listOf(UUID.randomUUID(), UUID.randomUUID())
+        for (stop in listOf(InterruptedException(), CancellationException())) {
+            val pool = Mockito.mock(HikariDataSource::class.java)
+            Mockito.`when`(pool.connection).thenAnswer { throw stop }
+
+            assertSame(stop, assertThrows(stop.javaClass) {
+                RecalculateParticipantStatsTask().recalculateParticipantStats(manager, studies, pool)
+            })
+            Mockito.verify(pool).connection
+        }
     }
 }

@@ -54,7 +54,7 @@ import java.util.function.Supplier
 class StorageExportTransitionTest {
     // Server-made files have no V17 stored rows to compare. Exercise their legacy header-only contract below.
     private val storedTypes = ParticipantDataType.entries - setOf(
-        ParticipantDataType.AndroidCombinedUsage, ParticipantDataType.AndroidOriginalChronicleUsage,
+        ParticipantDataType.IosScreenTime15Min, ParticipantDataType.AndroidCombinedUsage, ParticipantDataType.AndroidOriginalChronicleUsage,
         ParticipantDataType.StudyDates, ParticipantDataType.EnrolledDevices, ParticipantDataType.DeviceSharing,
         ParticipantDataType.ParticipantHistory, ParticipantDataType.StudyTeamNotes, ParticipantDataType.ServerAvailability,
     )

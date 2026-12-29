@@ -3,6 +3,18 @@ package com.openlattice.chronicle.services.studies
 import com.openlattice.chronicle.collection.AndroidFlavour
 import com.openlattice.chronicle.collection.AndroidCollectionAcknowledgment
 import com.openlattice.chronicle.collection.IosCollectionSection
+import com.openlattice.chronicle.collection.IosBuild
+import com.openlattice.chronicle.collection.IosCollectionAcknowledgment
+import com.openlattice.chronicle.collection.IosCollectionSource
+import com.openlattice.chronicle.collection.IosSourceSetting
+import com.openlattice.chronicle.services.surveys.AppUsageDayConflictException
+import com.openlattice.chronicle.study.AppUsageSurveySetting
+import com.openlattice.chronicle.study.StudySettingType
+import com.openlattice.chronicle.study.StudySettings
+import com.openlattice.chronicle.survey.AppUsageAnswer
+import com.openlattice.chronicle.survey.AppUsageDayState
+import com.openlattice.chronicle.survey.AppUsageDaySurvey
+import com.openlattice.chronicle.survey.ScreenTimeCoverage
 import com.openlattice.chronicle.collection.AndroidCollectionSection
 import com.openlattice.chronicle.collection.CollectionSettings
 import com.openlattice.chronicle.collection.AndroidSourceSetting
@@ -92,10 +104,10 @@ class AppUsageSurveyAdmissionTest {
     }
 
     /** The device's reminder manifest, read through the real survey admission. */
-    private fun reminderKinds(study: UUID): List<ParticipantFormKind> {
+    private fun reminderKinds(study: UUID, key: UUID = UUID.randomUUID(), device: UUID = UUID.randomUUID()): List<ParticipantFormKind> {
         val enrollment = mock<EnrollmentManager>()
         whenever(enrollment.getDeviceParticipationStatus(study, PARTICIPANT_ID)).thenReturn(ParticipationStatus.ENROLLED)
-        val token = ApiKeyAuthenticationToken("apikey:test", UUID.randomUUID(), study, PARTICIPANT_ID, UUID.randomUUID(),
+        val token = ApiKeyAuthenticationToken("apikey:test", key, study, PARTICIPANT_ID, device,
             ApiKeyScope.READ_ONLY, listOf(SimpleGrantedAuthority("ROLE_API_KEY")))
         return MobileReminderController(enrollment, mock(), surveys(), mock())
             .getReminderSchedule(study, PARTICIPANT_ID, token, MockHttpServletResponse()).forms.map { it.formKind }
@@ -107,6 +119,123 @@ class AppUsageSurveyAdmissionTest {
         val days = surveys().getAppUsageDays(study, PARTICIPANT_ID, AppUsageDayRules(ZoneId.of("UTC"), 60, AppUsageFrequency.DAILY))
         assertEquals(opened.getOrNull() != null, days != null)
         return (ParticipantFormKind.APP_USAGE in reminderKinds(study)) to (opened.getOrNull() != null)
+    }
+
+    @Test fun onlyTheOptedInSharedIphoneWithStandingConsentCanAnswerItsLatestHours() = asResearcher {
+        val source = IosCollectionSource.SCREEN_TIME
+        val collection = collection(false, 1).copy(ios = IosCollectionSection(mapOf(source to IosSourceSetting(enabled = true))))
+        val study = db.newStudy(false, 1, collection)
+        val key = UUID.randomUUID()
+        val device = UUID.randomUUID()
+        val rules = AppUsageDayRules(ZoneId.of("UTC"), 60, AppUsageFrequency.HOURLY)
+        val date = java.time.LocalDate.now(rules.zone).minusDays(1)
+        val start = date.atStartOfDay(rules.zone).toOffsetDateTime()
+        val survey = surveys()
+        val forms = participantFormAccessServiceForTest(db.storageResolver)
+        fun days() = survey.getAppUsageDays(study, PARTICIPANT_ID, rules)
+        fun decide(accepted: Boolean) = db.postgres.createConnection("").use {
+            seedCollectionDecision(it, study, PARTICIPANT_ID, device, key, IosCollectionAcknowledgment(IosBuild.app_store,
+                if (accepted) setOf(source) else emptySet(), OffsetDateTime.now(),
+                declinedSources = if (accepted) emptySet() else setOf(source), settingsVersion = 1))
+        }
+        sql("""INSERT INTO devices (study_id, participant_id, random_device_id, device_type, source_device)
+            VALUES (?, ?, ?, 'Ios', '{"sharedDevice":false}')""", study, PARTICIPANT_ID, device)
+        decide(true)
+        sql("UPDATE api_keys SET created_at = ? WHERE key_id = ?", start, key)
+        assertNull(days())
+        sql("UPDATE studies SET settings = ?::jsonb WHERE study_id = ?", mapper.writeValueAsString(StudySettings(mapOf(
+            StudySettingType.DataCollection to collection, StudySettingType.AppUsageSurvey to AppUsageSurveySetting(iosEnabled = true),
+        ))), study)
+        assertNull(days())
+        sql("""UPDATE devices SET source_device = '{"sharedDevice":true}' WHERE study_id = ?""", study)
+        assertEquals(ScreenTimeCoverage(24, 0), checkNotNull(days()).days.single().screenTimeCoverage)
+        assertTrue(ParticipantFormKind.APP_USAGE in reminderKinds(study, key, device))
+        assertTrue(ParticipantFormKind.APP_USAGE !in reminderKinds(study, key))
+        assertTrue(ParticipantFormKind.APP_USAGE !in reminderKinds(study, UUID.randomUUID(), device))
+        assertNull(survey.getParticipantAndroidUsage(study, PARTICIPANT_ID, start, start.plusHours(1)))
+        fun issue(issuer: UUID) = forms.createAccessCode(study, PARTICIPANT_ID, ParticipantFormKind.APP_USAGE,
+            null, null, null, ParticipantAccessCodeIssuerType.DEVICE, "device:$issuer")
+        assertThrows(CollectionUnavailableException::class.java) { issue(UUID.randomUUID()) }
+        val session = checkNotNull(forms.exchangeAccessCode(issue(key).accessCode))
+        val scope = checkNotNull(forms.resolveSession(session.rawSessionToken, null, false))
+        val participantRules = rules.copy(accessCodeId = scope.accessCodeId)
+        val reminderRules = rules.copy(reminderKey = key, reminderDevice = device)
+        assertTrue(checkNotNull(survey.getAppUsageDays(study, PARTICIPANT_ID, reminderRules)).days.isEmpty())
+        assertEquals(date, checkNotNull(survey.getAppUsageDays(study, PARTICIPANT_ID, participantRules)).days.single().date)
+        assertThrows(AppUsageDayConflictException::class.java) {
+            survey.submitAppUsageDay(study, PARTICIPANT_ID, date, emptyList(), rules)
+        }
+        val answered = answerSplitUploads(survey, study, device, start, rules, reminderRules)
+        decide(false)
+        assertNull(days())
+        decide(true)
+        assertNotNull(days())
+        val (replacement, replacementKey) = registerReplacement(study)
+        // An unacknowledged credential cannot take over the old phone's survey.
+        assertEquals(answered.apps, survey.getAppUsageDay(study, PARTICIPANT_ID, date, rules).apps)
+        sql("UPDATE api_keys SET revoked = true WHERE key_id = ?", key)
+        assertNull(days())
+        db.postgres.createConnection("").use {
+            seedCollectionDecision(it, study, PARTICIPANT_ID, replacement, replacementKey,
+                IosCollectionAcknowledgment(IosBuild.app_store, setOf(source), OffsetDateTime.now(), settingsVersion = 1))
+        }
+        assertNotNull(days())
+        assertNull(forms.resolveSession(session.rawSessionToken, null, false))
+        assertNull(survey.getAppUsageDays(study, PARTICIPANT_ID, participantRules))
+        assertNull(survey.getAppUsageDays(study, PARTICIPANT_ID, reminderRules))
+    }
+
+    private fun registerReplacement(study: UUID): Pair<UUID, UUID> {
+        val replacement = UUID.randomUUID()
+        sql("""INSERT INTO devices (study_id, participant_id, random_device_id, device_type, source_device)
+            VALUES (?, ?, ?, 'Ios', '{"sharedDevice":true}')""", study, PARTICIPANT_ID, replacement)
+        val replacementKey = UUID.randomUUID()
+        sql("""INSERT INTO api_keys (key_id, study_id, key_hash, key_prefix, scope, created_by, expires_at, participant_id,
+            random_device_id) VALUES (?, ?, ?, 'test', 'WRITE', 'admission', now() + interval '1 day', ?, ?)""",
+            replacementKey, study, replacementKey.toString(), PARTICIPANT_ID, replacement)
+        return replacement to replacementKey
+    }
+
+    private fun answerSplitUploads(
+        survey: SurveysService,
+        study: UUID,
+        device: UUID,
+        start: OffsetDateTime,
+        rules: AppUsageDayRules,
+        reminderRules: AppUsageDayRules,
+    ): AppUsageDaySurvey {
+        val date = start.toLocalDate()
+        fun detail() = survey.getAppUsageDay(study, PARTICIPANT_ID, date, rules)
+        fun capture(bundle: String?, minutes: Long, seconds: Int, phone: UUID = device) {
+            val captured = start.plusMinutes(minutes)
+            sql("""INSERT INTO ios_screen_time_usage (study_id, participant_id, random_device_id, record_id,
+                row_kind, captured_at, observation_start, observation_end, timezone, bundle_identifier,
+                duration_seconds, screen_time_updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'UTC', ?, ?, ?)""",
+                study, PARTICIPANT_ID, phone, UUID.randomUUID(), if (bundle == null) "deviceHour" else "application",
+                captured, start, start.plusHours(1), bundle, seconds, captured)
+        }
+        // A split upload can omit books. Only an explicit correction puts short below the threshold.
+        capture("books", 60, 99)
+        capture("short", 60, 65)
+        capture(null, 61, 213)
+        capture("short", 61, 54)
+        capture("music", 61, 60)
+        capture("another", 62, 500, UUID.randomUUID())
+        assertEquals(date, checkNotNull(survey.getAppUsageDays(study, PARTICIPANT_ID, reminderRules)).days.single().date)
+        val listed = detail()
+        assertEquals(ScreenTimeCoverage(24, 1), listed.screenTimeCoverage)
+        assertEquals(listOf("books", "music"), listed.apps.map { it.appPackageName })
+        listed.apps.forEach { assertEquals(start, it.blocks.single().start) }
+        survey.submitAppUsageDay(study, PARTICIPANT_ID, date, listOf(
+            AppUsageAnswer("books", start, listOf("Adult")),
+            AppUsageAnswer("music", start, listOf("Child")),
+        ), rules)
+        val answered = detail()
+        assertEquals(AppUsageDayState.ANSWERED, answered.state)
+        assertEquals(listOf("books" to listOf("Adult"), "music" to listOf("Child")),
+            answered.apps.map { it.appPackageName to it.blocks.single().users })
+        return answered
     }
 
     @Test fun surveyAdmissionUsesTheDatabaseClock() = asResearcher {

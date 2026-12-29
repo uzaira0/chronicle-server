@@ -599,6 +599,31 @@ public open class StudyController @Inject constructor(
             LIMIT ? OFFSET ?
         """.trimIndent()
 
+        // Reduce to one row per upload before joining receipts. The dashboard needs no app labels.
+        internal val MODERN_IOS_UPLOAD_STATUS_SQL = """
+            WITH page AS MATERIALIZED (
+                SELECT DISTINCT s.study_id, s.participant_id
+                FROM public.streams s
+                WHERE s.study_id = ? AND EXISTS (
+                    SELECT 1 FROM public.ios_screen_time_captures t WHERE t.stream_id = s.stream_id
+                )
+                ORDER BY s.participant_id LIMIT ? OFFSET ?
+            ), receipts AS MATERIALIZED (
+                SELECT s.participant_id, s.device_id, t.upload_id, count(*) AS rows,
+                       max(t.observation_end_at + CASE WHEN t.observation_end_ns >= 500 AND h.record_id IS NOT NULL
+                            THEN interval '1 microsecond' ELSE interval '0' END) AS window_end
+                FROM public.ios_screen_time_captures t JOIN public.streams s USING (stream_id)
+                JOIN page USING (study_id, participant_id)
+                LEFT JOIN public.export_historical_ids h USING (stream_id, record_id)
+                GROUP BY s.participant_id, s.device_id, t.upload_id
+            )
+            SELECT participant_id, sum(rows)::bigint AS committed_rows,
+                   max(received_at) FILTER (WHERE received_at <= now()) AS last_committed_at,
+                   max(window_end) AS last_observation_end_at
+            FROM receipts JOIN public.uploads USING (device_id, upload_id)
+            GROUP BY participant_id ORDER BY participant_id
+        """.trimIndent()
+
         internal val GET_IOS_UPLOAD_STATUS_SQL = """
             SELECT ${PostgresColumns.PARTICIPANT_ID.name},
                    count(*)::bigint AS committed_rows,
@@ -2873,7 +2898,7 @@ public open class StudyController @Inject constructor(
         val result = linkedMapOf<String, IosUploadStatus>()
         storageResolver.getPlatformStorage().connection.use { conn ->
             val sql = if (StorageLayout.isModern(conn)) {
-                GET_IOS_UPLOAD_STATUS_SQL.replace("FROM ios_screen_time_usage", "FROM export_ios_screen_time_usage")
+                MODERN_IOS_UPLOAD_STATUS_SQL
             } else GET_IOS_UPLOAD_STATUS_SQL
             conn.prepareStatement(sql).use { ps ->
                 ps.setObject(1, studyId)

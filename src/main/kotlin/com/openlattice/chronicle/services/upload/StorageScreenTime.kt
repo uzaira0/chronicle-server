@@ -45,17 +45,30 @@ internal fun StorageIngest.screenTime(envelope: ScreenTimeUsageEnvelope): Int {
     })
 }
 
-// Only a new capture needs a physical item. Preserve the original labels on retries.
-internal fun StorageIngest.screenTimeItem(stream: Long, labels: Map<String, Any?>): Int {
-    val values = arrayOf(stream, labels["row_kind"], labels["app_name"], labels["bundle_identifier"],
-        labels["web_domain"], labels["category_name"])
-    return query("""
-        INSERT INTO screen_time_items (stream_id, row_kind, app_name, bundle_identifier, web_domain, category_name)
-        VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING screen_time_item_id
-    """, args = values) { it.getInt(1) }.singleOrNull() ?: query("""
-        SELECT screen_time_item_id FROM screen_time_items WHERE stream_id = ? AND row_kind = ?
-        AND (app_name, bundle_identifier, web_domain, category_name) IS NOT DISTINCT FROM (?, ?, ?, ?)
-    """, args = values) { it.getInt(1) }.single()
+// The stream lock held by prepare serializes this lookup and insert. A repeated label
+// must not consume another integer identity, even on an upload with all new record IDs.
+internal fun StorageIngest.screenTimeItems(
+    stream: Long, labels: Set<Map<String, Any?>>, encode: (Collection<Map<String, Any?>>) -> String,
+): Map<Map<String, Any?>, Int> {
+    val columns = "row_kind, app_name, bundle_identifier, web_domain, category_name"
+    fun items(sql: String, batch: Collection<Map<String, Any?>>) = query(sql, stream, encode(batch)) { rs ->
+        mapOf<String, Any?>("row_kind" to rs.getInt("row_kind"), "app_name" to rs.getString("app_name"),
+            "bundle_identifier" to rs.getString("bundle_identifier"), "web_domain" to rs.getString("web_domain"),
+            "category_name" to rs.getString("category_name")) to rs.getInt("screen_time_item_id")
+    }
+    val input = "json_populate_recordset(NULL::public.screen_time_items, ?::json)"
+    val ids = items("""
+        SELECT t.* FROM (SELECT * FROM public.screen_time_items WHERE stream_id = ?) t
+        JOIN $input i ON t.row_kind = i.row_kind AND
+          (t.app_name, t.bundle_identifier, t.web_domain, t.category_name) IS NOT DISTINCT FROM
+          (i.app_name, i.bundle_identifier, i.web_domain, i.category_name)
+    """, labels).toMap().toMutableMap()
+    val missing = labels - ids.keys
+    if (missing.isNotEmpty()) ids.putAll(items("""
+        INSERT INTO public.screen_time_items (stream_id, $columns)
+        SELECT ?, $columns FROM $input RETURNING *
+    """, missing))
+    return ids
 }
 
 private val enrich = setOf("pickups_without_app_count", "device_model") +

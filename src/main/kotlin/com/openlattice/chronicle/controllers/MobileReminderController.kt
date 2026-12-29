@@ -60,7 +60,7 @@ public open class MobileReminderController(
         val device = boundDevice(studyId, participantId, authentication)
         val status = enrollmentManager.getDeviceParticipationStatus(studyId, participantId)
         val forms = if (remindersActive(studyId, participantId, device, status)) {
-            buildForms(studyId, participantId)
+            buildForms(studyId, participantId, device)
         } else {
             emptyList()
         }
@@ -118,9 +118,9 @@ public open class MobileReminderController(
         !participantCollectionAcknowledgmentService.isCollectionHalted(studyId, participantId, it)
     } == true
 
-    private fun buildForms(studyId: UUID, participantId: String): List<MobileReminderForm> = buildList {
+    private fun buildForms(studyId: UUID, participantId: String, device: ApiKeyAuthenticationToken): List<MobileReminderForm> = buildList {
         val rules = appUsageDayRules(StudySettings(studyService.getStudySettings(studyId)))
-        // The survey admission decides whether the study asks about app usage at all (shared devices only).
+            .copy(reminderDevice = device.randomDeviceId, reminderKey = device.keyId)
         surveysManager.getAppUsageDays(studyId, participantId, rules)?.let { days ->
             add(
                 MobileReminderForm(

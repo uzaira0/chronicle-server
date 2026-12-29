@@ -984,7 +984,7 @@ class CollectionModuleCoverageMatrixDbTest {
 
     /**
      * The iOS Screen Time fixture families (record schemas 1 and 2) both land in ios_screen_time_usage, the table of
-     * the one Screen Time export, so a new record schema cannot land outside an export.
+     * both Screen Time exports, so a new record schema cannot land outside an export.
      */
     @Test
     fun `every Screen Time record schema fixture lands in the iOS Screen Time export lanes`() {
@@ -995,7 +995,7 @@ class CollectionModuleCoverageMatrixDbTest {
         assertEquals(setOf(IosCollectionSource.SCREEN_TIME.id), families.mapNotNull { it.collectionSource }.toSet())
         val screenTimeLanes = CollectionModuleContractMatrix.exportLaneToTable
             .filterValues { it == ChroniclePostgresTables.IOS_SCREEN_TIME_USAGE.name }.keys
-        assertEquals(setOf(ParticipantDataType.IosScreenTime.name), screenTimeLanes)
+        assertEquals(setOf(ParticipantDataType.IosScreenTime.name, ParticipantDataType.IosScreenTime15Min.name), screenTimeLanes)
         families.forEach { family ->
             assertEquals(family.family, ChroniclePostgresTables.IOS_SCREEN_TIME_USAGE.name, family.backendTable)
         }

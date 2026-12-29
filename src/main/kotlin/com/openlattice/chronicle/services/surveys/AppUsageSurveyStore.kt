@@ -4,6 +4,7 @@ import com.geekbeast.postgres.PostgresArrays
 import com.openlattice.chronicle.storage.ChroniclePostgresTables.Companion.APP_USAGE_SURVEY
 import com.openlattice.chronicle.storage.StorageLayout
 import com.openlattice.chronicle.storage.StorageResolver
+import com.openlattice.chronicle.storage.SurveyEnrollment
 import com.openlattice.chronicle.util.SqlFailures
 import java.sql.Connection
 import java.sql.ResultSet
@@ -165,10 +166,17 @@ internal class AppUsageSurveyStore(private val storageResolver: StorageResolver)
         }.filter { it.kind == UsageTransitionKind.SHUTDOWN || it.kind == UsageTransitionKind.STARTUP || it.app !in excluded }
     }
 
-    fun answers(connection: Connection, studyId: UUID, participantId: String): List<StoredAnswer> =
-        connection.prepareStatement(if (StorageLayout.isModern(connection)) MODERN_ANSWERS_SQL else ANSWERS_SQL).use { statement ->
+    fun answers(connection: Connection, studyId: UUID, participantId: String, enrollment: SurveyEnrollment? = null): List<StoredAnswer> {
+        val modern = StorageLayout.isModern(connection)
+        val query = if (modern) MODERN_ANSWERS_SQL else ANSWERS_SQL
+        // Answers are participant-level. Exclude legacy Android events and responses made before this phone enrolled.
+        val since = enrollment?.from?.takeIf { enrollment.iosDevice != null }
+        val column = if (modern) "submitted_at" else "submission_date"
+        val condition = if (since != null) " AND survey_date IS NOT NULL AND $column >= ?" else ""
+        return connection.prepareStatement(query + condition).use { statement ->
             statement.setObject(1, studyId)
             statement.setString(2, participantId)
+            if (since != null) statement.setObject(3, since.atOffset(ZoneOffset.UTC))
             statement.executeQuery().use { rows ->
                 generateSequence { if (rows.next()) rows else null }.map { row ->
                     StoredAnswer(row.getString("app_package_name"),
@@ -179,6 +187,7 @@ internal class AppUsageSurveyStore(private val storageResolver: StorageResolver)
                 }.toList()
             }
         }
+    }
 
     /** Plain inserts: an answer that already exists is a conflict, never silently kept or replaced. */
     fun insert(

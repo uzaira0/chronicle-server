@@ -170,8 +170,11 @@ internal class StorageIngest(
         return Prepared(fresh) { upload ->
             if (fresh == 0) return@Prepared
             val insertPayload = if (screenTime) {
-                mapper.writeValueAsString(incoming.filterKeys { it !in duplicates }.values.map { row ->
-                    row.fields.apply { put("screen_time_item_id", screenTimeItem(stream, checkNotNull(row.screenLabels))) }
+                val pending = incoming.filterKeys { it !in duplicates }.values
+                val items = screenTimeItems(stream, pending.mapTo(linkedSetOf()) { checkNotNull(it.screenLabels) },
+                    mapper::writeValueAsString)
+                mapper.writeValueAsString(pending.map { row ->
+                    row.fields.apply { put("screen_time_item_id", items.getValue(checkNotNull(row.screenLabels))) }
                 })
             } else payload
             check(execute("""

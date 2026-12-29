@@ -25,7 +25,10 @@ internal data class UsageTransition(val app: String, val label: String?, val at:
                                     val device: UUID? = null)
 
 /** How a study asks about one survey day. */
-public data class AppUsageDayRules(val zone: ZoneId, val thresholdSeconds: Int, val frequency: AppUsageFrequency)
+public data class AppUsageDayRules(
+    val zone: ZoneId, val thresholdSeconds: Int, val frequency: AppUsageFrequency,
+    val reminderDevice: UUID? = null, val reminderKey: UUID? = null, val accessCodeId: UUID? = null,
+)
 
 internal data class ListedApp(val app: String, val label: String, val blocks: List<OpenEndRange<Instant>>) {
     /** The stored answer to [block] of this app, if there is one. */

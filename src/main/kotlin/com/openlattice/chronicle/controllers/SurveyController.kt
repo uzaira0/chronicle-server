@@ -234,7 +234,13 @@ public open class SurveyController @Inject constructor(
     ): DeviceUsage {
         val realStudyId = resolveUsageSurveyStudy(studyId, participantId, startDateTime, endDateTime)
         // Participant format validation prevents injection; data query is scoped to (studyId, participantId)
-        val deviceUsageData = surveysService.getDeviceUsageData(realStudyId, participantId, startDateTime, endDateTime)
+        val deviceUsageData = if (ParticipantFormAccessFilter.currentScope() == null) {
+            surveysService.getDeviceUsageData(realStudyId, participantId, startDateTime, endDateTime)
+        } else {
+            // A survey link cannot bypass the ended-day, current-device and consent rules for Screen Time.
+            surveysService.getParticipantAndroidUsage(realStudyId, participantId, startDateTime, endDateTime)
+                ?: throw ForbiddenException(Messages.get(ParticipantFormAccessFilter.INVALID_SESSION_MESSAGE_KEY))
+        }
 
         val threshold = thresholdInSeconds ?: (studyService.getStudySettings(realStudyId)
             .getOrDefault(StudySettingType.Survey, SurveySettings()) as SurveySettings).deviceUsageThresholdInSeconds
@@ -266,6 +272,7 @@ public open class SurveyController @Inject constructor(
         }
         requireKnownParticipant(realStudyId, participantId)
         return realStudyId to appUsageDayRules(StudySettings(studyService.getStudySettings(realStudyId)))
+            .copy(accessCodeId = scope?.accessCodeId)
     }
 
     private fun auditAppUsageRead(studyId: UUID, participantId: String) = auditService.logWithContext {

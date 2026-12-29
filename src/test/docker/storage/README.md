@@ -20,6 +20,27 @@ role and removes the container and its anonymous volumes. The SQL files beginnin
 with `R__` come from the platform's `scripts/generate-chronicle-contracts.py`.
 Keep storage codes stable. Retire sources by marking them inactive.
 
+## Measure Screen Time downloads
+
+Run both classes through the same JUnit 4 runner on the compiled test
+classpath with the native sensor library. The script provides a disposable
+encrypted database. Without its port, these classes skip the database checks.
+
+```sh
+src/test/docker/storage/run-fresh.sh "${runner[@]}" \
+  com.openlattice.chronicle.services.download.FreshResearchExportTest \
+  com.openlattice.chronicle.services.download.FreshScreenTimeExportPlanTest
+```
+
+The first class checks corrections, incomplete quarters and survey backfills.
+The second uses synthetic readings with row security active. It leaves the
+18 streams and three devices without refreshed statistics. The day case
+has 27,775 repeated captures across 198 uploads. The month case selects
+two participants with four readings per hour. Check the capture visits,
+temporary blocks and output counts alongside the SQL and CSV timings.
+The comparison with the previous hourly query uses stable labels and
+monotonic readings, where both queries should return identical rows.
+
 ## Replay captured sensor data and recovery checkpoints
 
 Supply a JUnit 4 runner on the compiled test classpath with the native sensor

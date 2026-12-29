@@ -9,6 +9,7 @@ import com.openlattice.chronicle.authorization.principals.Principals
 import com.openlattice.chronicle.services.apikeys.ApiKeyService
 import com.openlattice.chronicle.services.enrollment.loadLockedStudy
 import com.openlattice.chronicle.storage.StorageResolver
+import com.openlattice.chronicle.storage.recordTable
 import com.openlattice.chronicle.storage.ConsentRecovery
 import com.openlattice.chronicle.study.ParticipantDataPurgeSummary
 import com.openlattice.chronicle.study.ParticipantPurgeRequest
@@ -237,6 +238,17 @@ public open class ParticipantPurgeService(
         val sql = if (asset.tableName == "export_android_sensor_data") {
             "SELECT COALESCE(sum(reading_count), 0) FROM android_sensor_bursts JOIN streams USING (stream_id) " +
                 "WHERE study_id = ? AND participant_id = ?"
+        } else if (asset.tableName.startsWith("export_")) {
+            val table = recordTable(asset.tableName.removePrefix("export_"))
+            // Android and iOS diagnostics share one physical table.
+            val source = when (asset.tableName) {
+                "export_upload_diagnostics" -> "android_upload_diagnostics"
+                "export_ios_upload_diagnostics" -> "ios_chronicle_diagnostics"
+                else -> null
+            }
+            val filter = source?.let { " AND source_id IN (SELECT source_id FROM public.sources WHERE name = '$it')" }.orEmpty()
+            "SELECT count(*) FROM public.$table JOIN public.streams USING (stream_id) " +
+                "WHERE study_id = ? AND participant_id = ?$filter"
         } else ChronicleDataAssetRegistry.participantStatement(asset, ParticipantAssetOperation.COUNT)
         return connection.prepareStatement(sql).use { ps ->
             ps.bindErasureStudyId(studyId)

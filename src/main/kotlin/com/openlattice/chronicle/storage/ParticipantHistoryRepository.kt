@@ -19,6 +19,22 @@ import java.util.UUID
  * later, a different phone model under the same enrollment, and silence form answers.
  */
 internal class ParticipantHistoryRepository(private val connection: Connection) {
+    /** Read only this enrollment's answer, using the same order as the sharing history export. */
+    fun isShared(studyId: UUID, participantId: String, device: UUID): Boolean = connection.prepareStatement(
+        """
+        WITH sharing_history AS (
+            SELECT * FROM participant_history
+            WHERE study_id = ? AND participant_id = ? AND random_device_id = ? AND event_kind = 'SHARED_DEVICE'
+        ), $SHARING_TIMES_SQL
+        SELECT value_after FROM sharing_times
+        ORDER BY effective_at DESC, recorded_at DESC, history_id DESC LIMIT 1
+        """.trimIndent(),
+    ).use { statement ->
+        statement.setObject(1, studyId)
+        statement.setString(2, participantId)
+        statement.setObject(3, device)
+        statement.executeQuery().use { it.next() && it.getString(1) == DeviceSharingStatus.SHARED.wireValue }
+    }
 
     fun recordSharedDevice(
         studyId: UUID, participantId: String, randomDeviceId: UUID?, platform: SourceDeviceType?, sharedDevice: Boolean,

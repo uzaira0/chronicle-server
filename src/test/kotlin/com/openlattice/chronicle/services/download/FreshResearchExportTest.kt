@@ -1,6 +1,7 @@
 package com.openlattice.chronicle.services.download
 
 import com.openlattice.chronicle.testing.executeFixture
+import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.node.ObjectNode
 import com.geekbeast.configuration.postgres.PostgresFlavor
 import com.geekbeast.mappers.mappers.ObjectMappers
@@ -68,6 +69,8 @@ import com.openlattice.chronicle.services.studies.CollectionUploadRequest
 import com.openlattice.chronicle.services.surveys.AppUsageAnswerRow
 import com.openlattice.chronicle.services.surveys.AppUsageSurveyStore
 import com.openlattice.chronicle.services.surveys.ListedApp
+import com.openlattice.chronicle.services.surveys.SurveysService
+import com.openlattice.chronicle.services.surveys.screenTimeHours
 import com.openlattice.chronicle.services.timeusediary.TimeUseDiaryService
 import com.openlattice.chronicle.services.upload.ScreenTimeUsageEnvelope
 import com.openlattice.chronicle.services.upload.ScreenTimeUsageRecord
@@ -103,6 +106,7 @@ import com.openlattice.chronicle.storage.AndroidSensorAvailabilityRepository
 import com.openlattice.chronicle.storage.ParticipantHistoryRepository
 import com.openlattice.chronicle.storage.PinnedPlatformConnection
 import com.openlattice.chronicle.storage.ResolvedStorage
+import com.openlattice.chronicle.storage.ScreenTimeUsageCaptures
 import com.openlattice.chronicle.storage.StorageResolver
 import com.openlattice.chronicle.study.ParticipantDataType
 import com.openlattice.chronicle.timeusediary.TimeUseDiaryDownloadDataType
@@ -110,7 +114,10 @@ import com.zaxxer.hikari.HikariDataSource
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertThrows
+import com.geekbeast.jdbc.SqlFailures
 import org.junit.Assume.assumeNotNull
+import com.openlattice.chronicle.controllers.StudyController
 import org.junit.Test
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
@@ -183,6 +190,8 @@ class FreshResearchExportTest {
             questionnaireV2(sql, DataDownloadService(resolver))
             delayedScreenTimeRead(sql, resolver)
             millisecondExports(sql, resolver)
+            screenTimeFreshness(sql, DataDownloadService(resolver))
+            quarterHours(sql, DataDownloadService(resolver))
         }
     }
 
@@ -414,6 +423,155 @@ class FreshResearchExportTest {
         assertTrue(saved.required("selected_app_count").isNull)
     }
 
+    private fun screenTimeFreshness(sql: Statement, downloads: DataDownloadService) {
+        val hour = start.plusHours(8)
+        val end = hour.plusHours(1)
+        val original = ScreenTimeUsageRecord(id(501), ScreenTimeUsageRowKind.application, end.plusMinutes(1),
+            hour, end, zone, appName = "Maps", bundleIdentifier = "org.example.maps", categoryName = "Travel",
+            durationSeconds = 300, captureSequenceGeneration = id(510), captureSequence = 1,
+            screenTimeUpdatedAt = end.plusNanos(500))
+        val correction = original.copy(id = id(502), capturedAt = end.plusMinutes(2), appName = "Mapas",
+            categoryName = "Viajes", durationSeconds = 80, captureSequence = 2, screenTimeUpdatedAt = end.plusNanos(501))
+        val device = correction.copy(id = id(503), rowKind = ScreenTimeUsageRowKind.DEVICE_HOUR,
+            appName = null, bundleIdentifier = null, categoryName = null, captureSequence = 3)
+        val stale = original.copy(id = id(504), capturedAt = end.plusMinutes(3), captureSequence = 4)
+        val reset = stale.copy(id = id(505), capturedAt = end.plusMinutes(4),
+            captureSequenceGeneration = id(511), captureSequence = 1)
+        val writer = StorageIngest(sql.connection, CollectionUploadRequest(study, "fixture", ios, null, null), 300, 200)
+        writer.screenTime(ScreenTimeUsageEnvelope(2, reset.capturedAt, listOf(original, correction, device, stale, reset)))
+
+        fun rows(people: Set<String>, from: OffsetDateTime, to: OffsetDateTime) =
+            downloads.getParticipantsCollectionData(study, people, ParticipantDataType.IosScreenTime, from, to)
+                .filter { it["row_kind"] == "application" }
+        val winner = rows(emptySet(), hour, hour.plusNanos(1)).single()
+        assertEquals("Mapas", winner["app_name"])
+        assertEquals(80, winner["duration_seconds"])
+        assertEquals(winner, rows(setOf("fixture"), hour, end).single())
+        assertTrue(rows(setOf("other"), hour, end).isEmpty())
+        assertTrue(rows(emptySet(), hour.minusNanos(1), hour).isEmpty())
+
+        fun survey(from: OffsetDateTime, to: OffsetDateTime) =
+            sql.connection.prepareStatement(SurveysService.MODERN_DEVICE_USAGE_IOS_SQL).use { ps ->
+                ps.setObject(1, study)
+                ps.setString(2, "fixture")
+                ScreenTimeUsageCaptures.bindModernRange(ps, 3, from, to)
+                ps.executeQuery().use { rs -> buildList { while (rs.next()) add(rs.getString(2) to rs.getInt(3)) } }
+            }
+        assertEquals(listOf("Viajes" to 80), survey(end.minusNanos(1), end))
+        assertTrue(survey(end, end.plusNanos(1)).isEmpty())
+        val frame = screenTimeHours(sql.connection, study, "fixture", ios, hour.toInstant()..<end.toInstant())
+        assertEquals(listOf(false, true), frame.map { it.deviceHour })
+        assertEquals(listOf(80, 80), frame.map { it.seconds })
+        val total = device.copy(id = id(506), capturedAt = end.plusMinutes(5), captureSequence = 5,
+            screenTimeUpdatedAt = end.plusMinutes(5), durationSeconds = 120)
+        writer.screenTime(ScreenTimeUsageEnvelope(2, total.capturedAt, listOf(total)))
+        val after = screenTimeHours(sql.connection, study, "fixture", ios, hour.toInstant()..<end.toInstant())
+        assertEquals(listOf(80, 120), after.map { it.seconds })
+
+        sql.execute("SET LOCAL app.authorized_studies = ''")
+        assertTrue(survey(hour, end).isEmpty())
+        sql.executeFixture("SELECT set_config('app.authorized_studies', ?, true)", study)
+    }
+
+    private fun quarterHours(sql: Statement, downloads: DataDownloadService) {
+        val writer = StorageIngest(sql.connection, CollectionUploadRequest(study, "fixture", ios, null, null), 300, 200)
+        val hour = start.plusHours(10)
+        val end = hour.plusHours(1)
+        fun read(n: Int, seconds: Int, stale: Boolean = false): ScreenTimeUsageRecord {
+            val at = hour.plusMinutes(15L * n).plusSeconds(4)
+            return ScreenTimeUsageRecord(id(600 + n), ScreenTimeUsageRowKind.DEVICE_HOUR, at,
+                hour, end, zone, durationSeconds = seconds, screenTimeUpdatedAt = if (stale) hour else at)
+        }
+        fun upload(vararg rows: ScreenTimeUsageRecord) {
+            assertEquals(rows.size, writer.screenTime(ScreenTimeUsageEnvelope(2, rows.last().capturedAt, rows.toList())))
+        }
+        fun slots(from: OffsetDateTime = hour, to: OffsetDateTime = end, people: Set<String> = setOf("fixture"),
+                  typed: Boolean = false) = downloads.getParticipantsCollectionData(
+            study, people, ParticipantDataType.IosScreenTime15Min, from, to, typed) as PostgresDownloadWrapper
+        fun itemSequence(): Long {
+            sql.execute("RESET ROLE")
+            val value = sql.executeQuery("SELECT currval(pg_get_serial_sequence('screen_time_items','screen_time_item_id'))")
+                .use { it.next(); it.getLong(1) }
+            sql.execute("SET LOCAL ROLE chronicle_app")
+            return value
+        }
+
+        // The first quarter is unchanged on retry. A later read must never span the missing second endpoint.
+        upload(read(1, 100), read(3, 240, stale = true), read(4, 340))
+        val incomplete = mapper.readTree(jsonBytes(slots(typed = true), 4))
+        assertEquals(listOf("observed", "missing", "missing", "stale"), incomplete.map { it["status"].asText() })
+        assertTrue(incomplete.drop(1).all { it["observed_change_seconds"].isNull })
+        val before = itemSequence()
+        val refreshed = read(3, 240).copy(id = id(613), capturedAt = hour.plusMinutes(45).plusSeconds(5))
+        upload(read(1, 100), read(2, 100), refreshed)
+        assertEquals(before, itemSequence())
+        val complete = parseExportCsv(csvBytes(slots(people = emptySet())).decodeToString())
+        assertEquals(listOf("100", "0", "140", "100"), complete.map { it.getValue("observed_change_seconds") })
+        assertEquals("0", complete.first().getValue("start_total_seconds"))
+        assertEquals("0", parseExportCsv(csvBytes(slots(hour.plusMinutes(15), hour.plusMinutes(30))).decodeToString())
+            .single().getValue("observed_change_seconds"))
+        assertTrue(slots(people = setOf("other")).none())
+        assertEquals(1, slots(hour, hour.plusNanos(1)).count())
+        assertTrue(slots(hour.plusNanos(1), hour.plusMinutes(15)).none())
+        // A newer clock can lower a prior value, but a late hour-level correction cannot be assigned to :45.
+        val revised = read(1, 80).copy(id = id(614), capturedAt = hour.plusMinutes(15).plusSeconds(6),
+            screenTimeUpdatedAt = hour.plusMinutes(15).plusSeconds(6))
+        upload(revised, read(4, 200).copy(id = id(615), capturedAt = end.plusMinutes(8), screenTimeUpdatedAt = end.plusMinutes(8)))
+        assertEquals(listOf(80, 20, 140, 100), slots().map { it["observed_change_seconds"] })
+        val hourly = downloads.getParticipantsCollectionData(study, setOf("fixture"), ParticipantDataType.IosScreenTime, hour, end)
+        assertEquals(200, hourly.single()["duration_seconds"])
+
+        val next = listOf(300, 20, 1500, 1600).mapIndexed { i, seconds ->
+            val at = end.plusMinutes(15L * (i + 1))
+            read(i + 1, seconds).copy(id = id(620 + i), capturedAt = at, observationStart = end,
+                observationEnd = end.plusHours(1), screenTimeUpdatedAt = at)
+        }
+        upload(*next.toTypedArray())
+        val corrected = mapper.readTree(jsonBytes(slots(end, end.plusHours(1), typed = true), 4))
+        assertEquals(listOf("observed", "correction", "correction", "observed"), corrected.map { it["status"].asText() })
+        assertTrue(corrected[1]["observed_change_seconds"].isNull && corrected[2]["observed_change_seconds"].isNull)
+
+        // A phone total does not prove an omitted app had zero usage.
+        val app = refreshed.copy(id = id(630), rowKind = ScreenTimeUsageRowKind.application,
+            appName = "Maps", bundleIdentifier = "org.example.maps", durationSeconds = 75)
+        upload(app)
+        fun maps() = parseExportCsv(csvBytes(slots()).decodeToString()).filter { it["bundle_identifier"] == "org.example.maps" }
+        val partial = maps()
+        assertEquals(listOf("missing", "missing", "first_seen", "missing"), partial.map { it["status"] })
+        assertEquals("75", partial[2]["end_total_seconds"])
+        assertEquals("", partial[2].getValue("observed_change_seconds"))
+        upload(read(2, 20).copy(id = id(631), rowKind = app.rowKind, appName = "Mapas",
+            bundleIdentifier = app.bundleIdentifier))
+        assertEquals("55", maps()[2]["observed_change_seconds"])
+
+        // Readings from two device families on one account cannot form a pair.
+        upload(app.copy(id = id(632), deviceModel = "iPad", durationSeconds = 10))
+        val tablet = maps().filter { it["device_model"] == "iPad" }
+        assertEquals("first_seen", tablet.last()["status"])
+        assertEquals("", tablet.last().getValue("observed_change_seconds"))
+
+        checkScreenTimeStatus(sql, end.plusHours(1))
+        sql.execute("SET LOCAL app.authorized_studies = ''")
+        val denied = assertThrows(SqlFailures.StorageFailure::class.java) { slots().none() }
+        assertEquals("57014", denied.sqlState)
+        sql.executeFixture("SELECT set_config('app.authorized_studies', ?, true)", study)
+    }
+
+    private fun checkScreenTimeStatus(sql: Statement, latestEnd: OffsetDateTime) {
+        sql.connection.prepareStatement(StudyController.MODERN_IOS_UPLOAD_STATUS_SQL).use { ps ->
+            ps.setObject(1, study); ps.setInt(2, 10); ps.setInt(3, 0)
+            ps.executeQuery().use { rs ->
+                assertTrue(rs.next())
+                assertEquals("fixture", rs.getString("participant_id"))
+                assertEquals(latestEnd.toInstant(), rs.getObject("last_observation_end_at", OffsetDateTime::class.java).toInstant())
+            }
+        }
+        sql.connection.prepareStatement(ScreenTimeUsageCaptures.MODERN_CAPTURE_DAYS_SQL).use { ps ->
+            ps.setString(1, study.toString())
+            ps.executeQuery().use { rs -> assertTrue(rs.next()); assertEquals("fixture", rs.getString(2)) }
+        }
+    }
+
     private fun questionnaireV2(sql: Statement, downloads: DataDownloadService) {
         // Same participant, question and completion time as the frozen submission, inserted out of order.
         sql.executeFixture("""
@@ -490,8 +648,9 @@ class FreshResearchExportTest {
         val downloads = DataDownloadService(resolver)
         val result = linkedMapOf<String, ByteArray>()
         // The server-made files use ServerMadeExports rather than the stored record reader.
-        val serverMade = setOf(ParticipantDataType.AndroidCombinedUsage, ParticipantDataType.AndroidOriginalChronicleUsage,
-            ParticipantDataType.StudyDates, ParticipantDataType.EnrolledDevices, ParticipantDataType.DeviceSharing,
+        val serverMade = setOf(ParticipantDataType.IosScreenTime15Min, ParticipantDataType.AndroidCombinedUsage,
+            ParticipantDataType.AndroidOriginalChronicleUsage, ParticipantDataType.StudyDates,
+            ParticipantDataType.EnrolledDevices, ParticipantDataType.DeviceSharing,
             ParticipantDataType.ParticipantHistory, ParticipantDataType.StudyTeamNotes, ParticipantDataType.ServerAvailability)
         for (type in ParticipantDataType.entries - serverMade) {
             val expected = when (type) {
@@ -529,14 +688,60 @@ class FreshResearchExportTest {
                 Files.write(support.resolve("$name.csv"), csvBytes(rows as PostgresDownloadWrapper), CREATE_NEW)
             }
             System.getenv("STORAGE_PUBLISHED_DIR")?.let {
-                writeReference(Path.of(it), Files.createDirectory(root.resolve("reference")), result)
+                PublishedResearchExports(mapper, phone, ::id).writeReference(
+                    Path.of(it), Files.createDirectory(root.resolve("reference")), result,
+                )
             }
         }
     }
 
+    private fun questionnaireAndDiaries(
+        resolver: StorageResolver, downloads: DataDownloadService, result: MutableMap<String, ByteArray>,
+    ) {
+        val responses = downloads.getQuestionnaireResponses(study, id(41)) as PostgresDownloadWrapper
+        result["QuestionnaireResponses.json"] = jsonBytes(responses, 1)
+        result["QuestionnaireResponses.csv"] = csvBytes(responses)
+        val yaml = MockHttpOutputMessage()
+        json.write(responses, responses.javaClass, CustomMediaType.TEXT_YAML, yaml)
+        val answers = ObjectMappers.getYamlMapper().readTree(yaml.bodyAsBytes)
+        assertEquals(mapper.readTree(result.getValue("QuestionnaireResponses.json")), answers)
+        assertEquals("{Reading,Home}", answers[0]["response"].asText())
+        result["QuestionnaireResponses.yaml"] = yaml.bodyAsBytes
+
+        val source = resolver.getPlatformReadStorage()
+        whenever(resolver.getPlatformReadStorage(PostgresFlavor.VANILLA)).thenReturn(source)
+        val diaries = TimeUseDiaryService(resolver, mock(), mock())
+        for (type in TimeUseDiaryDownloadDataType.entries) {
+            val rows = diaries.getStudyTUDSubmissions(study, setOf("fixture"), type,
+                first, last) as TimeUseDiaryPostgresDownloadWrapper
+            val expected = rows.flatten()
+            assertEquals(type.name, 1, expected.size)
+            val output = MockHttpOutputMessage()
+            TimeUseDiaryDownloadCsvHttpMessageConverter().write(rows, rows.javaClass, CustomMediaType.TEXT_CSV, output)
+            result["TimeUseDiary_$type.csv"] = output.bodyAsBytes
+        }
+    }
+
+    private fun download(
+        service: DataDownloadService, type: ParticipantDataType, people: Set<String>, typed: Boolean = false,
+    ): PostgresDownloadWrapper {
+        return when (type) {
+            ParticipantDataType.AndroidAppUsage -> service.getParticipantsUsageEventsData(study, people, first, last, typed = typed)
+            ParticipantDataType.AndroidChronicleDiagnostics ->
+                service.getParticipantsUploadDiagnosticsData(study, people, first, last, ZoneOffset.UTC, typed)
+            ParticipantDataType.AndroidSensor -> service.getParticipantsAndroidSensorData(study, people, first, last, typed = typed)
+            ParticipantDataType.AppUsageSurvey -> service.getParticipantsAppUsageSurveyData(study, people, first, last, ZoneOffset.UTC, typed)
+            else -> service.getParticipantsCollectionData(study, people, type, first, last, typed)
+        } as PostgresDownloadWrapper
+    }
+}
+
+private class PublishedResearchExports(
+    private val mapper: ObjectMapper, private val phone: UUID, private val id: (Int) -> UUID,
+) {
     // Retain the entire pre-split, pinned PG19 reference. The platform compares the changed columns
     // and all newly separated outputs, including the independent session, on disk in every format.
-    private fun writeReference(directory: Path, reference: Path, result: Map<String, ByteArray>) {
+    fun writeReference(directory: Path, reference: Path, result: Map<String, ByteArray>) {
         val hashes = Files.readAllLines(Path.of("../tests/deployment/storage-preprocessing.expected.jsonl"))
             .map { mapper.readTree(it) }.filter { it.has("publishedSha256") }
             .associate { it.required("file").asText() to it.required("publishedSha256").asText() }
@@ -601,45 +806,5 @@ class FreshResearchExportTest {
             if (file.endsWith(".v2.json")) row.put("timezone_provenance", "reported_at_read")
         }
         return rows.toString()
-    }
-
-    private fun questionnaireAndDiaries(
-        resolver: StorageResolver, downloads: DataDownloadService, result: MutableMap<String, ByteArray>,
-    ) {
-        val responses = downloads.getQuestionnaireResponses(study, id(41)) as PostgresDownloadWrapper
-        result["QuestionnaireResponses.json"] = jsonBytes(responses, 1)
-        result["QuestionnaireResponses.csv"] = csvBytes(responses)
-        val yaml = MockHttpOutputMessage()
-        json.write(responses, responses.javaClass, CustomMediaType.TEXT_YAML, yaml)
-        val answers = ObjectMappers.getYamlMapper().readTree(yaml.bodyAsBytes)
-        assertEquals(mapper.readTree(result.getValue("QuestionnaireResponses.json")), answers)
-        assertEquals("{Reading,Home}", answers[0]["response"].asText())
-        result["QuestionnaireResponses.yaml"] = yaml.bodyAsBytes
-
-        val source = resolver.getPlatformReadStorage()
-        whenever(resolver.getPlatformReadStorage(PostgresFlavor.VANILLA)).thenReturn(source)
-        val diaries = TimeUseDiaryService(resolver, mock(), mock())
-        for (type in TimeUseDiaryDownloadDataType.entries) {
-            val rows = diaries.getStudyTUDSubmissions(study, setOf("fixture"), type,
-                first, last) as TimeUseDiaryPostgresDownloadWrapper
-            val expected = rows.flatten()
-            assertEquals(type.name, 1, expected.size)
-            val output = MockHttpOutputMessage()
-            TimeUseDiaryDownloadCsvHttpMessageConverter().write(rows, rows.javaClass, CustomMediaType.TEXT_CSV, output)
-            result["TimeUseDiary_$type.csv"] = output.bodyAsBytes
-        }
-    }
-
-    private fun download(
-        service: DataDownloadService, type: ParticipantDataType, people: Set<String>, typed: Boolean = false,
-    ): PostgresDownloadWrapper {
-        return when (type) {
-            ParticipantDataType.AndroidAppUsage -> service.getParticipantsUsageEventsData(study, people, first, last, typed = typed)
-            ParticipantDataType.AndroidChronicleDiagnostics ->
-                service.getParticipantsUploadDiagnosticsData(study, people, first, last, ZoneOffset.UTC, typed)
-            ParticipantDataType.AndroidSensor -> service.getParticipantsAndroidSensorData(study, people, first, last, typed = typed)
-            ParticipantDataType.AppUsageSurvey -> service.getParticipantsAppUsageSurveyData(study, people, first, last, ZoneOffset.UTC, typed)
-            else -> service.getParticipantsCollectionData(study, people, type, first, last, typed)
-        } as PostgresDownloadWrapper
     }
 }

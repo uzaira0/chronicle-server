@@ -234,59 +234,66 @@ public open class SurveysService(
     private fun excludedApps(studyId: UUID): Collection<String> =
         filteredApps[studyId] ?: scheduledTasksManager.systemAppPackageNames
 
-    /** Survey reads see the participant's admitted enrolled time (null when refused), in a transaction of their own. */
-    private fun <T> surveyRead(studyId: UUID, participantId: String, read: (Connection, SurveyEnrollment?) -> T): T =
-        storageResolver.getPlatformStorage().connection.use { connection ->
-            connection.withTransaction(rollbackOnSuccess = true) {
-                read(connection, ParticipantCollectionGate(connection).surveyEnrollment(studyId, participantId))
-            }
-        }
-
     /** Each ended day's apps for [days], from one read of the span they cover. */
-    private fun listings(studyId: UUID, participantId: String, enrollment: SurveyEnrollment, days: List<LocalDate>,
-                         rules: AppUsageDayRules): Map<LocalDate, List<ListedApp>> {
+    private fun listings(connection: Connection, studyId: UUID, participantId: String, enrollment: SurveyEnrollment,
+                         days: List<LocalDate>, rules: AppUsageDayRules): Map<LocalDate, SurveyListing> {
         if (days.isEmpty()) return emptyMap()
         val span = AppUsageDays.bounds(days.first(), rules.zone).start..<AppUsageDays.bounds(days.last(), rules.zone).endExclusive
+        if (enrollment.iosDevice != null) {
+            val excluded = excludedApps(studyId).toSet()
+            val readings = screenTimeHours(connection, studyId, participantId, enrollment.iosDevice, span)
+                .groupBy { it.start.atZone(rules.zone).toLocalDate() }
+            return days.associateWith { date ->
+                screenTimeListing(date, rules, enrollment, readings[date].orEmpty(), excluded)
+            }.filterValues { it.coverage?.expectedHours != 0 }
+        }
         val transitions = surveyStore.transitions(studyId, participantId, span, excludedApps(studyId))
         val intervals = AppUsageDays.foreground(transitions, span, enrollment.stops)
         val labels = transitions.filter { !it.label.isNullOrBlank() }.sortedBy { it.at }.associate { it.app to checkNotNull(it.label) }
         return days.associateWith { date ->
-            AppUsageDays.listing(intervals, labels, checkNotNull(AppUsageDays.window(date, rules.zone, enrollment)),
-                AppUsageDays.blocks(date, rules.zone, rules.frequency), rules.thresholdSeconds)
+            SurveyListing(AppUsageDays.listing(intervals, labels, checkNotNull(AppUsageDays.window(date, rules.zone, enrollment)),
+                AppUsageDays.blocks(date, rules.zone, rules.frequency), rules.thresholdSeconds))
         }
     }
 
     override fun getAppUsageDays(studyId: UUID, participantId: String, rules: AppUsageDayRules): AppUsageSurveyDays? =
-        surveyRead(studyId, participantId) { connection, admitted ->
+        storageResolver.surveyRead(studyId, participantId, rules.accessCodeId) { connection, admitted ->
             val enrollment = admitted ?: return@surveyRead null
+            if (enrollment.iosDevice != null && rules.reminderKey != null) {
+                if (rules.reminderDevice != enrollment.iosDevice || rules.reminderKey != enrollment.iosKey) return@surveyRead null
+            }
             val now = clock.instant()
             val days = AppUsageDays.endedDays(rules.zone, enrollment, now)
-            val stored = surveyStore.answers(connection, studyId, participantId)
-            val listed = listings(studyId, participantId, enrollment, days, rules)
-            AppUsageSurveyDays(rules.zone.id, now.atZone(rules.zone).toLocalDate(), days.map { date ->
-                AppUsageSurveyDay(date, AppUsageDays.state(listed.getValue(date), AppUsageDays.answersOf(date, rules.zone, stored)))
+            val stored = surveyStore.answers(connection, studyId, participantId, enrollment)
+            val listed = listings(connection, studyId, participantId, enrollment, days, rules)
+            AppUsageSurveyDays(rules.zone.id, now.atZone(rules.zone).toLocalDate(), listed.mapNotNull { (date, listing) ->
+                // The page shows missing coverage. A reminder should only ask about a day that can be answered.
+                if (rules.reminderKey != null && listing.apps.isEmpty() && !listing.canConfirmEmpty) return@mapNotNull null
+                AppUsageSurveyDay(date, AppUsageDays.state(listing.apps, AppUsageDays.answersOf(date, rules.zone, stored)),
+                    listing.coverage)
             })
         }
 
     public fun getAppUsageDay(studyId: UUID, participantId: String, date: LocalDate, rules: AppUsageDayRules): AppUsageDaySurvey =
-        surveyRead(studyId, participantId) { connection, admitted ->
+        storageResolver.surveyRead(studyId, participantId, rules.accessCodeId) { connection, admitted ->
             val enrollment = admitted ?: throw CollectionUnavailableException(CollectionUnavailableException.Scope.PARTICIPANT)
-            val listed = endedDayListing(studyId, participantId, enrollment, date, rules)
-            val answers = AppUsageDays.answersOf(date, rules.zone, surveyStore.answers(connection, studyId, participantId))
-            AppUsageDaySurvey(date, rules.zone.id, AppUsageDays.state(listed, answers), listed.map { app ->
+            val listed = endedDayListing(connection, studyId, participantId, enrollment, date, rules)
+            val answers = AppUsageDays.answersOf(date, rules.zone, surveyStore.answers(connection, studyId, participantId, enrollment))
+            AppUsageDaySurvey(date, rules.zone.id, AppUsageDays.state(listed.apps, answers), listed.apps.map { app ->
                 AppUsageDayApp(app.app, app.label, app.blocks.map { block ->
                     AppUsageBlock(block.start.atZone(rules.zone).toOffsetDateTime(),
                         block.endExclusive.atZone(rules.zone).toOffsetDateTime(), app.answer(block, answers)?.users)
                 })
-            })
+            }, listed.coverage)
         }
 
-    private fun endedDayListing(studyId: UUID, participantId: String, enrollment: SurveyEnrollment, date: LocalDate,
-                                rules: AppUsageDayRules): List<ListedApp> {
+    private fun endedDayListing(connection: Connection, studyId: UUID, participantId: String, enrollment: SurveyEnrollment,
+                                date: LocalDate, rules: AppUsageDayRules): SurveyListing {
         if (date !in AppUsageDays.endedDays(rules.zone, enrollment, clock.instant())) {
             throw AppUsageDayConflictException(AppUsageDayConflict.DAY_UNAVAILABLE)
         }
-        return listings(studyId, participantId, enrollment, listOf(date), rules).getValue(date)
+        return listings(connection, studyId, participantId, enrollment, listOf(date), rules)[date]
+            ?: throw AppUsageDayConflictException(AppUsageDayConflict.DAY_UNAVAILABLE)
     }
 
     /** A researcher's submission: the same day rules in a transaction of its own. */
@@ -308,12 +315,15 @@ public open class SurveysService(
                                  answers: List<AppUsageAnswer>, rules: AppUsageDayRules) {
         val enrollment = ParticipantCollectionGate(connection).surveyEnrollment(studyId, participantId)
             ?: throw CollectionUnavailableException(CollectionUnavailableException.Scope.PARTICIPANT)
-        val listed = endedDayListing(studyId, participantId, enrollment, date, rules)
-        val stored = AppUsageDays.answersOf(date, rules.zone, surveyStore.answers(connection, studyId, participantId))
+        val listed = endedDayListing(connection, studyId, participantId, enrollment, date, rules)
+        if (answers.isEmpty() && !listed.canConfirmEmpty) {
+            throw AppUsageDayConflictException(AppUsageDayConflict.DAY_UNAVAILABLE)
+        }
+        val stored = AppUsageDays.answersOf(date, rules.zone, surveyStore.answers(connection, studyId, participantId, enrollment))
         require(answers.distinctBy { it.appPackageName to it.blockStart.toInstant() }.size == answers.size) {
             "Each app and block is answered once"
         }
-        val rows = AppUsageDays.rows(listed, stored, answers, AppUsageDays.bounds(date, rules.zone).start)
+        val rows = AppUsageDays.rows(listed.apps, stored, answers, AppUsageDays.bounds(date, rules.zone).start)
         if (!surveyStore.insert(connection, studyId, participantId, date, rules.zone, OffsetDateTime.now(clock), rows)) {
             throw AppUsageDayConflictException(AppUsageDayConflict.ALREADY_ANSWERED)
         }
@@ -392,19 +402,23 @@ public open class SurveysService(
         endDateTime: OffsetDateTime,
     ): DeviceUsage {
         val iosDeviceUsage = getIosDeviceUsageData(realStudyId, participantId, startDateTime, endDateTime)
-        // Android foreground time follows the survey's one session rule, up to the server's now.
-        val span = startDateTime.toInstant()..<minOf(endDateTime.toInstant(), clock.instant())
-        val filtered = if (span.isEmpty()) emptyMap() else AppUsageDays.foreground(
-            surveyStore.transitions(realStudyId, participantId, span, excludedApps(realStudyId)), span,
-        ).mapValues { (_, used) -> used.sumOf { Duration.between(it.start, it.endExclusive).seconds.toDouble() } }
-        val totalTime = filtered.values.sum()
-        val androidDeviceUsage = DeviceUsage(totalTime, filtered, mapOf())
+        val androidDeviceUsage = surveyStore.androidDeviceUsage(
+            realStudyId, participantId, startDateTime, endDateTime, clock, ::excludedApps,
+        )
         return DeviceUsage(
             totalTime = androidDeviceUsage.totalTime + iosDeviceUsage.totalTime,
             iosDeviceUsage.usageByPackage + androidDeviceUsage.usageByPackage,
             androidDeviceUsage.categoryByPackage + iosDeviceUsage.categoryByPackage,
             androidDeviceUsage.users + iosDeviceUsage.users
         )
+    }
+
+    /** The legacy ranged survey read may not expose any Screen Time history via a participant session. */
+    public fun getParticipantAndroidUsage(
+        studyId: UUID, participantId: String, start: OffsetDateTime, end: OffsetDateTime,
+    ): DeviceUsage? {
+        val android = storageResolver.surveyRead(studyId, participantId) { _, enrolled -> enrolled != null && enrolled.iosDevice == null }
+        return if (android) surveyStore.androidDeviceUsage(studyId, participantId, start, end, clock, ::excludedApps) else null
     }
 
     // reason: boundary catch — must log and rethrow any failure type from the audited transaction
@@ -753,4 +767,25 @@ public open class SurveysService(
 
         logger.info("Initialized $inserted filtered apps for study $studyId based off defaults.")
     }
+}
+
+/** Survey reads see the participant's admitted enrolled time (null when refused), in a transaction of their own. */
+private fun <T> StorageResolver.surveyRead(studyId: UUID, participantId: String, accessCodeId: UUID? = null,
+                           read: (Connection, SurveyEnrollment?) -> T): T =
+    getPlatformStorage().connection.use { connection ->
+        connection.withTransaction(rollbackOnSuccess = true) {
+            read(connection, ParticipantCollectionGate(connection).surveyEnrollment(studyId, participantId, accessCodeId))
+        }
+    }
+
+private fun AppUsageSurveyStore.androidDeviceUsage(
+    realStudyId: UUID, participantId: String, startDateTime: OffsetDateTime, endDateTime: OffsetDateTime,
+    clock: Clock, excludedApps: (UUID) -> Collection<String>,
+): DeviceUsage {
+    // Android foreground time follows the survey's one session rule, up to the server's now.
+    val span = startDateTime.toInstant()..<minOf(endDateTime.toInstant(), clock.instant())
+    val filtered = if (span.isEmpty()) emptyMap() else AppUsageDays.foreground(
+        transitions(realStudyId, participantId, span, excludedApps(realStudyId)), span,
+    ).mapValues { (_, used) -> used.sumOf { Duration.between(it.start, it.endExclusive).seconds.toDouble() } }
+    return DeviceUsage(filtered.values.sum(), filtered, mapOf())
 }

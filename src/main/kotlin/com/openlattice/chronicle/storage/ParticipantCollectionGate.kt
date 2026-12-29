@@ -3,6 +3,10 @@ package com.openlattice.chronicle.storage
 import com.openlattice.chronicle.data.CaptureWindow
 import com.openlattice.chronicle.data.ParticipationStatus
 import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.CollectionPlatform
+import com.openlattice.chronicle.collection.CollectionSettings
+import com.openlattice.chronicle.collection.IosCollectionSource
+import com.openlattice.chronicle.collection.collectionIsHalted
 import com.openlattice.chronicle.collection.ParticipantConsentState
 import com.openlattice.chronicle.collection.participantConsentState
 import com.openlattice.chronicle.exceptions.CollectionUnavailableException
@@ -10,6 +14,8 @@ import com.openlattice.chronicle.participantaccess.ParticipantFormKind
 import com.openlattice.chronicle.services.participantaccess.EnrollmentAttemptRepository
 import com.openlattice.chronicle.storage.rls.RLSConnectionCustomizer
 import com.openlattice.chronicle.study.StudyLifecycleStatus
+import com.openlattice.chronicle.study.StudySettingType
+import com.openlattice.chronicle.study.StudySettings
 import java.sql.Connection
 import java.sql.ResultSet
 import java.sql.Timestamp
@@ -24,7 +30,10 @@ import java.util.UUID
  */
 private fun Instant.utc(): OffsetDateTime = atOffset(ZoneOffset.UTC)
 
-internal data class SurveyEnrollment(val from: Instant?, val until: Instant?, val closed: List<OpenEndRange<Instant>>) {
+internal data class SurveyEnrollment(
+    val from: Instant?, val until: Instant?, val closed: List<OpenEndRange<Instant>>,
+    val iosDevice: UUID? = null, val iosKey: UUID? = null,
+) {
     /** Where collection stopped: each past pause or archive began, and the stop of collection. */
     val stops: List<Instant> get() = closed.map { it.start } + listOfNotNull(until)
 }
@@ -44,11 +53,26 @@ internal class ParticipantCollectionGate(private val connection: Connection) {
         private const val CLOSED_WINDOWS =
             "studies.closed_capture_windows + COALESCE(participant.closed_capture_windows, '{}'::tstzmultirange)"
         internal val WINDOW_QUERY = windowQuery(true)
-        // A cancelled attempt's key never enrolled anyone: the first survey day is the enrollment in force.
+        // Prefer the acknowledged enrollment to a newer pending credential. Legacy Android enrollments
+        // can predate the decision ledger, so retain their existing credential fallback.
         private val SURVEY_ENROLLMENT_QUERY = """
-            SELECT (SELECT min(created_at) FROM api_keys WHERE study_id = ? AND participant_id = ?
-                      AND NOT ${EnrollmentAttemptRepository.cancelledKeyCondition("api_keys.key_hash")}) AS enrolled_from,
+            WITH enrolled AS (
+                SELECT study_id, participant_id, random_device_id, key_id, created_at,
+                       NOT revoked AND expires_at > now() AS live,
+                       EXISTS (SELECT 1 FROM chronicle_active_enrollment_devices active
+                               WHERE active.key_id = api_keys.key_id) AS enrolled_device
+                FROM api_keys WHERE study_id = ? AND participant_id = ?
+                  AND NOT ${EnrollmentAttemptRepository.cancelledKeyCondition("api_keys.key_hash")}
+            ), latest AS (
+                SELECT *, min(created_at) OVER (PARTITION BY random_device_id) AS device_from
+                FROM enrolled ORDER BY live DESC, enrolled_device DESC, created_at DESC, key_id DESC LIMIT 1
+            )
+            SELECT first_key.enrolled_from, latest.device_from, latest.key_id, latest.live,
+                   latest.random_device_id, d.device_type, d.source_device ->> 'sharedDevice' AS enrollment_shared,
                    EXISTS (SELECT 1 FROM mobile_withdrawal_requests WHERE study_id = ? AND participant_id = ?) AS withdrawn
+            FROM (SELECT min(created_at) AS enrolled_from FROM enrolled) first_key
+            LEFT JOIN latest ON true
+            LEFT JOIN devices d USING (study_id, participant_id, random_device_id)
         """
 
         private fun windowQuery(lockRows: Boolean, modern: Boolean = false): String {
@@ -151,43 +175,104 @@ internal class ParticipantCollectionGate(private val connection: Connection) {
         loadState(studyId, participantId)?.captureWindows().orEmpty()
 
     /**
-     * Survey admission for days the participant was enrolled, whatever the current status. The daily app-usage survey
-     * is for shared Android devices only: a study that does not collect android_user_identification has no survey.
+     * Android requires the study's Shared Device Use setting. The iPhone survey is independently opt-in
+     * and requires the current shared phone's standing Screen Time consent.
      * Refuses an erased, withdrawn, not-enrolled, processing-blocked or required-source-declined participant and a
      * study scheduled for deletion.
      */
-    fun surveyEnrollment(studyId: UUID, participantId: String): SurveyEnrollment? {
+    fun surveyEnrollment(
+        studyId: UUID, participantId: String, accessCodeId: UUID? = null, deviceIssuer: String? = null,
+    ): SurveyEnrollment? {
         val until = when (val window = loadLockedWindow(studyId, participantId)) {
             is Window.Open -> null to window.closed
             is Window.ClosedAt -> window.cutoff to window.closed
             Window.Unavailable -> return null
         }
-        // A standing required decline is a withdrawal: no survey either.
-        if (consentHalted(studyId, participantId)) return null
         // Read after the window, which takes the deletion fence and study lock first.
-        val sharedDevices = CollectionSettingsRepository(connection).latest(studyId)
-            ?.effectiveSettings(AndroidCollectionSource.USER_IDENTIFICATION)?.enabled == true
-        if (!sharedDevices) return null
+        val repository = CollectionSettingsRepository(connection)
+        val settings = repository.effectiveSettings(studyId) ?: return null
+        val latest = settings[StudySettingType.DataCollection] as? CollectionSettings ?: return null
+        return readSurveyEnrollment(studyId, participantId, settings, until)?.takeIf { enrollment ->
+            (enrollment.iosKey == null || currentPhone(studyId, participantId, enrollment, deviceIssuer, accessCodeId)) &&
+                surveyConsentAllows(studyId, participantId, enrollment, repository, latest)
+        }
+    }
+
+    private fun readSurveyEnrollment(
+        studyId: UUID, participantId: String, settings: StudySettings, until: Pair<Instant?, List<OpenEndRange<Instant>>>,
+    ): SurveyEnrollment? {
         // The cancel record is admin-only; the query names its own study and participant.
         return RLSConnectionCustomizer.withRestoredAdminTransactionContext(connection) {
-            connection.prepareStatement(SURVEY_ENROLLMENT_QUERY).use { statement ->
+            connection.prepareCredentialStatement(SURVEY_ENROLLMENT_QUERY).use { statement ->
                 statement.setObject(1, studyId)
                 statement.setString(2, participantId)
                 statement.setObject(3, studyId)
                 statement.setString(4, participantId)
                 statement.executeQuery().use { rows ->
                     check(rows.next())
-                    val from = rows.getObject("enrolled_from", OffsetDateTime::class.java)?.toInstant()
-                    if (rows.getBoolean("withdrawn")) null else SurveyEnrollment(from, until.first, until.second)
+                    if (rows.getBoolean("withdrawn")) null
+                    else if (rows.getString("device_type") == CollectionPlatform.ios.sourceDeviceType.name) {
+                        val device = rows.getObject("random_device_id", UUID::class.java)
+                        val shared = if (StorageLayout.isModern(connection)) {
+                            ParticipantHistoryRepository(connection).isShared(studyId, participantId, device)
+                        } else rows.getString("enrollment_shared") == "true"
+                        if (!settings.appUsageSurvey().iosEnabled || !rows.getBoolean("live") || !shared) null
+                        else SurveyEnrollment(rows.getObject("device_from", OffsetDateTime::class.java).toInstant(),
+                            until.first, until.second, device, rows.getObject("key_id", UUID::class.java))
+                    } else SurveyEnrollment(rows.getObject("enrolled_from", OffsetDateTime::class.java)?.toInstant(),
+                        until.first, until.second)
                 }
             }
         }
     }
 
+    private fun surveyConsentAllows(
+        studyId: UUID, participantId: String, enrollment: SurveyEnrollment,
+        repository: CollectionSettingsRepository, latest: CollectionSettings,
+    ): Boolean {
+        val history = CollectionDecisionRepository(connection).history(studyId, participantId, enrollment.iosDevice)
+        if ((history.platform == CollectionPlatform.ios) != (enrollment.iosDevice != null)) return false
+        val sources = if (enrollment.iosDevice != null) setOf(IosCollectionSource.SCREEN_TIME) else emptySet()
+        if (history.hasUnresolvedGap(latest, sources = sources)) throw CollectionHistoryIncomplete()
+        if (enrollment.iosDevice == null && !latest.effectiveSettings(AndroidCollectionSource.USER_IDENTIFICATION).enabled) return false
+        if (!history.isEmpty() || enrollment.iosDevice != null) {
+            val issued = repository.through(studyId, latest.settingsVersion)
+            if (collectionIsHalted(latest, issued, history.platforms, history.current(), sources)) return false
+        }
+        return true
+    }
+
     /** One admission rule per form: app-usage days outlive the stop of collection, every other form does not. */
-    fun admitsForm(kind: ParticipantFormKind, studyId: UUID, participantId: String): Boolean =
-        if (kind == ParticipantFormKind.APP_USAGE) surveyEnrollment(studyId, participantId) != null
-        else isActive(studyId, participantId)
+    fun admitsForm(
+        kind: ParticipantFormKind, studyId: UUID, participantId: String,
+        deviceIssuer: String? = null, accessCodeId: UUID? = null,
+    ): Boolean {
+        if (kind != ParticipantFormKind.APP_USAGE) return isActive(studyId, participantId)
+        return surveyEnrollment(studyId, participantId, accessCodeId, deviceIssuer) != null
+    }
+
+    private fun currentPhone(
+        study: UUID, participant: String, enrollment: SurveyEnrollment, deviceIssuer: String?, accessCodeId: UUID?,
+    ): Boolean {
+        val issuer = "device:${checkNotNull(enrollment.iosKey)}"
+        if (deviceIssuer != null && deviceIssuer != issuer) return false
+        if (accessCodeId == null) return true
+        // Recheck the original issuer on exchange, later reads and submission. A device-issued
+        // link must never follow a participant to a replacement phone.
+        return connection.prepareStatement("""
+            SELECT 1 FROM participant_form_access_codes
+            WHERE access_code_id = ? AND study_id = ? AND participant_id = ? AND created_at >= ?
+              AND form_kind IN ('APP_USAGE', 'PORTAL')
+              AND (issuer_type <> 'DEVICE' OR issued_by = ?)
+        """.trimIndent()).use { statement ->
+            statement.setObject(1, accessCodeId)
+            statement.setObject(2, study)
+            statement.setString(3, participant)
+            statement.setObject(4, checkNotNull(enrollment.from).utc())
+            statement.setString(5, issuer)
+            statement.executeQuery().use { it.next() }
+        }
+    }
 
     private fun loadLockedWindow(studyId: UUID, participantId: String?): Window {
         if (lockRows) DeletionStudyFence.shared(connection, studyId)

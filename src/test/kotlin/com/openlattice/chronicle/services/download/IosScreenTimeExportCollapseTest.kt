@@ -4,6 +4,7 @@ import com.openlattice.chronicle.contract.ChronicleContractTestSchema
 import com.openlattice.chronicle.services.surveys.SurveysService
 import com.openlattice.chronicle.storage.ScreenTimeUsageCaptures
 import com.openlattice.chronicle.study.ParticipantDataType
+import com.openlattice.chronicle.testing.executeFixture
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.BeforeClass
@@ -59,6 +60,24 @@ class IosScreenTimeExportCollapseTest {
             ps.setInt(8, seconds)
             ps.setString(9, category)
             ps.executeUpdate()
+        }
+    }
+
+    @Test fun quarterHourWithoutASourceClockIsUnknown() {
+        insert(HOUR.plusMinutes(15), 42)
+        val sql = DataDownloadService.collectionDataSql(ParticipantDataType.IosScreenTime15Min, false)
+        connection().use { db ->
+            db.prepareStatement(sql).use { ps ->
+                ps.setObject(1, studyId)
+                ps.setObject(2, HOUR)
+                ps.setObject(3, HOUR.plusHours(1))
+                ps.executeQuery().use { rows ->
+                    assertEquals(true, rows.next())
+                    assertEquals("stale", rows.getString("status"))
+                    assertEquals(null, rows.getObject("observed_change_seconds"))
+                    assertEquals(false, rows.next())
+                }
+            }
         }
     }
 
@@ -151,6 +170,27 @@ class IosScreenTimeExportCollapseTest {
         insert(HOUR.plusHours(5), 900)
         // Apple named no category, so the app's own label stands in.
         assertEquals(listOf("Instagram" to 900), surveyCategories())
+    }
+
+    @Test
+    fun `a stale reread cannot replace a fresher downward revision of the same bundle`() {
+        connection().use { db ->
+            db.createStatement().use { sql ->
+                sql.executeFixture("""
+                    INSERT INTO ios_screen_time_usage (study_id, participant_id, random_device_id, record_id,
+                        row_kind, captured_at, observation_start, observation_end, timezone, app_name,
+                        bundle_identifier, category_name, duration_seconds, capture_sequence_generation,
+                        capture_sequence, screen_time_updated_at)
+                    SELECT ?, 'participant-1', ?, gen_random_uuid(), 'application', ?::timestamptz + seq * interval '1 minute',
+                           ?, ?, 'UTC', app, 'org.example.maps', category, seconds, ?, seq, ?::timestamptz + age * interval '1 minute'
+                    FROM (VALUES (1, 'Maps', 'Travel', 300, 0), (2, 'Mapas', 'Viajes', 90, 1),
+                                 (3, 'Maps', 'Travel', 360, 0), (4, 'Maps', 'Travel', 400, NULL))
+                         v(seq, app, category, seconds, age)
+                """, studyId, DEVICE_1, HOUR.plusHours(1), HOUR, HOUR.plusHours(1), UUID.randomUUID(), HOUR.plusHours(1))
+            }
+        }
+        assertEquals(listOf("Mapas" to 90), export(HOUR, HOUR.plusHours(1)))
+        assertEquals(listOf("Viajes" to 90), surveyCategories())
     }
 
     @Test

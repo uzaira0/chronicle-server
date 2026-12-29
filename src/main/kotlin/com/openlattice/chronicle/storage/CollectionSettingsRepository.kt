@@ -37,15 +37,17 @@ internal class CollectionSettingsRepository(private val connection: Connection) 
         private const val LEDGER_SETTING = "public.chronicle_collection_settings_v3(setting) AS setting"
     }
 
-    fun latest(studyId: UUID): CollectionSettings? = connection.prepareStatement(
+    fun latest(studyId: UUID): CollectionSettings? =
+        effectiveSettings(studyId)?.get(StudySettingType.DataCollection) as? CollectionSettings
+
+    fun effectiveSettings(studyId: UUID): StudySettings? = connection.prepareStatement(
         "SELECT settings, modules FROM studies WHERE study_id = ?" + if (connection.isReadOnly) "" else " FOR SHARE",
     ).use { statement ->
         statement.setObject(1, studyId)
         statement.executeQuery().use { rows ->
             if (!rows.next()) return@use null
             val settings = readStudySettings(rows) ?: return@use null
-            collectionSettingsForFeatures(settings, featureKeys(rows.getString("modules")))[StudySettingType.DataCollection]
-                as? CollectionSettings
+            collectionSettingsForFeatures(settings, featureKeys(rows.getString("modules")))
         }
     }
 

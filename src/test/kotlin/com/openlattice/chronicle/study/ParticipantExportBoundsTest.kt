@@ -223,8 +223,9 @@ class ParticipantExportBoundsTest : ChronicleServerTests() {
         chronicleClient.studyApi.registerParticipant(study, participant)
         // The V17 layout has no tables for the PG19-only types, and the combined, Original Chronicle and server-made
         // files are built from other tables' rows rather than read from one table of their own.
-        val built = setOf(ParticipantDataType.AndroidCombinedUsage, ParticipantDataType.AndroidOriginalChronicleUsage,
-            ParticipantDataType.StudyDates, ParticipantDataType.EnrolledDevices, ParticipantDataType.DeviceSharing,
+        val built = setOf(ParticipantDataType.IosScreenTime15Min, ParticipantDataType.AndroidCombinedUsage,
+            ParticipantDataType.AndroidOriginalChronicleUsage, ParticipantDataType.StudyDates,
+            ParticipantDataType.EnrolledDevices, ParticipantDataType.DeviceSharing,
             ParticipantDataType.ServerAvailability)
         val exports = ParticipantDataType.entries.filterNot { it in built }.associateWith { DataDownloadService.exportRows(it) }
             .filterValues { it.table.name !in DataDownloadService.PG19_ONLY_TABLES }
