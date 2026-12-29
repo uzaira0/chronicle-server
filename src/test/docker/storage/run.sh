@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 schema=../../../main/resources/db/storage
-image=${1:-schema-bench-pg19:19.0.1-3}
+image=${1:-schema-bench-pg19:19.0.1-4}
 network=(--network none)
 if (( $# > 1 )); then network=(-p 127.0.0.1::5432); fi
 password=$(openssl rand -hex 24)

@@ -10,7 +10,7 @@ From the server checkout with Docker running, build the pinned image once and ru
 the disposable test.
 
 ```sh
-docker build -t schema-bench-pg19:19.0.1-3 src/test/docker/storage
+docker build -t schema-bench-pg19:19.0.1-4 src/test/docker/storage
 src/test/docker/storage/run.sh
 ```
 
@@ -50,7 +50,7 @@ database on exit. Use absolute paths for private test captures outside Git.
 ```sh
 export SENSOR_DEVICE_PROOF=/private/fixture/words
 export SENSOR_HOUR_PROOF=/private/fixture/hour
-src/test/docker/storage/run.sh schema-bench-pg19:19.0.1-3 "${runner[@]}" \
+src/test/docker/storage/run.sh schema-bench-pg19:19.0.1-4 "${runner[@]}" \
     com.openlattice.chronicle.storage.SensorDeviceReplayTest
 src/test/docker/storage/run-fresh.sh --checkpoint "${runner[@]}"
 ```

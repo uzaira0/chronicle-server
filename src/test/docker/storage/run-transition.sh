@@ -17,7 +17,7 @@ trap 'docker rm -fv "$old" ${new:+"$new"} >/dev/null' EXIT
 new=$(start --mount "type=bind,source=$fixture,target=/preflight,readonly" \
     --mount "type=bind,source=$db/storage-transition,target=/transition,readonly" \
     --tmpfs /var/lib/postgresql/tde-keyring:uid=26,gid=26,mode=0700 \
-    schema-bench-pg19:19.0.1-3 postgres -c wal_compression=zstd \
+    schema-bench-pg19:19.0.1-4 postgres -c wal_compression=zstd \
     -c shared_preload_libraries=pg_tde,pg_stat_statements -c pg_tde.cipher=aes_256)
 for id in "$old" "$new"; do
     for attempt in {1..75}; do

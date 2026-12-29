@@ -24,7 +24,7 @@ import pyarrow.parquet as pq
 
 HERE = Path(__file__).resolve()
 RUNNER = HERE.with_name("run-fresh.sh")
-IMAGE = "schema-bench-pg19:19.0.1-3"
+IMAGE = "schema-bench-pg19:19.0.1-4"
 BATCH_SIZE = 8
 SHARDS = 1024
 WORDS = 2**32 // SHARDS

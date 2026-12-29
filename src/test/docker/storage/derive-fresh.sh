@@ -10,7 +10,7 @@ cid=$(docker run --pull=never -d -p 127.0.0.1::5432 --memory=2g --memory-swap=2g
     --tmpfs /var/lib/postgresql/tde-keyring:uid=26,gid=26,mode=0700 \
     -e POSTGRES_USER=testuser -e POSTGRES_DB="$database" -e POSTGRES_PASSWORD \
     -e 'POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 --auth-local=trust --encoding=UTF8 --locale=C.UTF-8' \
-    schema-bench-pg19:19.0.1-3 postgres -c shared_preload_libraries=pg_tde,pg_stat_statements -c pg_tde.cipher=aes_256)
+    schema-bench-pg19:19.0.1-4 postgres -c shared_preload_libraries=pg_tde,pg_stat_statements -c pg_tde.cipher=aes_256)
 trap 'docker rm -fv "$cid" >/dev/null' EXIT
 for attempt in {1..75}; do
     if docker exec "$cid" pg_isready -qh 127.0.0.1 -U testuser -d "$database"; then break; fi

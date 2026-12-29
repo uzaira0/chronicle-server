@@ -1,12 +1,12 @@
-ARG PROD_POSTGRES_IMAGE=percona/percona-distribution-postgresql:19.0.1-3@sha256:2af146d94fab086733f5e338b8b58322ff499ec288512d3afd7c341985918b8e
+ARG PROD_POSTGRES_IMAGE=percona/percona-distribution-postgresql:19.0.1-4@sha256:4895a96fc1aebb7217c21c3072b4563a22c5e7d76c920ce8bacdf6718e6a8ee6
 FROM ${PROD_POSTGRES_IMAGE} AS build
 USER root
 # The image supplies gcc, make, perl and redhat-rpm-config. Install git and patch
 # from UBI and require the exact Percona server build for the PGXS headers.
 ARG PG_DEVEL_REPO=https://repo.percona.com/ppg-19.0/yum/release/9/RPMS
-ARG PG_DEVEL_BUILD=19.0.1-7.1.el9
-ARG PG_DEVEL_SHA256_X86_64=c0fef4caa45e9b1bba5ade049e045cc39e7ef4185af5effa3f565fb9f569baab
-ARG PG_DEVEL_SHA256_AARCH64=da81ca375584a23de03369844219dcd1ad85a0e60aec8f39af7c9006cdd17426
+ARG PG_DEVEL_BUILD=19.0.1-11.3.el9
+ARG PG_DEVEL_SHA256_X86_64=f155f96c780aeff69febb71d3759623003a97be7e18e602febbb89e22c3caf81
+ARG PG_DEVEL_SHA256_AARCH64=39f84d4b6e0c50e166d5ca4967ead7a84e78a0da9c0d3c3105a4b0b3f7442e4d
 RUN arch="$(uname -m)" \
  && case "$arch" in \
       x86_64) sum="$PG_DEVEL_SHA256_X86_64" ;; \

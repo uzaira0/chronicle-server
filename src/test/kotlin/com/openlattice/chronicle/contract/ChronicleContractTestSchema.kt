@@ -35,7 +35,7 @@ import java.time.Instant
 object ChronicleContractTestSchema {
 
     // Testcontainers needs a digest without a tag. Only the production pin follows toolchain-manifest.yaml.
-    const val PROD_POSTGRES_IMAGE = "percona/percona-distribution-postgresql@sha256:2af146d94fab086733f5e338b8b58322ff499ec288512d3afd7c341985918b8e"
+    const val PROD_POSTGRES_IMAGE = "percona/percona-distribution-postgresql@sha256:4895a96fc1aebb7217c21c3072b4563a22c5e7d76c920ce8bacdf6718e6a8ee6"
     // Percona 18.7.1-2, the same V17 predecessor used by docker/storage/run-transition.sh.
     private const val LEGACY_POSTGRES_IMAGE = "percona/percona-distribution-postgresql@sha256:" +
         "f4749a863c836416261ad31f5b2af77a4841c39314dff92310f8a8dd08e86638"
